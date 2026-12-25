@@ -79,11 +79,16 @@ async fn run(incoming: Incoming, shared: &Shared) -> anyhow::Result<()> {
         Err(code) => return refuse(&connection, &mut control_out, code).await,
     };
     let _registration = Registration { state, sender };
+    // The account may have been removed, or signed out by a new password, meanwhile.
+    // Whoever did that ended the connections it saw then.
+    if !matches!(shared.store.token_account(&token), Ok(Some(_))) {
+        return refuse(&connection, &mut control_out, ErrorCode::SignedOut).await;
+    }
     let user = account.user;
     info!(sender, user, "client connected");
     let welcome = ServerMessage::Welcome {
         sender,
-        account,
+        account: account.clone(),
         token: new.then_some(token),
     };
     control_out.send(&welcome).await?;
@@ -113,6 +118,23 @@ async fn run(incoming: Incoming, shared: &Shared) -> anyhow::Result<()> {
                     state.play_effect(sender, effect);
                     Ok(())
                 }
+                ClientMessage::ListPeople => state.list_people(sender),
+                ClientMessage::Kick { sender: target } => state.kick(sender, target),
+                ClientMessage::RemoveAccount { user } => state.remove_account(sender, user),
+                ClientMessage::ResetPassword { user } => shared.reset_password(sender, user).await,
+                ClientMessage::ChangePassword { old, new } => {
+                    let address = connection.remote_address().ip();
+                    let changed =
+                        shared
+                            .accounts
+                            .change_password(address, &account, &token, (old, new));
+                    changed.await.map(|()| {
+                        state.disconnect(user, Some(sender));
+                        state.send(sender, ServerMessage::PasswordChanged);
+                    })
+                }
+                ClientMessage::ListInvites => state.list_invites(sender),
+                ClientMessage::RevokeInvite { id } => state.revoke_invite(sender, id),
                 ClientMessage::SignOut => {
                     let _ = shared.store.remove_token(&token);
                     return Ok(());

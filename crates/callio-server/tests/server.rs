@@ -5,7 +5,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use bytes::Bytes;
 use callio_proto::{
     Account, Auth, AvatarId, ClientMessage, ErrorCode, FileReply, FileRequest, MAX_AVATAR,
-    PROTOCOL_VERSION, Presence, Role, Room, RoomSettings, ServerInfo, ServerMessage, Token,
+    PROTOCOL_VERSION, Presence, Role, Room, RoomSettings, Secret, ServerInfo, ServerMessage, Token,
     VoiceFlags, VoiceHeader, VoicePacket,
 };
 use callio_server::{Options, Server, Store};
@@ -257,11 +257,6 @@ async fn accounts_sign_in_by_password_or_token_until_they_sign_out() {
     let server = start(true);
     let owner = Client::owner(&server).await;
     let token = Auth::Token(owner.token.unwrap());
-    let password = |name: &str, password: &str| Auth::Password {
-        name: name.to_owned(),
-        password: password.to_owned(),
-        code: String::new(),
-    };
     let again = Client::sign_in(&server, token.clone()).await.unwrap();
     assert_eq!((again.account, again.token), (owner.account, None));
     let mut other = Client::sign_in(&server, password("OWNER", PASSWORD))
@@ -302,6 +297,183 @@ async fn accounts_sign_in_by_password_or_token_until_they_sign_out() {
     }
     let blocked = Client::sign_in(&server, password("owner", PASSWORD)).await;
     assert_eq!(blocked.err(), Some(ErrorCode::TooManyAttempts));
+}
+
+fn password(name: &str, password: &str) -> Auth {
+    Auth::Password {
+        name: name.to_owned(),
+        password: password.to_owned(),
+        code: String::new(),
+    }
+}
+
+async fn people(client: &mut Client) -> Vec<(String, bool)> {
+    let listed = client.until(|message| match message {
+        ServerMessage::People(people) => Some(people),
+        _ => None,
+    });
+    let people = listed.await.into_iter();
+    people.map(|p| (p.account.name, p.online)).collect()
+}
+
+async fn closed(client: &Client) {
+    timeout(WAIT, client.connection.closed()).await.unwrap();
+}
+
+#[tokio::test]
+async fn managers_act_only_on_those_below_them() {
+    let server = start(true);
+    let mut owner = Client::owner(&server).await;
+    let mut admin = Client::guest(&server, "admin").await;
+    let mut alice = Client::guest(&server, "alice").await;
+    let bob = Client::guest(&server, "bob").await;
+    let role = Role::Admin;
+    let user = admin.account.user;
+    owner.send(ClientMessage::SetRole { user, role }).await;
+    admin
+        .until(|m| matches!(m, ServerMessage::Account(a) if a.role == role).then_some(()))
+        .await;
+
+    let on = |client: &Client| {
+        let (user, sender) = (client.account.user, client.sender);
+        [
+            ClientMessage::Kick { sender },
+            ClientMessage::RemoveAccount { user },
+            ClientMessage::ResetPassword { user },
+        ]
+    };
+    for message in on(&bob).into_iter().chain([
+        ClientMessage::ListPeople,
+        ClientMessage::ListInvites,
+        ClientMessage::RevokeInvite { id: 1 },
+    ]) {
+        assert_eq!(alice.refused(message).await, ErrorCode::NotAllowed);
+    }
+    for message in on(&owner).into_iter().chain(on(&admin)) {
+        assert_eq!(admin.refused(message).await, ErrorCode::NotAllowed);
+    }
+    for message in on(&owner) {
+        assert_eq!(owner.refused(message).await, ErrorCode::NotAllowed);
+    }
+
+    let sender = alice.sender;
+    admin.send(ClientMessage::Kick { sender }).await;
+    alice.rooms(|rooms| !holds(&rooms[0], sender)).await;
+    alice.join(HALL).await;
+
+    let user = alice.account.user;
+    admin.send(ClientMessage::RemoveAccount { user }).await;
+    let left = people(&mut admin).await;
+    let expected = ["owner", "admin", "bob"].map(|name| (name.to_owned(), true));
+    assert_eq!(left, expected);
+    closed(&alice).await;
+    let gone = Client::sign_in(&server, Auth::Token(alice.token.unwrap())).await;
+    assert_eq!(gone.err(), Some(ErrorCode::SignedOut));
+}
+
+#[tokio::test]
+async fn a_reset_password_is_the_only_way_back_in() {
+    let server = start(true);
+    let mut owner = Client::owner(&server).await;
+    let alice = Client::guest(&server, "alice").await;
+    let user = alice.account.user;
+    owner.send(ClientMessage::ResetPassword { user }).await;
+    let reset = owner.until(|message| match message {
+        ServerMessage::NewPassword { user, password } => Some((user, password.0)),
+        _ => None,
+    });
+    let (whose, new) = reset.await;
+    assert_eq!(whose, user);
+    closed(&alice).await;
+    let old = Client::sign_in(&server, Auth::Token(alice.token.unwrap())).await;
+    assert_eq!(old.err(), Some(ErrorCode::SignedOut));
+    let old = Client::sign_in(&server, password("alice", PASSWORD)).await;
+    assert_eq!(old.err(), Some(ErrorCode::WrongCredentials));
+    let back = Client::sign_in(&server, password("alice", &new)).await;
+    assert_eq!(back.unwrap().account.user, user);
+}
+
+#[tokio::test]
+async fn changing_a_password_signs_out_the_other_devices() {
+    const NEW: &str = "battery staple";
+    let server = start(true);
+    let mut owner = Client::owner(&server).await;
+    let other = Client::sign_in(&server, password("owner", PASSWORD));
+    let other = other.await.unwrap();
+    let change = |old: &str, new: &str| ClientMessage::ChangePassword {
+        old: Secret(old.to_owned()),
+        new: Secret(new.to_owned()),
+    };
+    let wrong = owner.refused(change("wrong horse", NEW)).await;
+    assert_eq!(wrong, ErrorCode::WrongCredentials);
+    let short = owner.refused(change(PASSWORD, "short")).await;
+    assert_eq!(short, ErrorCode::InvalidPassword);
+
+    owner.send(change(PASSWORD, NEW)).await;
+    owner
+        .until(|m| (m == ServerMessage::PasswordChanged).then_some(()))
+        .await;
+    closed(&other).await;
+    let old = Client::sign_in(&server, Auth::Token(other.token.unwrap())).await;
+    assert_eq!(old.err(), Some(ErrorCode::SignedOut));
+    let kept = Client::sign_in(&server, Auth::Token(owner.token.unwrap())).await;
+    assert!(kept.is_ok(), "this device stays signed in");
+    assert!(
+        Client::sign_in(&server, password("owner", NEW))
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn a_revoked_invite_lets_nobody_in() {
+    let server = start(false);
+    let mut owner = Client::owner(&server).await;
+    let room = owner.create_room(settings("secret", 4, true)).await;
+    let first = owner.invite(None).await;
+    let second = owner.invite(Some(room)).await;
+    let used = Client::sign_in(&server, register("alice", &first)).await;
+    assert!(used.is_ok());
+
+    let listed = |message| match message {
+        ServerMessage::Invites(invites) => Some(invites),
+        _ => None,
+    };
+    owner.send(ClientMessage::ListInvites).await;
+    let invites = owner.until(listed).await;
+    let shown: Vec<_> = invites.iter().map(|i| (i.room, i.uses)).collect();
+    assert_eq!(shown, [(Some(room), 10), (None, 9)]);
+    assert!(invites[0].seconds > 6 * 24 * 60 * 60);
+
+    let id = invites[1].id;
+    owner.send(ClientMessage::RevokeInvite { id }).await;
+    assert_eq!(owner.until(listed).await.len(), 1);
+    let late = Client::sign_in(&server, register("bob", &first)).await;
+    assert_eq!(late.err(), Some(ErrorCode::InvalidCode));
+    let other = Client::sign_in(&server, register("bob", &second)).await;
+    assert!(other.is_ok(), "the other one still works");
+}
+
+#[test]
+fn the_machines_owner_resets_a_password_without_the_app() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let store = Arc::new(Store::in_memory().unwrap());
+        let identity = ServerIdentity::generate().unwrap();
+        let any = "127.0.0.1:0".parse().unwrap();
+        let server = Server::bind(any, &identity, Arc::clone(&store), Options::default()).unwrap();
+        let started = TestServer {
+            addr: server.local_addr().unwrap(),
+            fingerprint: identity.fingerprint(),
+            setup_code: server.setup_code().unwrap().to_owned(),
+        };
+        tokio::spawn(server.run());
+        Client::owner(&started).await;
+        assert!(callio_server::reset_password(&store, "nobody").is_err());
+        let new = callio_server::reset_password(&store, "Owner").unwrap();
+        let back = Client::sign_in(&started, password("owner", &new)).await;
+        assert_eq!(back.unwrap().account.role, Role::Owner);
+    });
 }
 
 #[tokio::test]

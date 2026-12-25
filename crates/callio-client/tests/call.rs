@@ -317,6 +317,35 @@ async fn a_client_without_a_microphone_still_listens() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn someone_taken_out_of_the_room_stays_out() {
+    let server = TestServer::start();
+    let audio = Arc::new(FakeBackend::new(0.0));
+    let owner = server.client("alice", &audio).await;
+    let bob = server.client("bob", &audio).await;
+    bob.command(Command::Join(HALL));
+    let sender = until(&bob, "in the hall", |s| s.joined).await.me.unwrap();
+    until(&owner, "bob shows", |s| !s.rooms[0].members.is_empty()).await;
+    owner.command(Command::Kick(sender));
+    until(&bob, "out", |s| s.room.is_none()).await;
+
+    owner.command(Command::ListPeople);
+    let listed = until(&owner, "the list", |s| s.people.is_some()).await;
+    let people = listed.people.unwrap();
+    assert_eq!(people.len(), 2);
+    let user = people[1].account.user;
+    owner.command(Command::RemoveAccount(user));
+    let signed_out = SignInError::Refused(ErrorCode::SignedOut);
+    until(&bob, "signed out", |s| {
+        s.connection == ConnectionState::Failed(signed_out)
+    })
+    .await;
+    until(&owner, "gone from the list", |s| {
+        s.people.as_ref().is_some_and(|people| people.len() == 1)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn permanent_failures_stop_the_client() {
     let server = TestServer::start();
     let audio = Arc::new(FakeBackend::new(0.0));

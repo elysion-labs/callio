@@ -22,8 +22,8 @@ use tokio::{
 use tracing::debug;
 
 use crate::{
-    Avatars, ClientConfig, ConnectionState, Event, Invite, Link, Played, Problem, ServerAddress,
-    Shared, SignInError, Snapshot, Token,
+    Avatars, ClientConfig, ConnectionState, Event, Invite, Link, NewPassword, Played, Problem,
+    ServerAddress, Shared, SignInError, Snapshot, Token,
     effect::Effect,
     greeting::{Greeted, Welcome, greet},
     sound::Sound,
@@ -417,6 +417,23 @@ impl Connector {
                     code,
                 });
                 update(&self.shared, |s| s.invite = Some(event));
+            }
+            ServerMessage::People(people) => {
+                // The others show their initials.
+                let first = people.iter().take(SPARE_AVATARS);
+                self.fetch(session, first.map(|person| &person.account));
+                update(&self.shared, |s| s.people = Some(people));
+            }
+            ServerMessage::Invites(invites) => {
+                update(&self.shared, |s| s.invites = Some(invites));
+            }
+            ServerMessage::NewPassword { user, password } => {
+                let event = self.event(NewPassword { user, password });
+                update(&self.shared, |s| s.new_password = Some(event));
+            }
+            ServerMessage::PasswordChanged => {
+                let event = self.event(());
+                update(&self.shared, |s| s.password_changed = Some(event));
             }
             ServerMessage::Effect { sender, effect } => {
                 // A newer client may play what this one does not have.

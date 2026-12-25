@@ -8,8 +8,8 @@ use std::{
 
 use bytes::Bytes;
 use callio_proto::{
-    Account, ErrorCode, LinkStats, MAX_ROOM_NAME, Member, Presence, Role, Room, RoomSettings,
-    ServerMessage, VoicePacket,
+    Account, ErrorCode, LinkStats, MAX_ROOM_NAME, Member, Person, Presence, Role, Room,
+    RoomSettings, ServerMessage, VoicePacket,
 };
 use quinn::Connection;
 use tokio::sync::mpsc;
@@ -348,6 +348,74 @@ impl State {
         self.lock()
             .change_account(user, |account| account.role = role);
         Ok(())
+    }
+
+    /// Whether the sender manages the server and has a higher role than `user`.
+    pub(crate) fn outranks(&self, sender: u32, user: u32) -> Outcome<()> {
+        let theirs = self.store.person(user)?.map(|account| account.role);
+        let inner = self.lock();
+        inner.manager(sender)?;
+        let mine = inner.peers.get(&sender).map(|peer| peer.account.role);
+        if theirs.is_some() && mine > theirs {
+            Ok(())
+        } else {
+            Err(ErrorCode::NotAllowed)
+        }
+    }
+
+    pub(crate) fn list_people(&self, sender: u32) -> Outcome<()> {
+        self.lock().manager(sender)?;
+        let people = self.store.people()?;
+        let inner = self.lock();
+        let online: HashSet<_> = inner.peers.values().map(|peer| peer.account.user).collect();
+        let people = people.into_iter().map(|account| Person {
+            online: online.contains(&account.user),
+            account,
+        });
+        if let Some(peer) = inner.peers.get(&sender) {
+            peer.push(ServerMessage::People(people.collect()));
+        }
+        Ok(())
+    }
+
+    /// Takes someone out of their room.
+    pub(crate) fn kick(&self, sender: u32, target: u32) -> Outcome<()> {
+        let user = self.lock().peers.get(&target).map(|p| p.account.user);
+        // They may have left just now.
+        let Some(user) = user else { return Ok(()) };
+        self.outranks(sender, user)?;
+        self.leave(target);
+        Ok(())
+    }
+
+    pub(crate) fn remove_account(&self, sender: u32, user: u32) -> Outcome<()> {
+        self.outranks(sender, user)?;
+        self.store.remove_user(user)?;
+        self.disconnect(user, None);
+        self.list_people(sender)
+    }
+
+    /// Ends the connections of an account, except one. Those whose token is gone do not
+    /// come back.
+    pub(crate) fn disconnect(&self, user: u32, except: Option<u32>) {
+        for (sender, peer) in &self.lock().peers {
+            if peer.account.user == user && Some(*sender) != except {
+                peer.connection.close(1_u32.into(), b"signed out");
+            }
+        }
+    }
+
+    pub(crate) fn list_invites(&self, sender: u32) -> Outcome<()> {
+        self.lock().manager(sender)?;
+        let invites = self.store.invites()?;
+        self.send(sender, ServerMessage::Invites(invites));
+        Ok(())
+    }
+
+    pub(crate) fn revoke_invite(&self, sender: u32, id: u32) -> Outcome<()> {
+        self.lock().manager(sender)?;
+        self.store.remove_invite(id)?;
+        self.list_invites(sender)
     }
 
     pub(crate) fn create_invite(&self, sender: u32, room: Option<u32>) -> Outcome<()> {

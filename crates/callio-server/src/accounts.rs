@@ -9,7 +9,7 @@ use std::{
 
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use callio_proto::{
-    Account, Auth, ErrorCode, MAX_NAME, MIN_PASSWORD, PROTOCOL_VERSION, ServerInfo, Token,
+    Account, Auth, ErrorCode, MAX_NAME, MIN_PASSWORD, PROTOCOL_VERSION, Secret, ServerInfo, Token,
 };
 use tokio::{sync::Semaphore, task::spawn_blocking};
 use tracing::error;
@@ -107,9 +107,7 @@ impl Accounts {
                 code,
             } => {
                 let name = valid_name(&name)?;
-                if password.chars().count() < MIN_PASSWORD || password.len() > MAX_PASSWORD {
-                    return Err(ErrorCode::InvalidPassword);
-                }
+                check_password(&password)?;
                 let code = normal(&code);
                 let hash = self.hashed(move || hash_password(&password)).await??;
                 if self.store.claimed()? {
@@ -150,6 +148,38 @@ impl Accounts {
             new: true,
             opened,
         })
+    }
+
+    /// Changes a password for someone who knows the old one. `token` stays valid.
+    pub(crate) async fn change_password(
+        &self,
+        address: IpAddr,
+        account: &Account,
+        token: &Token,
+        (Secret(old), Secret(new)): (Secret, Secret),
+    ) -> Outcome<()> {
+        if self.blocked(address) {
+            return Err(ErrorCode::TooManyAttempts);
+        }
+        check_password(&new)?;
+        let found = self.store.credentials(&account.name)?;
+        let (_, hash) = found.ok_or(ErrorCode::SignedOut)?;
+        let known = old.len() <= MAX_PASSWORD && self.hashed(move || verify(&old, &hash)).await?;
+        if !known {
+            self.failed(address);
+            return Err(ErrorCode::WrongCredentials);
+        }
+        let hash = self.hashed(move || hash_password(&new)).await??;
+        self.store.set_password(account.user, &hash, Some(token))
+    }
+
+    /// Gives an account a random password and signs it out everywhere.
+    pub(crate) async fn reset_password(&self, user: u32) -> Outcome<Secret> {
+        let password = code()?;
+        let typed = password.clone();
+        let hash = self.hashed(move || hash_password(&typed)).await??;
+        self.store.set_password(user, &hash, None)?;
+        Ok(Secret(password))
     }
 
     /// Hashes away from the threads that forward voice.
@@ -199,6 +229,24 @@ fn valid_name(name: &str) -> Outcome<String> {
     let valid =
         !name.is_empty() && name.chars().count() <= MAX_NAME && !name.chars().any(char::is_control);
     valid.then(|| name.to_owned()).ok_or(ErrorCode::InvalidName)
+}
+
+fn check_password(password: &str) -> Outcome<()> {
+    if password.chars().count() < MIN_PASSWORD || password.len() > MAX_PASSWORD {
+        return Err(ErrorCode::InvalidPassword);
+    }
+    Ok(())
+}
+
+/// Gives the account of this name a random password, while the server may run. `None`
+/// if there is no such account.
+pub(crate) fn reset_by_name(store: &Store, name: &str) -> Outcome<Option<String>> {
+    let Some((account, _)) = store.credentials(name.trim())? else {
+        return Ok(None);
+    };
+    let password = code()?;
+    store.set_password(account.user, &hash_password(&password)?, None)?;
+    Ok(Some(password))
 }
 
 fn hash_password(password: &str) -> Outcome<String> {

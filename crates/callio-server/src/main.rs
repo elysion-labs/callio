@@ -1,5 +1,8 @@
 //! Runs a Callio server:
 //! `callio-server [ADDRESS] [DATA_DIRECTORY] [--name NAME] [--host HOST] [--open]`.
+//!
+//! For someone who forgot their password, the owner too, while the server may run:
+//! `callio-server reset-password NAME [DATA_DIRECTORY]`.
 
 use std::{
     env, fs,
@@ -31,6 +34,12 @@ async fn main() -> anyhow::Result<()> {
             flag if flag.starts_with("--") => bail!("unknown option {flag}"),
             _ => positional.push(arg),
         }
+    }
+    if positional
+        .first()
+        .is_some_and(|arg| arg == "reset-password")
+    {
+        return reset_password(&positional[1..]);
     }
     let mut positional = positional.into_iter();
     let address: SocketAddr = positional
@@ -66,6 +75,22 @@ async fn main() -> anyhow::Result<()> {
         () = server.run() => {}
         result = stopped() => result?,
     }
+    Ok(())
+}
+
+fn reset_password(args: &[String]) -> anyhow::Result<()> {
+    let (name, data) = match args {
+        [name] => (name, DEFAULT_DATA),
+        [name, data] => (name, data.as_str()),
+        _ => bail!("use: callio-server reset-password NAME [DATA_DIRECTORY]"),
+    };
+    let path = Path::new(data).join("callio.db");
+    // Opening would create an empty one.
+    if !path.exists() {
+        bail!("there is no database at {}", path.display());
+    }
+    let password = callio_server::reset_password(&Store::open(&path)?, name)?;
+    println!("The new password of {name}: {password}");
     Ok(())
 }
 

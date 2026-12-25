@@ -16,7 +16,8 @@ docker compose logs server
 日志里有一个 `callio://` 链接，把它粘贴到 Callio 里创建所有者账号。
 
 - **防火墙：** 放行 UDP 7340（或 `CALLIO_PORT`），云服务器还要在安全组里放行。Callio 不使用 TCP，不需要反向代理和证书。
-- **更新：** `docker compose pull && docker compose up -d`。协议版本变化时，所有人的应用也要更新。
+- **更新：** `docker compose pull && docker compose up -d`。先更新服务器，再更新应用。协议版本变化时，所有人的应用都要更新。
+- **忘记密码：** `docker compose exec server callio-server reset-password 名字 /data`，会显示一个新密码。其他成员也可以由管理员在应用里重置。
 - **备份：** 证书、密钥和账号都在 `callio_data` 卷里。证书丢失后所有人都要重新添加服务器，请妥善保管备份：
 
   ```sh

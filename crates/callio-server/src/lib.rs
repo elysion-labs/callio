@@ -7,6 +7,7 @@ mod store;
 
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
+use callio_proto::ServerMessage;
 use callio_transport::{ServerIdentity, server_endpoint};
 use quinn::{Connection, Endpoint};
 use tokio::{
@@ -43,6 +44,30 @@ impl Default for Options {
             open: false,
         }
     }
+}
+
+/// A password could not be replaced.
+#[derive(Debug, thiserror::Error)]
+pub enum ResetError {
+    /// No account has the name.
+    #[error("there is no account of this name")]
+    NoSuchAccount,
+    /// The database failed. The log says why.
+    #[error("could not change the database")]
+    Failed,
+}
+
+/// Gives an account a random password, which is returned, and forgets where it is
+/// signed in. A server may run on the same database: whoever is connected then stays so
+/// until the connection ends.
+///
+/// # Errors
+///
+/// Fails when no account has the name, or when the database does.
+pub fn reset_password(store: &Store, name: &str) -> Result<String, ResetError> {
+    accounts::reset_by_name(store, name)
+        .map_err(|_| ResetError::Failed)?
+        .ok_or(ResetError::NoSuchAccount)
 }
 
 /// What every session uses.
@@ -122,6 +147,15 @@ impl Server {
 }
 
 impl Shared {
+    async fn reset_password(&self, sender: u32, user: u32) -> Outcome<()> {
+        self.state.outranks(sender, user)?;
+        let password = self.accounts.reset_password(user).await?;
+        self.state.disconnect(user, None);
+        let message = ServerMessage::NewPassword { user, password };
+        self.state.send(sender, message);
+        Ok(())
+    }
+
     fn use_invite(&self, connection: &Connection, user: u32, code: &str) -> Outcome<()> {
         let address = connection.remote_address().ip();
         self.accounts

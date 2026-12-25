@@ -20,7 +20,7 @@ pub use callio_audio_device::{AudioBackend, AudioError, AudioSelection, DeviceIn
 use callio_proto::ClientMessage;
 pub use callio_proto::{
     Account, Auth, AvatarId, ErrorCode, MAX_AVATAR, MAX_NAME, MAX_ROOM_NAME, MIN_PASSWORD, Member,
-    Presence, Role, Room, RoomSettings, ServerInfo, Token,
+    OpenInvite, Person, Presence, Role, Room, RoomSettings, Secret, ServerInfo, Token,
 };
 pub use callio_transport::{Fingerprint, Link as Invite, ParseLinkError as ParseInviteError};
 pub use callio_voice::{Meter, Quality, Suppressor};
@@ -177,6 +177,26 @@ pub enum Command {
     UseInvite(String),
     /// Use a JPEG as the avatar, or none.
     SetAvatar(Option<Vec<u8>>),
+    /// Ask for every account, which shows in [`Snapshot::people`]. Only managers may.
+    ListPeople,
+    /// Take someone out of their room, by sender.
+    Kick(u32),
+    /// Delete an account.
+    RemoveAccount(u32),
+    /// Give an account a random password, which shows in [`Snapshot::new_password`].
+    ResetPassword(u32),
+    /// Change this account's password and sign out its other devices.
+    /// [`Snapshot::password_changed`] tells when it is done.
+    ChangePassword {
+        /// The current password.
+        old: Secret,
+        /// The new one.
+        new: Secret,
+    },
+    /// Ask for the invites that still work, which show in [`Snapshot::invites`].
+    ListInvites,
+    /// Make an invite useless.
+    RevokeInvite(u32),
     /// Forget this device's token on the server. Drop the client next.
     SignOut,
 }
@@ -271,6 +291,15 @@ pub struct Played {
     pub effect: Effect,
 }
 
+/// The password that an account got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewPassword {
+    /// Whose.
+    pub user: u32,
+    /// Nobody can look it up later.
+    pub password: Secret,
+}
+
 /// Everything a user interface shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Snapshot {
@@ -294,6 +323,14 @@ pub struct Snapshot {
     pub problem: Option<Event<Problem>>,
     /// The last invite this client asked for.
     pub invite: Option<Event<Invite>>,
+    /// Every account, as of the last time this client asked.
+    pub people: Option<Vec<Person>>,
+    /// The invites that still work, as of the last time this client asked.
+    pub invites: Option<Vec<OpenInvite>>,
+    /// The last password that this client reset.
+    pub new_password: Option<Event<NewPassword>>,
+    /// This account's password was changed.
+    pub password_changed: Option<Event<()>>,
     /// The last sound effect in this client's room.
     pub effect: Option<Event<Played>>,
     /// The microphone is not sent.
@@ -425,6 +462,15 @@ impl Client {
             Command::PlayEffect(effect) => self.send(ClientMessage::PlayEffect {
                 effect: effect.number(),
             }),
+            Command::ListPeople => self.send(ClientMessage::ListPeople),
+            Command::Kick(sender) => self.send(ClientMessage::Kick { sender }),
+            Command::RemoveAccount(user) => self.send(ClientMessage::RemoveAccount { user }),
+            Command::ResetPassword(user) => self.send(ClientMessage::ResetPassword { user }),
+            Command::ChangePassword { old, new } => {
+                self.send(ClientMessage::ChangePassword { old, new });
+            }
+            Command::ListInvites => self.send(ClientMessage::ListInvites),
+            Command::RevokeInvite(id) => self.send(ClientMessage::RevokeInvite { id }),
             Command::SignOut => self.send(ClientMessage::SignOut),
         }
     }

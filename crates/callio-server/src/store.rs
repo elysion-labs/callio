@@ -6,7 +6,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use callio_proto::{Account, AvatarId, ErrorCode, Role, RoomSettings, Token};
+use callio_proto::{
+    Account, AvatarId, ErrorCode, MAX_PEOPLE, OpenInvite, Role, RoomSettings, Token,
+};
 use rusqlite::{Connection, ErrorCode as SqlError, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 use tracing::error;
@@ -214,6 +216,66 @@ impl Store {
         }
     }
 
+    /// Every account, those with special roles first.
+    pub(crate) fn people(&self) -> Outcome<Vec<Account>> {
+        let db = self.lock();
+        let mut people = db
+            .prepare(
+                "SELECT id, name, role, avatar FROM users
+                 ORDER BY role DESC, name COLLATE NOCASE LIMIT ?",
+            )
+            .map_err(internal)?;
+        people
+            .query_map([MAX_PEOPLE], account)
+            .and_then(Iterator::collect)
+            .map_err(internal)
+    }
+
+    pub(crate) fn person(&self, user: u32) -> Outcome<Option<Account>> {
+        self.lock()
+            .query_row(
+                "SELECT id, name, role, avatar FROM users WHERE id = ?",
+                [user],
+                account,
+            )
+            .optional()
+            .map_err(internal)
+    }
+
+    /// Deletes an account with its tokens. The owner stays.
+    pub(crate) fn remove_user(&self, user: u32) -> Outcome<()> {
+        self.change(|db| {
+            db.execute(
+                "DELETE FROM users WHERE id = ? AND role != ?",
+                params![user, role_number(Role::Owner)],
+            )
+            .map_err(internal)?;
+            drop_unused_avatars(db)
+        })
+    }
+
+    /// Replaces a password hash and makes every token but `keep` useless.
+    pub(crate) fn set_password(
+        &self,
+        user: u32,
+        password: &str,
+        keep: Option<&Token>,
+    ) -> Outcome<()> {
+        self.change(|db| {
+            db.execute(
+                "UPDATE users SET password = ? WHERE id = ?",
+                params![password, user],
+            )
+            .map_err(internal)?;
+            db.execute(
+                "DELETE FROM tokens WHERE user = ? AND hash IS NOT ?",
+                params![user, keep.map(|token| hash(&token.0))],
+            )
+            .map_err(internal)?;
+            Ok(())
+        })
+    }
+
     pub(crate) fn rooms(&self) -> Result<Vec<StoredRoom>, StoreError> {
         let db = self.lock();
         let mut rooms = db
@@ -293,6 +355,36 @@ impl Store {
         Ok(())
     }
 
+    /// The invites that still work, the newest first.
+    pub(crate) fn invites(&self) -> Outcome<Vec<OpenInvite>> {
+        let now = now();
+        let db = self.lock();
+        let mut invites = db
+            .prepare(
+                "SELECT rowid, room, uses, expires FROM invites
+                 WHERE uses > 0 AND expires >= ? ORDER BY expires DESC, rowid DESC LIMIT ?",
+            )
+            .map_err(internal)?;
+        invites
+            .query_map(params![now, MAX_PEOPLE], |row| {
+                Ok(OpenInvite {
+                    id: row.get(0)?,
+                    room: row.get(1)?,
+                    uses: row.get(2)?,
+                    seconds: row.get::<_, u64>(3)?.saturating_sub(now),
+                })
+            })
+            .and_then(Iterator::collect)
+            .map_err(internal)
+    }
+
+    pub(crate) fn remove_invite(&self, id: u32) -> Outcome<()> {
+        self.lock()
+            .execute("DELETE FROM invites WHERE rowid = ?", [id])
+            .map_err(internal)?;
+        Ok(())
+    }
+
     /// Uses an invite. Returns the private room it opened.
     pub(crate) fn use_invite(&self, user: u32, code: &str) -> Outcome<Option<u32>> {
         self.change(|db| use_invite(db, user, code))
@@ -314,12 +406,7 @@ impl Store {
                 params![id.map(|id| id.0), user],
             )
             .map_err(internal)?;
-            db.execute(
-                "DELETE FROM avatars WHERE id NOT IN
-                 (SELECT avatar FROM users WHERE avatar IS NOT NULL)",
-                [],
-            )
-            .map_err(internal)?;
+            drop_unused_avatars(db)?;
             Ok(id)
         })
     }
@@ -346,6 +433,16 @@ fn insert_user(db: &Transaction<'_>, name: &str, password: &str, role: Role) -> 
         role,
         avatar: None,
     })
+}
+
+fn drop_unused_avatars(db: &Transaction<'_>) -> Outcome<()> {
+    db.execute(
+        "DELETE FROM avatars WHERE id NOT IN
+         (SELECT avatar FROM users WHERE avatar IS NOT NULL)",
+        [],
+    )
+    .map_err(internal)?;
+    Ok(())
 }
 
 fn use_invite(db: &Transaction<'_>, user: u32, code: &str) -> Outcome<Option<u32>> {
@@ -473,6 +570,42 @@ mod tests {
         assert!(store.avatar(id).unwrap().is_some(), "b still uses it");
         store.set_avatar(b, None).unwrap();
         assert_eq!(store.avatar(id).unwrap(), None);
+    }
+
+    #[test]
+    fn a_new_password_keeps_one_token_at_most() {
+        let store = Store::in_memory().unwrap();
+        let user = store.create_owner("a", "hash").unwrap().user;
+        let other = store.create_member("b", "hash", "", true).unwrap().0.user;
+        let tokens = [1, 2, 3].map(|byte| Token([byte; 32]));
+        for (user, token) in [user, user, other].into_iter().zip(&tokens) {
+            store.add_token(user, token).unwrap();
+        }
+        let valid = || {
+            tokens
+                .each_ref()
+                .map(|t| store.token_account(t).unwrap().is_some())
+        };
+        store.set_password(user, "new", Some(&tokens[0])).unwrap();
+        assert_eq!(valid(), [true, false, true]);
+        store.set_password(user, "newer", None).unwrap();
+        assert_eq!(valid(), [false, false, true]);
+        assert_eq!(store.credentials("a").unwrap().unwrap().1, "newer");
+    }
+
+    #[test]
+    fn a_removed_account_leaves_nothing_but_the_owner_stays() {
+        let store = Store::in_memory().unwrap();
+        let owner = store.create_owner("a", "hash").unwrap().user;
+        let user = store.create_member("b", "hash", "", true).unwrap().0.user;
+        let image = store.set_avatar(user, Some(b"one")).unwrap().unwrap();
+        store.add_token(user, &Token([1; 32])).unwrap();
+        store.remove_user(user).unwrap();
+        store.remove_user(owner).unwrap();
+        let left = store.people().unwrap();
+        assert_eq!(left.iter().map(|a| a.user).collect::<Vec<_>>(), [owner]);
+        assert_eq!(store.avatar(image).unwrap(), None);
+        assert_eq!(store.token_account(&Token([1; 32])).unwrap(), None);
     }
 
     #[test]

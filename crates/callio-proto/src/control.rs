@@ -16,6 +16,8 @@ pub const MAX_ROOM_NAME: usize = 24;
 pub const MIN_PASSWORD: usize = 8;
 /// Largest avatar in bytes. It fits in one frame.
 pub const MAX_AVATAR: usize = 48 * 1024;
+/// Most accounts in one list, so that it fits in one frame.
+pub const MAX_PEOPLE: usize = 1_000;
 /// Longest side of an avatar in pixels.
 pub const MAX_AVATAR_SIDE: u32 = 512;
 
@@ -30,6 +32,16 @@ pub struct Token(pub [u8; 32]);
 impl fmt::Debug for Token {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Token(..)")
+    }
+}
+
+/// A password, which does not show in logs.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Secret(pub String);
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret(..)")
     }
 }
 
@@ -148,6 +160,39 @@ pub enum ClientMessage {
         /// Which one.
         effect: u8,
     },
+    /// Asks for every account, answered by [`ServerMessage::People`].
+    ListPeople,
+    /// Takes someone out of their room. They may come back.
+    Kick {
+        /// Who.
+        sender: u32,
+    },
+    /// Deletes an account, answered by [`ServerMessage::People`].
+    RemoveAccount {
+        /// Whose.
+        user: u32,
+    },
+    /// Gives an account a new password and signs it out everywhere. Answered by
+    /// [`ServerMessage::NewPassword`].
+    ResetPassword {
+        /// Whose.
+        user: u32,
+    },
+    /// Changes this account's password and signs out its other devices. Answered by
+    /// [`ServerMessage::PasswordChanged`].
+    ChangePassword {
+        /// The current password.
+        old: Secret,
+        /// The new one.
+        new: Secret,
+    },
+    /// Asks for the invites that still work, answered by [`ServerMessage::Invites`].
+    ListInvites,
+    /// Makes an invite useless, answered by [`ServerMessage::Invites`].
+    RevokeInvite {
+        /// [`OpenInvite::id`].
+        id: u32,
+    },
 }
 
 /// A message from the server.
@@ -192,6 +237,20 @@ pub enum ServerMessage {
         /// Which one.
         effect: u8,
     },
+    // An old client does not know what follows. It is sent only to those who asked.
+    /// Every account, those with special roles first.
+    People(Vec<Person>),
+    /// An account has a new password.
+    NewPassword {
+        /// Whose.
+        user: u32,
+        /// The password, which nobody can look up later.
+        password: Secret,
+    },
+    /// This account's password was changed.
+    PasswordChanged,
+    /// The invites that still work, the newest first.
+    Invites(Vec<OpenInvite>),
 }
 
 /// A request on a stream of its own, answered by one [`FileReply`].
@@ -281,6 +340,28 @@ pub struct Account {
     pub role: Role,
     /// Its picture.
     pub avatar: Option<AvatarId>,
+}
+
+/// An account as those who manage it see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Person {
+    /// Who it is.
+    pub account: Account,
+    /// Whether it is connected.
+    pub online: bool,
+}
+
+/// An invite that still works. The server does not know its code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenInvite {
+    /// Identifier.
+    pub id: u32,
+    /// The private room it opens.
+    pub room: Option<u32>,
+    /// How many more accounts it lets in.
+    pub uses: u32,
+    /// Seconds until it expires.
+    pub seconds: u64,
 }
 
 /// What the others see of a client's microphone and sound.
@@ -456,5 +537,24 @@ mod tests {
         };
         let shown = format!("{:?} {:?}", ClientMessage::Auth(auth), Token([7; 32]));
         assert_eq!(shown, "Auth(Password(..)) Token(..)");
+        let change = ClientMessage::ChangePassword {
+            old: Secret("hunter22".into()),
+            new: Secret("hunter23".into()),
+        };
+        assert!(!format!("{change:?}").contains("hunter"));
+    }
+
+    #[test]
+    fn a_full_list_of_people_fits_in_a_frame() {
+        let person = Person {
+            account: Account {
+                user: u32::MAX,
+                name: "😀".repeat(MAX_NAME),
+                role: Role::Member,
+                avatar: Some(AvatarId([9; 16])),
+            },
+            online: true,
+        };
+        assert!(encode_frame(&ServerMessage::People(vec![person; MAX_PEOPLE])).is_ok());
     }
 }

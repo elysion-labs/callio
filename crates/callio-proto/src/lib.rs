@@ -5,9 +5,9 @@ mod voice;
 
 pub use control::{
     Account, Auth, AvatarId, ClientMessage, ErrorCode, FileReply, FileRequest, FrameError,
-    LinkStats, MAX_AVATAR, MAX_AVATAR_SIDE, MAX_FRAME, MAX_NAME, MAX_ROOM_NAME, MIN_PASSWORD,
-    Member, Presence, Role, Room, RoomSettings, ServerInfo, ServerMessage, Token, decode_frame,
-    encode_frame,
+    LinkStats, MAX_AVATAR, MAX_AVATAR_SIDE, MAX_FRAME, MAX_NAME, MAX_PEOPLE, MAX_ROOM_NAME,
+    MIN_PASSWORD, Member, OpenInvite, Person, Presence, Role, Room, RoomSettings, Secret,
+    ServerInfo, ServerMessage, Token, decode_frame, encode_frame,
 };
 pub use voice::{
     MAX_VOICE_PAYLOAD, VOICE_HEADER_LEN, VoiceDecodeError, VoiceEncodeError, VoiceFlags,
