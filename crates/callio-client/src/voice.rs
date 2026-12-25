@@ -2,7 +2,6 @@
 
 use std::{
     collections::HashMap,
-    f32::consts::TAU,
     sync::{
         Arc,
         mpsc::{Receiver, RecvTimeoutError, Sender},
@@ -18,13 +17,16 @@ use callio_audio_device::{
 use callio_proto::{VoiceFlags, VoiceHeader, VoicePacket};
 use callio_voice::{
     CaptureConfig, CapturePipeline, Channels, FRAME_SAMPLES, Meter, Mixer, PLAYBACK_FRAME, Quality,
-    SAMPLE_RATE,
 };
 use quinn::Connection;
 use tokio::sync::watch;
 use tracing::warn;
 
-use crate::{AecKind, AecMode, AudioState, ClientConfig, Shared, Talk, VoiceSettings, update};
+use crate::{
+    AecKind, AecMode, AudioState, ClientConfig, Shared, Talk, VoiceSettings,
+    sound::{Player, Sound},
+    update,
+};
 
 /// Well under the 20 ms of a frame, so audio never waits long.
 const POLL: Duration = Duration::from_millis(4);
@@ -33,6 +35,8 @@ const PLAYBACK_AHEAD: usize = 2 * PLAYBACK_FRAME;
 const DEVICE_SCAN: Duration = Duration::from_secs(1);
 /// How long someone counts as speaking after their last packet.
 const SPEAKING: Duration = Duration::from_millis(250);
+/// What is still on its way to the ear when a sound was written to the device.
+const PLAYBACK_DELAY: Duration = Duration::from_millis(100);
 
 /// Where voice goes.
 pub(crate) struct VoiceLink {
@@ -50,7 +54,7 @@ pub(crate) enum Command {
     Hold(bool),
     /// Runs the devices outside a room too and measures the microphone.
     Monitor(bool),
-    Chime,
+    Play(Sound),
     AddSpeaker {
         sender: u32,
         user: u32,
@@ -103,8 +107,9 @@ pub(crate) struct Worker {
     speakers: HashMap<u32, u32>,
     volumes: HashMap<u32, f32>,
     meter: watch::Sender<Meter>,
-    /// Samples of the chime played so far.
-    chime: Option<usize>,
+    sounds: Player,
+    /// When the devices, no longer needed, have played the last sound.
+    closing: Option<Instant>,
     seq: u32,
     /// Samples captured so far. It never goes back, also when the device changes.
     timeline: u32,
@@ -138,7 +143,8 @@ impl Worker {
             speakers: HashMap::new(),
             volumes: config.volumes.clone(),
             meter,
-            chime: None,
+            sounds: Player::default(),
+            closing: None,
             seq: 0,
             timeline: 0,
             speaking: HashMap::new(),
@@ -155,6 +161,9 @@ impl Worker {
             self.send_microphone();
             self.fill_playback();
             self.show_speakers();
+            if self.closing.is_some_and(|end| Instant::now() >= end) {
+                self.open();
+            }
         }
     }
 
@@ -167,10 +176,9 @@ impl Worker {
                 self.speaking.clear();
             }
             Command::Active(active) => {
-                if self.active != active {
-                    self.active = active;
-                    self.open();
-                }
+                let ran = self.runs();
+                self.active = active;
+                self.run_or_close(ran);
             }
             Command::Hold(held) => {
                 if self.held != held {
@@ -180,15 +188,11 @@ impl Worker {
                 }
             }
             Command::Monitor(monitoring) => {
-                if self.monitoring != monitoring {
-                    let ran = self.runs();
-                    self.monitoring = monitoring;
-                    if ran != self.runs() {
-                        self.open();
-                    }
-                }
+                let ran = self.runs();
+                self.monitoring = monitoring;
+                self.run_or_close(ran);
             }
-            Command::Chime => self.chime = Some(0),
+            Command::Play(sound) => self.play(sound),
             Command::AddSpeaker { sender, user } => {
                 self.mixer.add(sender);
                 self.speakers.insert(sender, user);
@@ -203,10 +207,12 @@ impl Worker {
             }
             Command::Packet(datagram) => self.receive(&datagram),
             Command::Muted(muted) => {
+                self.switch(muted, self.muted);
                 self.muted = muted;
                 update(&self.shared, |s| s.muted = muted);
             }
             Command::Deafened(deafened) => {
+                self.switch(deafened, self.deafened);
                 self.deafened = deafened;
                 update(&self.shared, |s| s.deafened = deafened);
             }
@@ -242,6 +248,12 @@ impl Worker {
     fn change(&mut self, settings: VoiceSettings) {
         let before = std::mem::replace(&mut self.settings, settings);
         self.mixer.set_master(settings.output_volume);
+        if settings.sounds.own && !before.sounds.own {
+            self.play(Sound::On);
+        }
+        if settings.sounds.members && !before.sounds.members {
+            self.play(Sound::Joined);
+        }
         if (before.quality, before.aec) != (settings.quality, settings.aec) {
             self.open();
             return;
@@ -281,11 +293,48 @@ impl Worker {
         (self.active || self.monitoring) && !self.held
     }
 
+    /// Plays a sound that the user wants to hear, if the devices run.
+    fn play(&mut self, sound: Sound) {
+        let wanted = match sound {
+            Sound::Test => true,
+            Sound::Joined | Sound::Departed => self.settings.sounds.members && !self.deafened,
+            _ => self.settings.sounds.own,
+        };
+        let playback = self.session.as_ref().and_then(|s| s.playback.as_ref());
+        if wanted && playback.is_some_and(Result::is_ok) {
+            self.sounds.play(sound);
+        }
+    }
+
+    /// Confirms that the microphone or the sound was turned off or on.
+    fn switch(&mut self, off: bool, was_off: bool) {
+        if off != was_off {
+            self.play(if off { Sound::Off } else { Sound::On });
+        }
+    }
+
+    /// Opens or closes the devices after a change of [`runs`](Self::runs). The last sound
+    /// may end first, but the microphone stops at once.
+    fn run_or_close(&mut self, ran: bool) {
+        if ran == self.runs() {
+            return;
+        }
+        let rest = self.sounds.remaining();
+        if ran && !rest.is_zero() {
+            self.microphone = None;
+            self.closing = Some(Instant::now() + rest + PLAYBACK_DELAY);
+            update(&self.shared, |s| s.audio.aec = None);
+        } else {
+            self.open();
+        }
+    }
+
     /// Opens the devices for the current selection, replacing the streams in use.
     fn open(&mut self) {
         // The old streams must end first: some devices allow only one.
         self.microphone = None;
         self.session = None;
+        self.closing = None;
         let mut audio = AudioState::default();
         update(&self.shared, |s| audio.devices = s.audio.devices.clone());
         let route = self.selection.resolve(&audio.devices);
@@ -297,6 +346,7 @@ impl Worker {
         audio.input = route.input;
         audio.output = route.output;
         if !self.runs() {
+            self.sounds.clear();
             update(&self.shared, |s| s.audio = audio);
             return;
         }
@@ -404,9 +454,7 @@ impl Worker {
             if self.deafened {
                 frame.fill(0.0);
             }
-            if let Some(position) = self.chime {
-                self.chime = add_chime(&mut frame, position, self.settings.output_volume);
-            }
+            self.sounds.add_to(&mut frame, self.settings.output_volume);
             if let Some(microphone) = &mut self.microphone
                 && let Err(error) = microphone.pipeline.push_render(&frame)
             {
@@ -443,25 +491,4 @@ fn voice_threshold(settings: &VoiceSettings) -> Option<f32> {
         Talk::Voice(threshold) => Some(threshold),
         Talk::Push | Talk::Always => None,
     }
-}
-
-/// Adds the next part of two rising notes to a stereo frame. Returns the position after
-/// it, or `None` at the end.
-#[expect(clippy::cast_precision_loss, reason = "positions stay under a second")]
-fn add_chime(frame: &mut [f32], position: usize, volume: f32) -> Option<usize> {
-    const NOTES: [f32; 2] = [523.25, 783.99];
-    let note_length = SAMPLE_RATE as usize * 3 / 10;
-    let pairs = frame.as_chunks_mut::<2>().0;
-    let end = position + pairs.len();
-    for (pair, at) in pairs.iter_mut().zip(position..) {
-        let pitch = NOTES.get(at / note_length)?;
-        let time = (at % note_length) as f32 / SAMPLE_RATE as f32;
-        // Starts within 5 ms and fades out, so nothing clicks.
-        let envelope = (time / 0.005).min(1.0) * (-12.0 * time).exp();
-        let sample = 0.25 * volume.clamp(0.0, 2.0) * envelope * (time * pitch * TAU).sin();
-        for channel in pair {
-            *channel = (*channel + sample).clamp(-1.0, 1.0);
-        }
-    }
-    Some(end)
 }

@@ -59,6 +59,7 @@ pub(crate) enum Tab {
     Devices,
     Sound,
     Talk,
+    Cues,
     Account,
 }
 

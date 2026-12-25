@@ -24,6 +24,7 @@ key key F59E0B
 leave phone-x F43F5E
 limiter activity F43F5E
 lock lock F97316
+members users 06B6D4
 mic mic 5393FF
 mic-off mic-off F97316
 name user EC4899
@@ -38,6 +39,7 @@ sign-out log-out F43F5E
 signal signal 22C55E
 signal-off wifi-off F43F5E
 signal-slow signal F59E0B
+sounds bell F59E0B
 speaker speaker 8B5CF6
 speaking volume 22C55E
 volume-off volume-off F97316

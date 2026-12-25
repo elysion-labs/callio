@@ -8,7 +8,7 @@ use callio_audio_device::{
 };
 use callio_client::{
     AecMode, Auth, Client, ClientConfig, Command, ConnectionState, ErrorCode, Meter, Problem,
-    Quality, Role, Room, RoomSettings, ServerAddress, SignInError, Snapshot, Talk, Token,
+    Quality, Role, Room, RoomSettings, ServerAddress, SignInError, Snapshot, Sounds, Talk, Token,
     VoiceSettings, look_up, sign_in,
 };
 use callio_server::{Options, Server, Store};
@@ -33,6 +33,11 @@ const TONE: VoiceSettings = VoiceSettings {
     talk: Talk::Always,
     input_volume: 1.0,
     output_volume: 1.0,
+    // They would pass for voices.
+    sounds: Sounds {
+        own: false,
+        members: false,
+    },
 };
 
 /// A server that can vanish at once, like a crashed process.
@@ -558,4 +563,74 @@ async fn a_held_call_releases_the_devices_and_comes_back() {
 
     alice.command(Command::SetHeld(false));
     until_level(&bob_audio, "bob hears alice again", LOUD).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sounds_tell_what_happens_unless_turned_off() {
+    const AUDIBLE: fn(f32) -> bool = |level| level > 0.005;
+    let mut server = TestServer::start();
+    let audio = Arc::new(FakeBackend::new(0.0));
+    let alice = server.client("alice", &audio).await;
+    let bob = server.client("bob", &Arc::new(FakeBackend::new(0.0))).await;
+    let sounds = |own, members| {
+        Command::SetVoice(VoiceSettings {
+            sounds: Sounds { own, members },
+            ..TONE
+        })
+    };
+
+    alice.command(sounds(true, true));
+    alice.command(Command::Join(HALL));
+    until_level(&audio, "alice entered", AUDIBLE).await;
+    until_level(&audio, "and then", SILENT).await;
+    bob.command(Command::Join(HALL));
+    until_level(&audio, "bob came", AUDIBLE).await;
+    until_level(&audio, "and then", SILENT).await;
+    bob.command(Command::Leave);
+    until_level(&audio, "bob went", AUDIBLE).await;
+    until_level(&audio, "and then", SILENT).await;
+    alice.command(Command::SetMuted(true));
+    until_level(&audio, "alice muted", AUDIBLE).await;
+    until_level(&audio, "and then", SILENT).await;
+
+    server.crash();
+    until_level(&audio, "connection lost", AUDIBLE).await;
+    until_level(&audio, "and then", SILENT).await;
+    server.resume();
+    until_level(&audio, "connection restored", AUDIBLE).await;
+    until_level(&audio, "and then", SILENT).await;
+
+    // Turning the others' sounds off leaves the own ones.
+    alice.command(sounds(true, false));
+    until(&bob, "bob is back", |s| {
+        s.connection == ConnectionState::Online
+    })
+    .await;
+    bob.command(Command::Join(HALL));
+    until(&alice, "bob came again", |s| members(s).count() == 2).await;
+    stays_silent(&audio).await;
+
+    let opened = audio.opened().len();
+    alice.command(Command::Leave);
+    until_level(&audio, "alice left", AUDIBLE).await;
+    until(&alice, "microphone stopped", |s| s.audio.aec.is_none()).await;
+    alice.command(sounds(false, false));
+    sleep(Duration::from_secs(1)).await;
+    let last = audio.played();
+    sleep(Duration::from_millis(200)).await;
+    assert_eq!(audio.played(), last, "the devices closed after the sound");
+    assert_eq!(audio.opened().len(), opened, "and did not open again");
+
+    alice.command(Command::Join(HALL));
+    until(&alice, "alice is back", |s| s.joined).await;
+    alice.command(Command::SetMuted(false));
+    stays_silent(&audio).await;
+}
+
+/// Watches for longer than a sound takes to start.
+async fn stays_silent(audio: &FakeBackend) {
+    for _ in 0..25 {
+        sleep(Duration::from_millis(20)).await;
+        assert!(SILENT(level(audio)), "level {}", level(audio));
+    }
 }

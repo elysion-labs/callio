@@ -19,7 +19,7 @@ use callio_client::{
 use callio_server::{Options, Server, Store};
 use callio_transport::{Link, ServerIdentity};
 use image::{DynamicImage, ImageFormat, RgbImage};
-use nsh_core::{ImageData, picker::PickedFile, prelude::*};
+use nsh_core::{Checked, ImageData, picker::PickedFile, prelude::*};
 use nsh_engine::{EngineConfig, Root};
 use nsh_testing::{Headless, MemoryStorage};
 use tokio::runtime::Runtime;
@@ -237,6 +237,13 @@ fn joins_mutes_picks_a_device_and_leaves() {
         devices().opened().iter().any(|request| request.stereo)
     })
     .unwrap();
+    app.press("text:提示音").unwrap();
+    for switch in ["label:操作提示音", "label:成员进出提示音"] {
+        let is_on = |app: &Headless| app.screen().accessibility_state(switch).unwrap().checked;
+        assert_eq!(is_on(&app), Some(Checked::True), "{switch} starts on");
+        app.press(switch).unwrap();
+        assert_eq!(is_on(&app), Some(Checked::False), "{switch} turns off");
+    }
     app.press("label:关闭").unwrap();
 
     app.press("label:返回房间列表").unwrap();

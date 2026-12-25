@@ -27,7 +27,8 @@ pub(crate) fn settings(session: Session) -> AnyElement {
             [
                 (Tab::Devices, "设备"),
                 (Tab::Sound, "声音"),
-                (Tab::Talk, "说话方式"),
+                (Tab::Talk, "说话"),
+                (Tab::Cues, "提示音"),
                 (Tab::Account, "账号"),
             ],
             move || session.tab.get(),
@@ -38,6 +39,7 @@ pub(crate) fn settings(session: Session) -> AnyElement {
                 Tab::Devices => devices(session),
                 Tab::Sound => sound(session),
                 Tab::Talk => talk(session),
+                Tab::Cues => cues(session),
                 Tab::Account => account::account(session),
             };
             // Room for the light around keys, which the scroll would cut off.
@@ -184,6 +186,26 @@ fn sound(session: Session) -> View {
             move || session.preferences(|p| p.limiter),
             move |on| session.prefer(|p| p.limiter = on),
         ))
+}
+
+/// The short sounds for what happens.
+fn cues(session: Session) -> View {
+    view()
+        .child(ui::switch(
+            Icon::Sounds,
+            "操作提示音",
+            "进出房间、开关麦克风和声音、断线时",
+            move || session.preferences(|p| p.own_sounds),
+            move |on| session.prefer(|p| p.own_sounds = on),
+        ))
+        .child(ui::switch(
+            Icon::Members,
+            "成员进出提示音",
+            "有人进入或离开你所在的房间时",
+            move || session.preferences(|p| p.member_sounds),
+            move |on| session.prefer(|p| p.member_sounds = on),
+        ))
+        .child(ui::hint("打开时会试听一次，音量跟随总音量。"))
 }
 
 fn talk(session: Session) -> View {

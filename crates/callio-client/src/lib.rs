@@ -3,6 +3,7 @@
 
 mod connection;
 mod greeting;
+mod sound;
 mod voice;
 
 use std::{
@@ -25,7 +26,7 @@ pub use callio_voice::{Meter, Quality};
 pub use greeting::{ServerAddress, SignInError, look_up, sign_in};
 use tokio::sync::{mpsc, watch};
 
-use crate::connection::Request;
+use crate::{connection::Request, sound::Sound};
 
 /// Who removes the echo of the speakers from the microphone.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -50,6 +51,24 @@ pub enum Talk {
     Always,
 }
 
+/// Which short sounds tell what happens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sounds {
+    /// What this client does: entering, leaving, muting, and losing the connection.
+    pub own: bool,
+    /// Others entering and leaving the room. Not while deafened.
+    pub members: bool,
+}
+
+impl Default for Sounds {
+    fn default() -> Self {
+        Self {
+            own: true,
+            members: true,
+        }
+    }
+}
+
 /// How sound is processed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VoiceSettings {
@@ -69,6 +88,8 @@ pub struct VoiceSettings {
     pub input_volume: f32,
     /// The volume of everyone together, from 0 to 2.
     pub output_volume: f32,
+    /// Short sounds for what happens. Turning some on plays one of them.
+    pub sounds: Sounds,
 }
 
 impl Default for VoiceSettings {
@@ -82,6 +103,7 @@ impl Default for VoiceSettings {
             talk: Talk::Voice(0.5),
             input_volume: 1.0,
             output_volume: 1.0,
+            sounds: Sounds::default(),
         }
     }
 }
@@ -353,7 +375,7 @@ impl Client {
             Command::SetPushed(pushed) => self.tell(voice::Command::Pushed(pushed)),
             Command::SetHeld(held) => self.tell(voice::Command::Hold(held)),
             Command::SetMonitoring(on) => self.tell(voice::Command::Monitor(on)),
-            Command::PlayChime => self.tell(voice::Command::Chime),
+            Command::PlayChime => self.tell(voice::Command::Play(Sound::Test)),
             Command::SetVolume { user, volume } => {
                 self.tell(voice::Command::Volume { user, volume });
             }

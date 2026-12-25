@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use callio_client::{AecMode, AudioSelection, Quality, Talk, VoiceSettings};
+use callio_client::{AecMode, AudioSelection, Quality, Sounds, Talk, VoiceSettings};
 use nsh_core::storage::Storage;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -42,6 +42,10 @@ pub(crate) struct Preferences {
     pub(crate) noise_suppression: bool,
     pub(crate) automatic_gain: bool,
     pub(crate) limiter: bool,
+    /// Short sounds for what the user does.
+    pub(crate) own_sounds: bool,
+    /// Short sounds for others entering and leaving the room.
+    pub(crate) member_sounds: bool,
     pub(crate) talk: TalkMode,
     /// How easily speech is noticed, in percent.
     pub(crate) sensitivity: u8,
@@ -60,6 +64,8 @@ impl Default for Preferences {
             noise_suppression: true,
             automatic_gain: true,
             limiter: true,
+            own_sounds: true,
+            member_sounds: true,
             talk: TalkMode::default(),
             sensitivity: 50,
             key: TalkKey::default(),
@@ -110,6 +116,10 @@ impl Preferences {
             },
             input_volume: f32::from(self.input_volume) / 100.0,
             output_volume: f32::from(self.output_volume) / 100.0,
+            sounds: Sounds {
+                own: self.own_sounds,
+                members: self.member_sounds,
+            },
         }
     }
 }

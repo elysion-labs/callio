@@ -2,7 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{Arc, mpsc as std_mpsc},
     time::Duration,
 };
@@ -25,6 +25,7 @@ use crate::{
     Avatars, ClientConfig, ConnectionState, Event, Invite, Link, Problem, ServerAddress, Shared,
     SignInError, Snapshot, Token,
     greeting::{Greeted, Welcome, greet},
+    sound::Sound,
     update,
     voice::{self, VoiceLink},
 };
@@ -87,6 +88,8 @@ pub(crate) struct Connector {
     voice: std_mpsc::Sender<voice::Command>,
     /// The room to be in, kept across connections.
     wanted: Cell<Option<u32>>,
+    /// The room this client was last in, also kept across connections.
+    inside: Cell<Option<u32>>,
     presence: Cell<Presence>,
     events: Cell<u64>,
 }
@@ -112,6 +115,7 @@ impl Connector {
             avatars,
             voice,
             wanted: Cell::new(None),
+            inside: Cell::new(None),
             presence: Cell::default(),
             events: Cell::new(0),
         }
@@ -125,7 +129,11 @@ impl Connector {
                 None => End::Closed,
                 Some(Ok((greeted, welcome))) => {
                     attempt = 0;
-                    self.serve(greeted, welcome, &mut requests).await
+                    let end = self.serve(greeted, welcome, &mut requests).await;
+                    if self.inside.get().is_some() {
+                        self.play(Sound::Lost);
+                    }
+                    end
                 }
                 Some(Err(SignInError::Unreachable)) => End::Lost,
                 Some(Err(error @ SignInError::Refused(code))) if passes(code) => {
@@ -175,6 +183,10 @@ impl Connector {
     fn tell(&self, command: voice::Command) {
         // The worker outlives the connection, except while the client closes.
         let _ = self.voice.send(command);
+    }
+
+    fn play(&self, sound: Sound) {
+        self.tell(voice::Command::Play(sound));
     }
 
     fn event<T>(&self, value: T) -> Event<T> {
@@ -233,6 +245,9 @@ impl Connector {
 
     fn left(&self) {
         self.wanted.set(None);
+        if self.inside.take().is_some() {
+            self.play(Sound::Left);
+        }
         self.tell(voice::Command::Active(false));
         self.tell(voice::Command::Link(None));
         update(&self.shared, |s| {
@@ -438,7 +453,8 @@ impl Connector {
         let wanted = self.wanted.get();
         match inside {
             Some(room) if Some(room.id) == wanted => {
-                if session.confirmed.replace(wanted) != wanted {
+                let new = session.confirmed.replace(wanted) != wanted;
+                if new {
                     session.speakers.take();
                     self.tell(voice::Command::Active(true));
                     self.tell(voice::Command::Link(Some(VoiceLink {
@@ -447,7 +463,22 @@ impl Connector {
                         me: session.me,
                     })));
                 }
-                self.hear(room, session);
+                let (came, went) = self.hear(room, session);
+                if new {
+                    let back = self.inside.replace(wanted) == wanted;
+                    self.play(if back {
+                        Sound::Restored
+                    } else {
+                        Sound::Entered
+                    });
+                } else {
+                    if came {
+                        self.play(Sound::Joined);
+                    }
+                    if went {
+                        self.play(Sound::Departed);
+                    }
+                }
             }
             // Still in the last room, on the way to another.
             Some(room) => session.confirmed.set(Some(room.id)),
@@ -467,19 +498,23 @@ impl Connector {
         });
     }
 
-    /// Plays exactly the others in `room`.
-    fn hear(&self, room: &Room, session: &Session) {
+    /// Plays exactly the others in `room`. Returns whether people came and whether
+    /// people went. Someone who reconnects did neither.
+    fn hear(&self, room: &Room, session: &Session) -> (bool, bool) {
         let others = room.members.iter().filter(|m| m.sender != session.me);
         let others: BTreeMap<_, _> = others.map(|m| (m.sender, m.account.user)).collect();
         let before = session.speakers.replace(others.clone());
         for sender in before.keys().filter(|sender| !others.contains_key(sender)) {
             self.tell(voice::Command::RemoveSpeaker(*sender));
         }
-        for (sender, user) in others {
+        for (&sender, &user) in &others {
             if !before.contains_key(&sender) {
                 self.tell(voice::Command::AddSpeaker { sender, user });
             }
         }
+        let (before, now): (BTreeSet<_>, BTreeSet<_>) =
+            (before.values().collect(), others.values().collect());
+        (!now.is_subset(&before), !before.is_subset(&now))
     }
 
     /// Asks for the avatars that are not known yet.
