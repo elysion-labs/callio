@@ -8,6 +8,10 @@ on:
         description: Sign the packages with the release key and hand them over
         type: boolean
         default: false
+  # A change here is tried before a release depends on it.
+  push:
+    branches: [main]
+    paths: [.github/workflows/package.yml]
   schedule:
     - cron: "17 3 */3 * *"
   workflow_dispatch:
