@@ -5,55 +5,75 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::{
-    session::{Dialog, Page, Session},
+    session::{Page, Session},
     ui::{self, Icon, motion},
 };
 
 const ICON: f32 = 24.0;
+/// Three buttons with what is around them.
+const SHORT: f32 = 3.0 * 44.0 + 2.0 * 8.0 + 2.0 * PADDING + 2.0;
+const LONG: f32 = 320.0;
+const PADDING: f32 = 8.0;
 
+/// Only the buttons inside the room. Elsewhere it grows and says which room it is.
 pub(crate) fn call_bar(session: Session, page: Memo<Page>) -> impl IntoElement {
     let inside = computed(move || page.get() == Page::Room);
     let shown = computed(move || {
         matches!(page.get(), Page::Rooms | Page::Room) && session.snapshot(|s| s.room.is_some())
     });
     when(shown, move || {
-        let bar = view()
+        let bar = element_ref();
+        let last = stored(untracked(|| inside.get()));
+        effect(move || {
+            let inside = inside.get();
+            if last.replace(inside) != inside {
+                motion::stretch(bar);
+            }
+        });
+        let long = move || {
+            if is_desktop() {
+                LONG
+            } else {
+                (window().width.0 - 32.0).min(400.0)
+            }
+        };
+        let content = view()
+            .element_ref(&bar)
             .flex_row()
             .items_center()
-            .gap_2()
-            .mx_4()
+            .justify_end()
+            .self_center()
+            .overflow_hidden()
             .mb_4()
-            .p_2()
-            .pl_3()
+            .p(px(PADDING))
+            .w(move || px(if inside.get() { SHORT } else { long() }))
             .rounded(px(18.0))
             .border_1()
             .border_color(move || theme().input)
             .bg(move || theme().popover)
-            .when(is_desktop(), |v| v.w(px(320.0)).self_center())
             .when(!is_desktop(), |v| v.mb_safe_area_plus(px(12.0)))
-            .child(about(session, inside))
-            .child(when(inside, move || {
-                motion::pop(ui::icon_button(
-                    "设置",
-                    ui::icon(Icon::Settings, ICON),
-                    || false,
-                    move || session.open(Dialog::Settings),
-                ))
-            }))
-            .children(buttons(session));
-        motion::rise(bar, 8.0, motion::BASE)
+            .child(about(session, inside, move || long() - SHORT))
+            .child(
+                view()
+                    .flex_row()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .children(buttons(session)),
+            );
+        motion::rise(content, 8.0, motion::BASE)
     })
 }
 
-/// The room, which a press shows. Inside it, where its name is above, the user's own link.
-fn about(session: Session, inside: Memo<bool>) -> impl IntoElement {
+/// The room. A press goes there. It keeps its width while the bar closes over it, so
+/// that its text does not wrap on the way.
+fn about(
+    session: Session,
+    inside: Memo<bool>,
+    width: impl Fn() -> f32 + Copy + 'static,
+) -> impl IntoElement {
     let name = move || {
         let room = session.current_room();
         room.map(|room| room.settings.name).unwrap_or_default()
-    };
-    let delay = move || {
-        let link = session.snapshot(|s| s.me.and_then(|me| s.links.get(&me).copied()));
-        link.map_or_else(|| "测量中".to_owned(), |link| format!("{} ms", link.rtt_ms))
     };
     let joined = move || session.snapshot(|s| s.joined);
     let state = move || {
@@ -63,47 +83,37 @@ fn about(session: Session, inside: Memo<bool>) -> impl IntoElement {
             "正在连接"
         }
     };
-    nsh_base::button()
+    let button = nsh_base::button()
         .on_press(move || session.show(Page::Room))
         .disabled(inside)
-        .accessibility_label(move || {
-            let label = if inside.get() {
-                format!("{}，延迟 {}", state(), delay())
-            } else {
-                format!("回到 {}", name())
-            };
-            Some(label.into())
-        })
-        .flex_1()
-        .min_w(px(0.0))
+        .focusable(move || !inside.get())
+        .accessibility_label(move || Some(format!("回到 {}", name()).into()))
         .min_h(px(44.0))
+        .pl_1()
+        .pr_2()
         .justify_center()
         .rounded(move || theme().radius)
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .active(|s| s.opacity(0.7))
-        .child(dynamic(move || {
-            let line = if inside.get() {
-                text(delay).tabular_nums()
-            } else {
-                text(name)
-            };
-            motion::rise(
-                view().child(
-                    ui::body(line)
-                        .font_weight(FontWeight::MEDIUM)
-                        .number_of_lines(1),
-                ),
-                4.0,
-                motion::BASE,
-            )
-        }))
+        .child(
+            ui::body(text(name))
+                .font_weight(FontWeight::MEDIUM)
+                .number_of_lines(1),
+        )
         .child(text(state).text_xs().text_color(move || {
             if joined() {
                 ui::success()
             } else {
                 ui::warning()
             }
-        }))
+        }));
+    let content = view()
+        .flex_shrink_0()
+        .w(move || px(width()))
+        .accessibility_elements_hidden(inside)
+        .style_when(inside, |s| s.opacity(0.0))
+        .child(button);
+    motion::smooth(content, motion::FAST)
 }
 
 fn buttons(session: Session) -> [AnyElement; 3] {

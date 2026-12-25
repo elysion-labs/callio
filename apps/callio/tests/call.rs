@@ -213,6 +213,14 @@ fn an_owner_sets_up_the_server_and_makes_a_room() {
     app.press("role:button[创建]").unwrap();
     app.wait_for_within("text:开黑", WAIT).unwrap();
 
+    app.press("text:开黑").unwrap();
+    app.wait_for_within("label:房间设置", WAIT).unwrap();
+    app.press("label:房间设置").unwrap();
+    app.wait_for("role:button[删除房间]").unwrap();
+    app.press("label:关闭").unwrap();
+    app.press("label:返回房间列表").unwrap();
+    app.wait_for("text:新建房间").unwrap();
+
     app.press("label:邀请朋友").unwrap();
     app.wait_for_within("text:/^callio:/", WAIT).unwrap();
     app.press("role:button[复制链接]").unwrap();

@@ -79,8 +79,15 @@ pub(crate) fn glide() {
     }
 }
 
+/// Lets `element` spring to the size that the current change gives it.
+pub(crate) fn stretch(element: ElementRef) {
+    if !reduce_motion() {
+        element.animate_layout(LayoutTransition::spring(Spring::new(DRAWER)));
+    }
+}
+
 /// Lets style changes take `duration_ms`.
-pub(super) fn smooth<S: Styled>(element: S, duration_ms: f32) -> S {
+pub(crate) fn smooth<S: Styled>(element: S, duration_ms: f32) -> S {
     if reduce_motion() {
         element
     } else {

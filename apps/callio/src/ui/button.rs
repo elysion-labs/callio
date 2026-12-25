@@ -71,6 +71,30 @@ pub(crate) fn list_action(
     motion::smooth(button, motion::INSTANT)
 }
 
+/// A title that opens what it names.
+pub(crate) fn title_button(
+    label: &'static str,
+    title: Text,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    let button = nsh_base::button()
+        .on_press(on_press)
+        .accessibility_label(label)
+        .max_w(relative(1.0))
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .hit_slop(px(10.0))
+        .rounded(px(6.0))
+        .focus_visible(tokens::focus_ring)
+        .hover(|s| s.opacity(0.8))
+        .active(|s| s.opacity(0.6))
+        .when(is_desktop(), |b| b.tooltip(text(label)))
+        .child(title)
+        .child(view().text_color(tokens::muted).child(chevron_right()));
+    motion::smooth(button, motion::INSTANT)
+}
+
 /// A small action that should not draw the eye.
 pub(crate) fn quiet_button(label: &'static str, on_press: impl Fn() + 'static) -> ButtonElement {
     nsh_base::button()
