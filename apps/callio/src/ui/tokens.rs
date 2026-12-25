@@ -42,6 +42,23 @@ pub(crate) fn hint(message: impl IntoReactive<SharedString>) -> Text {
         .text_color(move || theme().muted_foreground)
 }
 
+/// Marks the one line of a list where the user is.
+pub(crate) fn tag(name: &'static str) -> View {
+    view()
+        .px_2()
+        .py_0p5()
+        .rounded_full()
+        .border_1()
+        .border_color(|| success().opacity(0.4))
+        .bg(|| success().opacity(0.16))
+        .child(
+            text(name)
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(success),
+        )
+}
+
 /// Less important than the text around it.
 pub(crate) fn muted() -> AdaptiveColor {
     theme().muted_foreground

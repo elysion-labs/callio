@@ -139,58 +139,39 @@ fn person(session: Session, sender: u32) -> AnyElement {
             )
             .child(
                 view()
-                    .flex_row()
-                    .gap_3()
-                    .child(
-                        ui::content_button(
-                            Variant::Secondary,
-                            [
-                                ui::icon_of(
-                                    move || {
-                                        if silenced() {
-                                            Icon::Speaking
-                                        } else {
-                                            Icon::VolumeOff
-                                        }
-                                    },
-                                    24.0,
-                                )
-                                .into_element(),
-                                text(move || {
-                                    if silenced() {
-                                        "恢复声音"
-                                    } else {
-                                        "只对我静音"
-                                    }
-                                })
-                                .into_element(),
-                            ],
-                            move || {
-                                session.hear(user, |hearing| hearing.silenced = !hearing.silenced)
-                            },
-                        )
-                        .flex_1()
-                        .min_w(px(0.0)),
-                    )
+                    .gap_1()
+                    .child(ui::list_action_of(
+                        move || {
+                            if silenced() {
+                                Icon::Speaking
+                            } else {
+                                Icon::VolumeOff
+                            }
+                        },
+                        move || {
+                            if silenced() {
+                                "恢复声音"
+                            } else {
+                                "只对我静音"
+                            }
+                        },
+                        move || session.hear(user, |hearing| hearing.silenced = !hearing.silenced),
+                    ))
                     .child(when(
                         move || {
                             session.role() == Role::Owner
                                 && account.with(|account| account.role != Role::Owner)
                         },
                         move || {
-                            ui::content_button(
-                                Variant::Secondary,
-                                [
-                                    ui::icon(Icon::Admin, 24.0).into_element(),
-                                    text(move || {
-                                        if is_admin() {
-                                            "取消管理员"
-                                        } else {
-                                            "设为管理员"
-                                        }
-                                    })
-                                    .into_element(),
-                                ],
+                            ui::list_action_of(
+                                || Icon::Admin,
+                                move || {
+                                    if is_admin() {
+                                        "取消管理员"
+                                    } else {
+                                        "设为管理员"
+                                    }
+                                },
                                 move || {
                                     let role = if untracked(is_admin) {
                                         Role::Member
@@ -200,19 +181,22 @@ fn person(session: Session, sender: u32) -> AnyElement {
                                     session.set_role(user, role);
                                 },
                             )
-                            .flex_1()
-                            .min_w(px(0.0))
+                        },
+                    ))
+                    .child(when(
+                        move || session.outranks(account.with(|account| account.role)),
+                        move || {
+                            ui::list_action(
+                                Icon::Kick,
+                                Variant::Danger,
+                                "移出房间",
+                                move || {
+                                    session.open(Dialog::Kick(sender));
+                                },
+                            )
                         },
                     )),
             )
-            .child(when(
-                move || session.outranks(account.with(|account| account.role)),
-                move || {
-                    ui::list_action(Icon::Kick, Variant::Danger, "移出房间", move || {
-                        session.open(Dialog::Kick(sender));
-                    })
-                },
-            ))
     };
     let top = view()
         .flex_row()

@@ -147,12 +147,17 @@ fn glyph(markup: &str) -> Svg {
 
 /// The icon and the name of a control below them, which must carry the name itself.
 pub(crate) fn label(shape: Icon, name: &'static str) -> View {
+    label_of(icon(shape, 24.0), name)
+}
+
+/// A [`label`] with any icon and text.
+pub(super) fn label_of(icon: impl IntoElement, name: impl IntoReactive<SharedString>) -> View {
     view()
         .flex_row()
         .items_center()
         .gap_1()
         .accessibility_elements_hidden(true)
-        .child(icon(shape, 24.0))
+        .child(icon)
         .child(text(name).text_sm().font_weight(FontWeight::MEDIUM))
 }
 

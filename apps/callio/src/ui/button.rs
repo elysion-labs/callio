@@ -4,7 +4,8 @@ use nsh_core::prelude::*;
 
 use super::tokens::Corners;
 
-use super::{Icon, emoji as emoji_drawing, felt, icon::chevron_right, label, motion, tokens};
+use super::icon::{chevron_right, icon_of, label_of};
+use super::{Icon, emoji as emoji_drawing, felt, label, motion, tokens};
 
 /// What a button means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +55,17 @@ pub(crate) fn list_action(
     line(variant, name, label(shape, name), on_press)
 }
 
+/// A [`list_action`] whose icon and text follow the state it changes.
+pub(crate) fn list_action_of(
+    shape: impl Fn() -> Icon + 'static,
+    name: impl IntoReactive<SharedString>,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    let name = name.into_reactive();
+    let content = label_of(icon_of(shape, 24.0), name.clone());
+    line(Variant::Secondary, name, content, on_press)
+}
+
 /// Someone as a line of a list, which opens what can be done about them.
 pub(crate) fn person_action(
     picture: View,
@@ -87,16 +99,16 @@ pub(crate) fn person_line(picture: View, name: String, about: String) -> View {
         )
 }
 
-/// A line that opens something, with an arrow at its end.
+/// A line of a list that does something, with an arrow at its end.
 fn line(
     variant: Variant,
-    name: impl Into<SharedString>,
+    name: impl IntoReactive<SharedString>,
     content: View,
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
     let button = nsh_base::button()
         .on_press(felt(on_press))
-        .accessibility_label(name.into())
+        .accessibility_label(name.into_reactive().map(Some))
         .flex_row()
         .items_center()
         .justify_between()

@@ -23,8 +23,8 @@ mod tokens;
 pub(crate) use art::{Art, art, cheer, emoji};
 pub(crate) use avatar::{avatar, avatar_button, avatars, picture_badge};
 pub(crate) use button::{
-    Edge, Variant, bare_button, button, content_button, emoji_key, icon_button, list_action, pad,
-    person_action, person_line, quiet_button,
+    Edge, Variant, bare_button, button, content_button, emoji_key, icon_button, list_action,
+    list_action_of, pad, person_action, person_line, quiet_button,
 };
 pub(crate) use field::{copyable, error, field};
 pub(crate) use haptics::{Feel, enable_haptics, feel, felt};
@@ -39,4 +39,4 @@ pub(crate) use switch::switch;
 pub(crate) use tile::{aimed, plain_tile, tile};
 pub(crate) use title_bar::{WINDOW_BUTTONS, beside_window_buttons, drag_strip};
 pub(crate) use toast::toast;
-pub(crate) use tokens::{Corners, body, heading, hint, muted, success, warning};
+pub(crate) use tokens::{Corners, body, heading, hint, muted, success, tag, warning};

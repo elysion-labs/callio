@@ -109,12 +109,10 @@ pub(super) fn changelog(session: Session) -> AnyElement {
     let versions = changes(CHANGELOG).map(|(version, text)| {
         let title = view()
             .flex_row()
-            .items_baseline()
-            .justify_between()
+            .items_center()
+            .gap_2()
             .child(ui::heading(version).text_base())
-            .when(version == VERSION, |v| {
-                v.child(ui::hint("当前版本").text_xs())
-            });
+            .when(version == VERSION, |v| v.child(ui::tag("当前版本")));
         view().gap_2().child(title).child(notes(text))
     });
     let versions: Vec<_> = versions.collect();
