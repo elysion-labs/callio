@@ -200,7 +200,8 @@ impl Setup {
             self.report(Field::Code, "请填写这个码");
             return None;
         }
-        if name.is_empty() || name.chars().count() > MAX_NAME {
+        // An older account may have a longer name.
+        if name.is_empty() || (creating && name.chars().count() > MAX_NAME) {
             self.report(Field::Name, format!("名字应为 1 到 {MAX_NAME} 个字"));
             return None;
         }

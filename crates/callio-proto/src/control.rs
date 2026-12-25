@@ -8,8 +8,8 @@ use thiserror::Error;
 /// Largest encoded control message in bytes.
 pub const MAX_FRAME: usize = 65_536;
 
-/// Longest account name in characters.
-pub const MAX_NAME: usize = 32;
+/// Longest name of a new account in characters.
+pub const MAX_NAME: usize = 8;
 /// Longest room name in characters.
 pub const MAX_ROOM_NAME: usize = 24;
 /// Shortest password in characters.

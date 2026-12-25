@@ -278,6 +278,10 @@ async fn accounts_sign_in_by_password_or_token_until_they_sign_out() {
     assert_eq!(short.err(), Some(ErrorCode::InvalidPassword));
     let nameless = Client::sign_in(&server, register(" ", "")).await;
     assert_eq!(nameless.err(), Some(ErrorCode::InvalidName));
+    let long = Client::sign_in(&server, register("九个字的名字太长了", "")).await;
+    assert_eq!(long.err(), Some(ErrorCode::InvalidName));
+    let fits = Client::sign_in(&server, register("八个字的名字可以", "")).await;
+    assert!(fits.is_ok(), "eight characters fit");
 
     other.send(ClientMessage::SignOut).await;
     timeout(WAIT, other.connection.closed()).await.unwrap();
