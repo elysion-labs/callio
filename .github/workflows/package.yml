@@ -75,7 +75,7 @@ jobs:
           if [ ! -e "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ]; then
             choco install innosetup --yes --no-progress
           fi
-          nsh package --target windows
+          nsh package --target windows 2>&1 | tee "$RUNNER_TEMP/package.log"
       - name: Package for Android
         if: steps.plan.outputs.build == 'true' && matrix.target == 'android'
         env:
@@ -92,7 +92,7 @@ jobs:
           else
             unset NSH_KEYSTORE_PASSWORD
           fi
-          nsh package --target android --abi arm64-v8a "${signing[@]}"
+          nsh package --target android --abi arm64-v8a "${signing[@]}" 2>&1 | tee "$RUNNER_TEMP/package.log"
           # Android refuses an update that another key signed.
           if [ -n "$KEYSTORE" ]; then
             tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
@@ -100,6 +100,14 @@ jobs:
               grep -q 6e3d5cffe255169bf2e1503a6aea8e6d32b3ecb8fb62d82fa7d0bfa43c660f97 ||
               { echo "::error::The APK does not carry Callio's certificate."; exit 1; }
           fi
+
+      # Readable without opening the log.
+      - name: Show why it failed
+        if: failure()
+        run: |
+          [ -e "$RUNNER_TEMP/package.log" ] || exit 0
+          sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/package.log" | grep -v '^ *Compiling' | tail -n 40 |
+            node -e 'console.log("::error::" + require("fs").readFileSync(0, "utf8").trim().replaceAll("%", "%25").replaceAll("\r", "").replaceAll("\n", "%0A"))'
 
       - name: Collect
         if: inputs.sign
