@@ -1,0 +1,27 @@
+# See README.md beside this file.
+name: callio
+services:
+  server:
+    build: ..
+    image: callio-server
+    restart: unless-stopped
+    # The server listens on the port that others see, so that its links are right.
+    command:
+      - "0.0.0.0:${CALLIO_PORT:-7340}"
+      - /data
+      - --host
+      - "${CALLIO_HOST:?set CALLIO_HOST in deploy/.env}"
+      - --name
+      - "${CALLIO_NAME:-Callio}"
+    ports:
+      - "${CALLIO_PORT:-7340}:${CALLIO_PORT:-7340}/udp"
+    volumes:
+      - data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+volumes:
+  data:

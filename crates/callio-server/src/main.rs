@@ -64,9 +64,24 @@ async fn main() -> anyhow::Result<()> {
     println!("{link}\n\nIf others cannot reach {host}, start the server with --host ADDRESS.");
     tokio::select! {
         () = server.run() => {}
-        result = tokio::signal::ctrl_c() => result?,
+        result = stopped() => result?,
     }
     Ok(())
+}
+
+/// Waits until the user or the system, such as Docker, ends the server.
+async fn stopped() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = signal(SignalKind::terminate())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result,
+            _ = terminate.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await
 }
 
 /// The address other computers on the network most likely reach.
