@@ -260,14 +260,6 @@ impl Session {
             .with(|saved| saved.as_ref().map(|s| s.name.clone()).unwrap_or_default())
     }
 
-    pub(crate) fn server_host(&self) -> String {
-        self.server.with(|s| {
-            s.as_ref()
-                .map(|s| s.server.host.clone())
-                .unwrap_or_default()
-        })
-    }
-
     pub(crate) fn role(&self) -> Role {
         self.snapshot(|s| s.account.as_ref().map(|account| account.role))
             .unwrap_or_default()

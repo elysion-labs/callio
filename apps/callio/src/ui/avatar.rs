@@ -1,4 +1,4 @@
-use nsh_base::theme;
+use nsh_base::{ButtonElement, theme};
 use nsh_core::{element::ImageSrc, prelude::*};
 
 use super::{Icon, icon, motion, tokens};
@@ -35,22 +35,17 @@ pub(crate) fn avatar(
 }
 
 /// The user's own picture. A press anywhere on it changes it.
-pub(crate) fn editable_avatar(
+pub(crate) fn avatar_button(
     side: f32,
     name: impl Fn() -> String + Copy + 'static,
     picture: impl Fn() -> Option<ImageSrc> + 'static,
     on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    let (badge, shape) = if side < 80.0 {
-        (26.0, 18.0)
-    } else {
-        (36.0, 24.0)
-    };
+) -> ButtonElement {
     let button = nsh_base::button()
         .on_press(on_press)
         .accessibility_label("更换头像")
-        .self_center()
         .size(px(side))
+        .flex_shrink_0()
         .rounded_full()
         .focus_visible(tokens::focus_ring)
         .active(|s| {
@@ -60,21 +55,23 @@ pub(crate) fn editable_avatar(
                 s.scale(0.96)
             }
         })
-        .child(avatar(side, name, picture))
-        .child(
-            view()
-                .absolute()
-                .right(px(-4.0))
-                .bottom(px(-4.0))
-                .size(px(badge))
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(move || theme().secondary)
-                .shadow(tokens::raised())
-                .child(icon(Icon::Picture, shape)),
-        );
+        .child(avatar(side, name, picture));
     motion::smooth(button, motion::FAST)
+}
+
+/// The badge of a large [`avatar_button`], which says that it can be changed.
+pub(crate) fn picture_badge() -> View {
+    view()
+        .absolute()
+        .right(px(-4.0))
+        .bottom(px(-4.0))
+        .size(px(36.0))
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(move || theme().secondary)
+        .shadow(tokens::raised())
+        .child(icon(Icon::Picture, 24.0))
 }
 
 /// The first few of several people, overlapping.

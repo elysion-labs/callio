@@ -19,7 +19,7 @@ mod title_bar;
 mod toast;
 mod tokens;
 
-pub(crate) use avatar::{avatar, avatars, editable_avatar};
+pub(crate) use avatar::{avatar, avatar_button, avatars, picture_badge};
 pub(crate) use button::{ButtonSize, Variant, button, content_button, icon_button, quiet_button};
 pub(crate) use field::{error, field};
 pub(crate) use haptics::{Feel, enable_haptics, feel};

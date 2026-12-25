@@ -233,12 +233,15 @@ pub(crate) fn choose_picture(session: Session) -> AnyElement {
                     .items_center()
                     .gap_3()
                     .py_4()
-                    .child(ui::editable_avatar(
-                        128.0,
-                        move || account().name,
-                        move || session.picture(account().avatar),
-                        move || session.pick_avatar(),
-                    ))
+                    .child(
+                        ui::avatar_button(
+                            128.0,
+                            move || account().name,
+                            move || session.picture(account().avatar),
+                            move || session.pick_avatar(),
+                        )
+                        .child(ui::picture_badge()),
+                    )
                     .child(ui::heading(move || account().name).number_of_lines(1)),
             )
             .child(
