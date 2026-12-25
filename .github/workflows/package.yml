@@ -28,12 +28,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: windows
-            os: windows-latest
-          - target: android
-            os: ubuntu-latest
-    runs-on: ${{ matrix.os }}
+        target: [windows, android]
+    # Android too: NSH first builds the app for the machine itself, and Callio does not
+    # support Linux.
+    runs-on: windows-latest
     timeout-minutes: 120
     environment: ${{ inputs.sign && 'release' || '' }}
     defaults:
@@ -82,7 +80,8 @@ jobs:
           KEYSTORE: ${{ inputs.sign && secrets.ANDROID_KEYSTORE || '' }}
           NSH_KEYSTORE_PASSWORD: ${{ inputs.sign && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
         run: |
-          export ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME
+          export ANDROID_NDK_HOME="$ANDROID_HOME\\ndk\\29.0.14206865"
+          export CMAKE_GENERATOR_aarch64_linux_android=Ninja
           signing=()
           if [ -n "$KEYSTORE" ]; then
             keystore=$RUNNER_TEMP/release.keystore
@@ -95,8 +94,8 @@ jobs:
           nsh package --target android --abi arm64-v8a "${signing[@]}" 2>&1 | tee "$RUNNER_TEMP/package.log"
           # Android refuses an update that another key signed.
           if [ -n "$KEYSTORE" ]; then
-            tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-            "$tools/apksigner" verify --print-certs .nsh/out/*-android-aarch64.apk |
+            tools=$(ls -d "$(cygpath -u "$ANDROID_HOME")"/build-tools/* | sort -V | tail -1)
+            "$tools/apksigner.bat" verify --print-certs .nsh/out/*-android-aarch64.apk |
               grep -q 6e3d5cffe255169bf2e1503a6aea8e6d32b3ecb8fb62d82fa7d0bfa43c660f97 ||
               { echo "::error::The APK does not carry Callio's certificate."; exit 1; }
           fi
