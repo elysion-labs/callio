@@ -470,7 +470,7 @@ dependencies = [
 
 [[package]]
 name = "callio-audio-device"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "jni 0.21.1",
  "ndk-context",
@@ -482,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "callio-client"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -500,7 +500,7 @@ dependencies = [
 
 [[package]]
 name = "callio-proto"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
  "postcard",
@@ -511,7 +511,7 @@ dependencies = [
 
 [[package]]
 name = "callio-server"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -531,7 +531,7 @@ dependencies = [
 
 [[package]]
 name = "callio-transport"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "callio-proto",
  "quinn",
@@ -544,7 +544,7 @@ dependencies = [
 
 [[package]]
 name = "callio-voice"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "deep_filter",
  "earshot",
@@ -2642,7 +2642,7 @@ dependencies = [
 
 [[package]]
 name = "nsh-app-callio"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "base64",
  "callio-audio-device",

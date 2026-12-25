@@ -257,7 +257,7 @@ pub enum ServerMessage {
 /// it opens. Clients leave out what they do not know, and old ones never look.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Notice {
-    /// The server program's version, such as `0.2.0`.
+    /// The server program's version, such as `0.1.0`.
     Version(String),
 }
 
