@@ -23,6 +23,9 @@ use crate::{
 pub(crate) const OUTBOX: usize = 256;
 /// How long someone counts as speaking after their last packet.
 const SPEAKING: Duration = Duration::from_millis(300);
+/// A client that sent nothing during this many rounds of link quality is gone. A living
+/// one confirms each round, and gives the connection up itself before this.
+const SILENT_ROUNDS: u8 = 3;
 /// Sound effects of one client that come faster than this are dropped.
 const EFFECT_GAP: Duration = Duration::from_millis(250);
 
@@ -57,6 +60,10 @@ struct Peer {
     outbox: mpsc::Sender<ServerMessage>,
     sent: u64,
     lost: u64,
+    /// Datagrams that came from this client.
+    received: u64,
+    /// Rounds since the last one.
+    silent: u8,
     last_voice: Option<Instant>,
     last_effect: Option<Instant>,
     /// The speakers this client was told last.
@@ -74,6 +81,21 @@ impl Peer {
     fn offer(&self, message: ServerMessage) {
         if self.outbox.capacity() > OUTBOX / 2 {
             let _ = self.outbox.try_send(message);
+        }
+    }
+
+    /// Ends the connection of a client that vanished, instead of leaving it in the room
+    /// beside its successor until the connection times out.
+    fn check(&mut self) {
+        let received = self.connection.stats().udp_rx.datagrams;
+        if received == self.received {
+            self.silent += 1;
+        } else {
+            self.received = received;
+            self.silent = 0;
+        }
+        if self.silent >= SILENT_ROUNDS {
+            self.connection.close(1_u32.into(), b"silent");
         }
     }
 
@@ -200,6 +222,8 @@ impl State {
                     outbox,
                     sent: 0,
                     lost: 0,
+                    received: 0,
+                    silent: 0,
                     last_voice: None,
                     last_effect: None,
                     told: Vec::new(),
@@ -432,6 +456,7 @@ impl State {
         let mut inner = self.lock();
         let mut rooms: HashMap<u32, Vec<LinkStats>> = HashMap::new();
         for (sender, peer) in &mut inner.peers {
+            peer.check();
             if let Some(room) = peer.room {
                 rooms.entry(room).or_default().push(peer.sample(*sender));
             } else {

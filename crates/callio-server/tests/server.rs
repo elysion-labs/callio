@@ -340,6 +340,38 @@ async fn effects_reach_the_room_but_not_too_often() {
 }
 
 #[tokio::test]
+async fn a_client_that_vanishes_does_not_stay_in_the_room() {
+    let server = start(true);
+    let mut owner = Client::owner(&server).await;
+    let theirs = server.clone();
+    let vanished = std::thread::spawn(move || {
+        // Without its runtime the client sends nothing any more, like a killed app.
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let client = runtime.block_on(Client::guest(&theirs, "ghost"));
+        let sender = client.sender;
+        std::mem::forget(client);
+        runtime.shutdown_background();
+        sender
+    });
+    let vanished = tokio::task::spawn_blocking(|| vanished.join().unwrap());
+    let sender = vanished.await.unwrap();
+    owner.rooms(|rooms| holds(&rooms[0], sender)).await;
+    let gone = async {
+        loop {
+            // Something comes at least every two seconds, also when nothing changes.
+            if let ServerMessage::Rooms(rooms) = owner.recv().await
+                && !holds(&rooms[0], sender)
+            {
+                return;
+            }
+        }
+    };
+    timeout(Duration::from_secs(9), gone).await.unwrap();
+    // The owner did nothing either, but is there.
+    owner.join(HALL).await;
+}
+
+#[tokio::test]
 async fn voice_reaches_only_those_in_the_room_who_listen() {
     let server = start(true);
     let mut owner = Client::owner(&server).await;
