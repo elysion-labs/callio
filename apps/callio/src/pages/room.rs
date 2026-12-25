@@ -27,11 +27,27 @@ pub(crate) fn room(session: Session) -> AnyElement {
         .min_h(px(0.0))
         .child(top(session))
         .child(notices(session))
-        .child(scroll().flex_1().child(grid().p_4().child(each(
-            members,
-            |member| member.sender,
-            move |member, _| tile(session, member),
-        ))))
+        .child(
+            scroll().flex_1().child(
+                grid()
+                    .p_4()
+                    .child(each(
+                        members,
+                        |member| member.sender,
+                        move |member, _| tile(session, member),
+                    ))
+                    .child(when(
+                        move || session.role().manages(),
+                        move || {
+                            ui::plain_tile(Icon::Invite, "邀请朋友", move || {
+                                if let Some(room) = untracked(|| session.current_room()) {
+                                    session.invite(Some(room.id));
+                                }
+                            })
+                        },
+                    )),
+            ),
+        )
         .into_element()
 }
 
@@ -42,31 +58,26 @@ fn top(session: Session) -> impl IntoElement {
             format!("{} / {} 人", room.members.len(), room.settings.capacity)
         })
     };
-    header()
-        .child(ui::bare_button(
-            ui::Edge::Left,
-            "返回房间列表",
-            ui::back(),
-            move || {
-                session.show(Page::Rooms);
-            },
-        ))
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .child(
-                    ui::heading(move || settings.get().map(|s| s.name).unwrap_or_default())
-                        .number_of_lines(1),
-                )
-                .child(ui::hint(count)),
-        )
-        .child(ui::bare_button(
-            ui::Edge::Right,
-            "设置",
-            ui::icon(Icon::Settings, 24.0),
-            move || session.open(Dialog::Settings),
-        ))
+    let back = ui::bare_button(
+        ui::Edge::Left,
+        "返回房间列表",
+        ui::back(),
+        move || {
+            session.show(Page::Rooms);
+        },
+    );
+    let actions = view().child(ui::bare_button(
+        ui::Edge::Right,
+        "设置",
+        ui::icon(Icon::Settings, 24.0),
+        move || session.open(Dialog::Settings),
+    ));
+    header(
+        Some(back.into_element()),
+        move || settings.get().map(|s| s.name).unwrap_or_default(),
+        count,
+        actions,
+    )
 }
 
 fn tile(session: Session, member: ReadSignal<Member>) -> impl IntoElement {

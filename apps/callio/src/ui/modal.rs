@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use nsh_base::{dialog, theme};
 use nsh_core::prelude::*;
 
-use super::{Edge, bare_button, close, drawer::drawer, motion, tokens};
+use super::{Edge, bare_button, close, drawer::drawer, motion, title_bar::drag_strip, tokens};
 
 /// A dialog that just changed its height may have moved away from the pointer. A press
 /// beside it was then meant for it.
@@ -39,6 +39,8 @@ pub(crate) fn modal<E: IntoElement, A: IntoElement>(
                             }
                         }),
                 )
+                // The dialog covers the header of the page.
+                .child(drag_strip())
                 .child(motion::pop(
                     card()
                         .m(auto())

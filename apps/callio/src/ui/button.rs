@@ -113,9 +113,12 @@ pub(crate) fn bare_button(
     content: impl IntoElement,
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
+    let side = if is_desktop() { 36.0 } else { 44.0 };
+    // The drawing is about 20 wide.
+    let overhang = px((20.0 - side) / 2.0);
     let button = nsh_base::button()
         .on_press(on_press)
-        .size(px(44.0))
+        .size(px(side))
         .flex_shrink_0()
         .items_center()
         .justify_center()
@@ -132,8 +135,8 @@ pub(crate) fn bare_button(
         .child(content);
     let button = match edge {
         Edge::None => button,
-        Edge::Left => button.ml(px(-12.0)),
-        Edge::Right => button.mr(px(-12.0)),
+        Edge::Left => button.ml(overhang),
+        Edge::Right => button.mr(overhang),
     };
     motion::smooth(button, motion::INSTANT)
 }

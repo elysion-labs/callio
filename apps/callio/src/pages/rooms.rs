@@ -57,14 +57,7 @@ pub(crate) fn rooms(session: Session) -> AnyElement {
 fn top(session: Session, manages: Memo<bool>) -> impl IntoElement {
     let present =
         move || session.snapshot(|s| s.rooms.iter().map(|room| room.members.len()).sum::<usize>());
-    header()
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .child(ui::heading(move || session.server_name()).number_of_lines(1))
-                .child(ui::hint(move || format!("{} 人在房间里", present()))),
-        )
+    let actions = view()
         .child(when(manages, move || {
             ui::bare_button(
                 ui::Edge::None,
@@ -78,7 +71,13 @@ fn top(session: Session, manages: Memo<bool>) -> impl IntoElement {
             "设置",
             ui::icon(Icon::Settings, 24.0),
             move || session.open(Dialog::Settings),
-        ))
+        ));
+    header(
+        None,
+        move || session.server_name(),
+        move || format!("{} 人在房间里", present()),
+        actions,
+    )
 }
 
 fn tile(session: Session, room: ReadSignal<Room>) -> nsh_base::ButtonElement {

@@ -46,7 +46,7 @@ pub fn app_with(audio: Arc<dyn AudioBackend>) -> impl IntoElement {
 
     let mut title_bar = TitleBarOptions::default();
     title_bar.style = TitleBarStyle::Hidden;
-    title_bar.height = Some(px(40.0));
+    title_bar.height = Some(px(ui::WINDOW_BUTTONS));
     let mut attributes = WindowAttributes::default();
     attributes.min_size = Some(Some(size(px(340.0), px(480.0))));
     attributes.title_bar = Some(title_bar);
@@ -61,7 +61,6 @@ pub fn app_with(audio: Arc<dyn AudioBackend>) -> impl IntoElement {
                 .flex_1()
                 .bg(move || theme().background)
                 .text_color(move || theme().foreground)
-                .child(ui::title_bar())
                 .child(pages::shell(session))
         })
 }

@@ -36,6 +36,10 @@ pub(crate) fn shell(session: Session) -> impl IntoElement {
             let content = view().flex_1().min_h(px(0.0)).child(content);
             motion::rise(content, 8.0, motion::SLOW)
         }))
+        .child(when(
+            move || is_desktop() && !matches!(page.get(), Page::Rooms | Page::Room),
+            ui::drag_strip,
+        ))
         .child(call_bar::call_bar(session, page))
         .child(dialogs::host(session))
         .child(when(
@@ -53,15 +57,32 @@ fn message(session: Session) -> impl IntoElement {
     })
 }
 
-/// The bar at the top of a page.
-fn header() -> View {
-    view()
-        .flex_row()
-        .items_center()
-        .gap_2p5()
-        .px_4()
-        .py_3()
-        .when(!is_desktop(), |v| v.pt_safe_area_plus(px(12.0)))
+/// The top of a page: a title with a line below it, and icons at its ends. On the
+/// desktops the window buttons share its first line.
+fn header(
+    back: Option<AnyElement>,
+    title: impl IntoReactive<SharedString>,
+    about: impl IntoReactive<SharedString>,
+    actions: View,
+) -> View {
+    let bar = view().flex_row().items_start().gap_2p5().pb_3();
+    let bar = if is_desktop() {
+        ui::beside_window_buttons(bar).pt(px(6.0))
+    } else {
+        bar.px_4().pt_safe_area_plus(px(8.0))
+    };
+    // The middle of the title is the middle of the icons.
+    let inset = if is_desktop() { 4.0 } else { 8.0 };
+    bar.children(back)
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .pt(px(inset))
+                .child(ui::heading(title).number_of_lines(1))
+                .child(ui::hint(about)),
+        )
+        .child(actions.flex_row())
 }
 
 /// A square grid of cards.

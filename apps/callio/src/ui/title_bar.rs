@@ -1,20 +1,23 @@
-use nsh_base::theme;
 use nsh_core::{element::desktop, prelude::*};
 
-/// The window's own title bar on the desktops. Phones have none.
-pub(crate) fn title_bar() -> impl IntoElement {
-    when(is_desktop(), || {
-        view()
-            .h(move || desktop::title_bar().top)
-            .pl(move || desktop::title_bar().left)
-            .pr(move || desktop::title_bar().right)
-            .justify_center()
-            .window_drag(true)
-            .child(
-                text("Callio")
-                    .px_4()
-                    .text_xs()
-                    .text_color(move || theme().muted_foreground),
-            )
-    })
+/// How tall the system's window buttons are, which lie over the page.
+pub(crate) const WINDOW_BUTTONS: f32 = 48.0;
+
+/// The empty upper edge of a page without a header, to move the window by.
+pub(crate) fn drag_strip() -> View {
+    view()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right(move || desktop::title_bar().right)
+        .h(px(WINDOW_BUTTONS))
+        .window_drag(true)
+}
+
+/// Keeps the ends of a page's header clear of the window buttons.
+pub(crate) fn beside_window_buttons(header: View) -> View {
+    header
+        .pl(move || px(16.0) + desktop::title_bar().left)
+        .pr(move || px(16.0) + desktop::title_bar().right)
+        .window_drag(true)
 }
