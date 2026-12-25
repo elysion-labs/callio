@@ -84,6 +84,7 @@ pub(crate) enum Tab {
     Talk,
     Cues,
     Account,
+    Version,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -9,6 +9,7 @@ mod people;
 mod room;
 mod rooms;
 mod settings;
+mod version;
 
 use callio_client::{Account, ConnectionState, Role};
 use nsh_core::prelude::*;

@@ -1,10 +1,10 @@
-//! Devices, sound, when to talk, and the account.
+//! Devices, sound, when to talk, the account, and the version.
 
 use std::time::Duration;
 
 use nsh_core::prelude::*;
 
-use super::account;
+use super::{account, version};
 use crate::{
     platform::{self, HAS_TALK_KEYS, TalkKey},
     preferences::{Denoise, Echo, TalkMode},
@@ -33,6 +33,7 @@ pub(crate) fn settings(session: Session) -> AnyElement {
                 (Tab::Talk, "说话"),
                 (Tab::Cues, "提示"),
                 (Tab::Account, "账号"),
+                (Tab::Version, "版本"),
             ],
             move || session.tab.get(),
             move |tab| {
@@ -49,6 +50,7 @@ pub(crate) fn settings(session: Session) -> AnyElement {
                 Tab::Talk => talk(session),
                 Tab::Cues => cues(session),
                 Tab::Account => account::account(session),
+                Tab::Version => version::version(session),
             };
             // Room for the light around keys, which the scroll would cut off.
             let content = content.gap_4().px_1().py_1();

@@ -357,8 +357,14 @@ fn owners_silence_and_appoint_people() {
 #[test]
 fn the_shown_version_is_the_packages() {
     let manifest = include_str!("../nsh.json");
-    let version = format!("\"version\": \"{}\"", env!("CARGO_PKG_VERSION"));
-    assert!(manifest.contains(&version), "{version}");
+    let version = env!("CARGO_PKG_VERSION");
+    assert!(manifest.contains(&format!("\"version\": \"{version}\"")));
+    let server = TestServer::start();
+    let mut app = server.app(server.register("小明", &server.setup_code));
+    app.press("label:设置").unwrap();
+    app.press("text:版本").unwrap();
+    app.wait_for(&format!("text:{version}")).unwrap();
+    app.wait_for("label:项目主页").unwrap();
 }
 
 #[test]

@@ -53,6 +53,7 @@ noise sparkles 8B5CF6
 owner crown F59E0B
 password lock-keyhole 22C55E
 picture image 06B6D4
+project globe 06B6D4
 quality audio-lines EC4899
 remove-account user-x F43F5E
 room door-open F59E0B
@@ -66,6 +67,7 @@ signal-slow signal F59E0B
 sounds bell F59E0B
 speaker speaker 8B5CF6
 speaking volume 22C55E
+version info 5393FF
 volume-off volume-off F97316
 warning triangle-alert F59E0B
 ICONS
