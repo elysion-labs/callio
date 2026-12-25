@@ -116,6 +116,8 @@ impl TestServer {
             audio: AudioSelection::default(),
             voice: VoiceSettings {
                 talk: Talk::Always,
+                // Tones are noise to it.
+                noise_suppression: None,
                 ..VoiceSettings::default()
             },
             volumes: HashMap::new(),

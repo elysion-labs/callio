@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["apps", "third_party"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,12 +20,15 @@ callio-voice = { path = "crates/callio-voice" }
 anyhow = "1"
 argon2 = { version = "0.5", features = ["std"] }
 bitflags = "2"
+deep_filter = { path = "third_party/deep_filter" }
 earshot = "2"
 fastrand = "2"
 bytes = "1"
 getrandom = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
+ndarray = "0.15"
 neteq = { version = "1", default-features = false, features = ["ropus"] }
+nnnoiseless = { version = "0.5", default-features = false }
 opus = "0.4"
 postcard = { version = "1", features = ["use-std"] }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }

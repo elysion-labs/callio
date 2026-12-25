@@ -34,7 +34,8 @@
 
 - [x] Opus 语音，可选省流量的语音模式或立体声高音质
 - [x] 回声消除：优先用设备自带的，没有时由 Callio 处理
-- [x] 降噪、自动调节音量、防爆音
+- [x] 三种降噪可选，强度可调：标准（WebRTC）、智能（RNNoise）、强力（DeepFilterNet）
+- [x] 自动调节音量、防爆音
 - [x] 说话时发送、按键说话（桌面）、一直开启
 
 **连得稳**
@@ -118,6 +119,7 @@ apps/callio ── callio-client ─┬─ callio-voice
 | [`callio-audio-device`](./crates/callio-audio-device) | 声卡的选择、采集和播放 |
 | [`callio-transport`](./crates/callio-transport) | QUIC 连接 |
 | [`callio-proto`](./crates/callio-proto) | 客户端和服务器共用的消息 |
+| [`third_party/deep_filter`](./third_party/deep_filter) | 精简过的 DeepFilterNet 和它的模型 |
 | [`callio-server`](./crates/callio-server) | 账号、房间和语音转发，不解码语音 |
 
 ```sh
@@ -130,6 +132,7 @@ cd apps/callio && cargo test    # 界面测试，带真实服务器
 
 - [Native Shell](https://nsh.dev)：界面
 - [quinn](https://github.com/quinn-rs/quinn)、[Opus](https://opus-codec.org)：传输和编码
+- [RNNoise](https://github.com/xiph/rnnoise)（[nnnoiseless](https://github.com/jneem/nnnoiseless)）、[DeepFilterNet](https://github.com/Rikorose/DeepFilterNet)、WebRTC：降噪和回声消除
 - [Kubai Icons](./apps/callio/assets/icons/kubai/LICENSE)、[Lucide](./apps/callio/assets/icons/lucide/LICENSE)：图标
 - README 的样式参考了 [Project AIRI](https://github.com/moeru-ai/airi)
 

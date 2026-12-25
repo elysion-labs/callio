@@ -4,14 +4,15 @@ use opus::Encoder;
 use sonora::{
     AudioProcessing, Config, StreamConfig,
     config::{
-        AdaptiveDigital, EchoCanceller, GainController2, HighPassFilter, MaxProcessingRate,
-        NoiseSuppression, Pipeline,
+        self, AdaptiveDigital, EchoCanceller, GainController2, HighPassFilter, MaxProcessingRate,
+        NoiseSuppressionLevel, Pipeline,
     },
 };
 
 use crate::{
-    BLOCK_SAMPLES, Channels, FRAME_SAMPLES, Limiter, PLAYBACK_FRAME, Quality, SAMPLE_RATE,
-    VoiceError, check_len, codec,
+    BLOCK_SAMPLES, Channels, FRAME_SAMPLES, Limiter, NoiseSuppression, PLAYBACK_FRAME, Quality,
+    SAMPLE_RATE, Suppressor, VoiceError, check_len, codec,
+    denoise::Denoiser,
     vad::{Gate, SpeechDetector},
 };
 
@@ -24,8 +25,8 @@ pub struct CaptureConfig {
     pub channels: Channels,
     /// Cancel echo in software. Leave it off when the device already does.
     pub echo_cancellation: bool,
-    /// Suppress steady background noise.
-    pub noise_suppression: bool,
+    /// Take out background noise.
+    pub noise_suppression: Option<NoiseSuppression>,
     /// Even out the speaker's level.
     pub automatic_gain: bool,
     /// Hold down sudden loud sounds.
@@ -45,7 +46,7 @@ impl CaptureConfig {
             quality,
             channels,
             echo_cancellation: true,
-            noise_suppression: voice,
+            noise_suppression: voice.then(NoiseSuppression::default),
             automatic_gain: voice,
             limiter: true,
             gain: 1.0,
@@ -77,7 +78,11 @@ pub struct Meter {
 /// Runs on a worker thread, never in an audio callback, because it allocates.
 pub struct CapturePipeline {
     channels: Channels,
+    /// Echo and steady noise.
     processing: Option<AudioProcessing>,
+    denoiser: Option<Denoiser>,
+    /// The level is evened out last, or noise would be turned up first.
+    leveling: Option<AudioProcessing>,
     detector: SpeechDetector,
     threshold: Option<f32>,
     gain: f32,
@@ -98,6 +103,10 @@ impl CapturePipeline {
         Ok(Self {
             channels: config.channels,
             processing: processing(&config),
+            denoiser: config
+                .noise_suppression
+                .and_then(|noise| Denoiser::new(noise, config.channels)),
+            leveling: config.automatic_gain.then(|| leveling(config.channels)),
             detector: SpeechDetector::new(),
             threshold: config.voice_threshold,
             gain: valid_gain(config.gain),
@@ -109,11 +118,27 @@ impl CapturePipeline {
         })
     }
 
-    /// Changes what [`CaptureConfig::voice_threshold`] and [`CaptureConfig::gain`] set
-    /// without interrupting the audio.
-    pub fn adjust(&mut self, voice_threshold: Option<f32>, gain: f32) {
+    /// Changes what [`CaptureConfig::voice_threshold`], [`CaptureConfig::gain`] and
+    /// [`NoiseSuppression::strength`] set without interrupting the audio.
+    pub fn adjust(
+        &mut self,
+        voice_threshold: Option<f32>,
+        gain: f32,
+        noise: Option<NoiseSuppression>,
+    ) {
         self.threshold = voice_threshold;
         self.gain = valid_gain(gain);
+        let Some(noise) = noise else { return };
+        if let Some(denoiser) = &mut self.denoiser {
+            denoiser.adjust(noise);
+        } else if let Some(processing) = &mut self.processing {
+            let mut settings = processing.config().clone();
+            let level = steady(noise);
+            if settings.noise_suppression.is_some() && settings.noise_suppression != level {
+                settings.noise_suppression = level;
+                processing.apply_config(settings);
+            }
+        }
     }
 
     /// What the last frame held.
@@ -153,6 +178,14 @@ impl CapturePipeline {
         if let Some(processing) = &mut self.processing {
             in_blocks(&mut frame, self.channels, |input, output| {
                 processing.process_capture_f32(input, output)
+            })?;
+        }
+        if let Some(denoiser) = &mut self.denoiser {
+            denoiser.process(&mut frame);
+        }
+        if let Some(leveling) = &mut self.leveling {
+            in_blocks(&mut frame, self.channels, |input, output| {
+                leveling.process_capture_f32(input, output)
             })?;
         }
         for sample in &mut frame {
@@ -198,35 +231,67 @@ fn loudness(frame: &[f32]) -> f32 {
 }
 
 fn processing(config: &CaptureConfig) -> Option<AudioProcessing> {
-    if !(config.echo_cancellation || config.noise_suppression || config.automatic_gain) {
+    let noise_suppression = config.noise_suppression.and_then(steady);
+    let high_pass = config.quality == Quality::Voice;
+    if !(config.echo_cancellation || high_pass || noise_suppression.is_some()) {
         return None;
     }
-    let settings = Config {
+    Some(webrtc(
+        Config {
+            high_pass_filter: high_pass.then(HighPassFilter::default),
+            echo_canceller: config.echo_cancellation.then(EchoCanceller::default),
+            noise_suppression,
+            ..Config::default()
+        },
+        config.channels,
+    ))
+}
+
+fn leveling(channels: Channels) -> AudioProcessing {
+    webrtc(
+        Config {
+            gain_controller2: Some(GainController2 {
+                adaptive_digital: Some(AdaptiveDigital::default()),
+                ..GainController2::default()
+            }),
+            ..Config::default()
+        },
+        channels,
+    )
+}
+
+/// WebRTC's own noise suppression, when it is chosen. It has four levels.
+fn steady(noise: NoiseSuppression) -> Option<config::NoiseSuppression> {
+    let level = match noise.strength() {
+        ..=0.25 => NoiseSuppressionLevel::Low,
+        ..=0.5 => NoiseSuppressionLevel::Moderate,
+        ..=0.75 => NoiseSuppressionLevel::High,
+        _ => NoiseSuppressionLevel::VeryHigh,
+    };
+    (noise.suppressor == Suppressor::Steady).then(|| config::NoiseSuppression {
+        level,
+        ..config::NoiseSuppression::default()
+    })
+}
+
+fn webrtc(config: Config, channels: Channels) -> AudioProcessing {
+    let config = Config {
         pipeline: Pipeline {
             // The default of 32 kHz would remove everything over 16 kHz.
             maximum_internal_processing_rate: MaxProcessingRate::Rate48kHz,
             ..Pipeline::default()
         },
-        high_pass_filter: (config.quality == Quality::Voice).then(HighPassFilter::default),
-        echo_canceller: config.echo_cancellation.then(EchoCanceller::default),
-        noise_suppression: config.noise_suppression.then(NoiseSuppression::default),
-        gain_controller2: config.automatic_gain.then(|| GainController2 {
-            adaptive_digital: Some(AdaptiveDigital::default()),
-            ..GainController2::default()
-        }),
-        ..Config::default()
+        ..config
     };
-    let channels = match config.channels {
+    let count = match channels {
         Channels::Mono => 1,
         Channels::Stereo => 2,
     };
-    Some(
-        AudioProcessing::builder()
-            .config(settings)
-            .capture_config(StreamConfig::new(SAMPLE_RATE, channels))
-            .render_config(StreamConfig::new(SAMPLE_RATE, 2))
-            .build(),
-    )
+    AudioProcessing::builder()
+        .config(config)
+        .capture_config(StreamConfig::new(SAMPLE_RATE, count))
+        .render_config(StreamConfig::new(SAMPLE_RATE, 2))
+        .build()
 }
 
 /// Runs `process` on each 10 ms of an interleaved frame, one slice per channel.
@@ -287,7 +352,7 @@ mod tests {
     #[test]
     fn echo_is_reduced_by_20_db() {
         let config = CaptureConfig {
-            noise_suppression: false,
+            noise_suppression: None,
             automatic_gain: false,
             ..CaptureConfig::new(Quality::Voice, Channels::Mono)
         };

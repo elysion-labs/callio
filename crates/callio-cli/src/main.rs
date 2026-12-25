@@ -12,7 +12,7 @@ use anyhow::{Context, anyhow, bail};
 use callio_audio_device::fake::FakeBackend;
 use callio_client::{
     AudioBackend, AudioSelection, Auth, Client, ClientConfig, Command, ConnectionState, Invite,
-    ServerAddress, Snapshot, Talk, VoiceSettings, sign_in,
+    NoiseSuppression, ServerAddress, Snapshot, Talk, VoiceSettings, sign_in,
 };
 use tokio::sync::mpsc;
 
@@ -61,8 +61,9 @@ async fn main() -> anyhow::Result<()> {
             token,
             audio: selection.clone(),
             voice: VoiceSettings {
-                // The fake microphone's tone is not speech.
+                // The fake microphone's tone is not speech, but noise.
                 talk: if fake { Talk::Always } else { Talk::Voice(0.5) },
+                noise_suppression: (!fake).then(NoiseSuppression::default),
                 ..VoiceSettings::default()
             },
             volumes: HashMap::new(),

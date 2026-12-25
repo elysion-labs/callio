@@ -97,7 +97,7 @@ mod tests {
     fn tone(quality: Quality, channels: Channels, frames: usize) -> Vec<EncodedFrame> {
         let config = CaptureConfig {
             echo_cancellation: false,
-            noise_suppression: false,
+            noise_suppression: None,
             automatic_gain: false,
             voice_threshold: None,
             ..CaptureConfig::new(quality, channels)

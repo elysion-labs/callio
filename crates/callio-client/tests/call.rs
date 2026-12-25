@@ -8,8 +8,8 @@ use callio_audio_device::{
 };
 use callio_client::{
     AecMode, Auth, Client, ClientConfig, Command, ConnectionState, Effect, ErrorCode, Meter,
-    Problem, Quality, Role, Room, RoomSettings, ServerAddress, SignInError, Snapshot, Sounds, Talk,
-    Token, VoiceSettings, look_up, sign_in,
+    NoiseSuppression, Problem, Quality, Role, Room, RoomSettings, ServerAddress, SignInError,
+    Snapshot, Sounds, Suppressor, Talk, Token, VoiceSettings, look_up, sign_in,
 };
 use callio_server::{Options, Server, Store};
 use callio_transport::ServerIdentity;
@@ -27,7 +27,11 @@ const HALL: u32 = 1;
 const TONE: VoiceSettings = VoiceSettings {
     quality: Quality::Voice,
     aec: AecMode::System,
-    noise_suppression: true,
+    // A network would take the tones for noise.
+    noise_suppression: Some(NoiseSuppression {
+        suppressor: Suppressor::Steady,
+        strength: 0.5,
+    }),
     automatic_gain: true,
     limiter: true,
     talk: Talk::Always,
@@ -518,7 +522,7 @@ async fn sound_settings_apply_during_a_call() {
     alice.command(Command::SetPushed(true));
     until_level(&bob_audio, "key down", LOUD).await;
     alice.command(Command::SetVoice(VoiceSettings {
-        noise_suppression: false,
+        noise_suppression: None,
         ..TONE
     }));
     sleep(Duration::from_millis(300)).await;

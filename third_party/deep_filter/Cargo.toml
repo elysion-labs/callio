@@ -1,0 +1,28 @@
+[package]
+name = "deep_filter"
+version = "0.5.6"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+authors = ["Hendrik Schröter"]
+repository = "https://github.com/Rikorose/DeepFilterNet"
+description = "Noise suppression using deep filtering, cut down for Callio"
+publish = false
+
+[lib]
+name = "df"
+
+[dependencies]
+anyhow = "1"
+flate2 = "1"
+itertools = "0.10"
+log = "0.4"
+ndarray = "0.15"
+num-complex = "0.4"
+realfft = "3"
+rust-ini = "0.19"
+rustfft = "6"
+tar = { version = "0.4", default-features = false }
+tract-core = "0.19.4"
+tract-hir = "0.19.4"
+tract-onnx = "0.19.4"
+tract-pulse = "0.19.4"

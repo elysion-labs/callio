@@ -23,7 +23,7 @@ pub use callio_proto::{
     Presence, Role, Room, RoomSettings, ServerInfo, Token,
 };
 pub use callio_transport::{Fingerprint, Link as Invite, ParseLinkError as ParseInviteError};
-pub use callio_voice::{Meter, Quality};
+pub use callio_voice::{Meter, NoiseSuppression, Quality, Suppressor};
 pub use effect::Effect;
 pub use greeting::{ServerAddress, SignInError, look_up, sign_in};
 use tokio::sync::{mpsc, watch};
@@ -81,8 +81,8 @@ pub struct VoiceSettings {
     pub quality: Quality,
     /// Echo cancellation.
     pub aec: AecMode,
-    /// Suppress steady background noise.
-    pub noise_suppression: bool,
+    /// Take out background noise.
+    pub noise_suppression: Option<NoiseSuppression>,
     /// Even out the speaker's level.
     pub automatic_gain: bool,
     /// Hold down sudden loud sounds.
@@ -102,7 +102,7 @@ impl Default for VoiceSettings {
         Self {
             quality: Quality::Voice,
             aec: AecMode::System,
-            noise_suppression: true,
+            noise_suppression: Some(NoiseSuppression::default()),
             automatic_gain: true,
             limiter: true,
             talk: Talk::Voice(0.5),
@@ -356,12 +356,15 @@ impl Client {
             .enable_all()
             .build()?;
 
-        let worker = voice::Worker::new(Arc::clone(&audio), &config, Arc::clone(&shared), measured);
+        let (backend, settings, state) = (Arc::clone(&audio), config.clone(), Arc::clone(&shared));
         let monitor = voice.clone();
         let mut threads = vec![
             thread::Builder::new()
                 .name("callio-voice".to_owned())
-                .spawn(move || worker.run(&voice_commands))?,
+                // Made there, because the noise suppression cannot change threads.
+                .spawn(move || {
+                    voice::Worker::new(backend, &settings, state, measured).run(&voice_commands);
+                })?,
         ];
         thread::Builder::new()
             .name("callio-devices".to_owned())

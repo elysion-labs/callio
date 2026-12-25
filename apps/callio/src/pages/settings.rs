@@ -7,7 +7,7 @@ use nsh_core::prelude::*;
 use super::account;
 use crate::{
     platform::{self, HAS_TALK_KEYS, TalkKey},
-    preferences::{Echo, TalkMode},
+    preferences::{Denoise, Echo, TalkMode},
     session::{Session, Tab},
     ui::{self, Icon, Variant, motion},
 };
@@ -149,6 +149,50 @@ fn background_calls() -> impl IntoElement {
     )
 }
 
+fn noise(session: Session) -> View {
+    let chosen = move || session.preferences(|p| p.noise_suppression.then_some(p.denoise));
+    // One line each on a phone, as for the echo.
+    let hint = move || match chosen() {
+        None => "背景声会原样发出去。",
+        Some(Denoise::Steady) => "只去掉风扇这类持续的声音，最省电。",
+        Some(Denoise::Light) => "键盘、鼠标等杂音也会减轻，适合平时用。",
+        Some(Denoise::Deep) => "去得最干净，更耗电，延迟略高。",
+    };
+    view()
+        .gap_1p5()
+        .child(ui::label(Icon::Noise, "降噪"))
+        .child(ui::segments(
+            "降噪",
+            [
+                (None, "关闭"),
+                (Some(Denoise::Steady), "标准"),
+                (Some(Denoise::Light), "智能"),
+                (Some(Denoise::Deep), "强力"),
+            ],
+            chosen,
+            move |choice| {
+                session.prefer(|p| {
+                    p.noise_suppression = choice.is_some();
+                    p.denoise = choice.unwrap_or(p.denoise);
+                });
+            },
+        ))
+        .child(ui::hint(hint))
+        .child(when(
+            move || chosen().is_some(),
+            move || {
+                view().pt_2().child(ui::slider(
+                    Icon::Noise,
+                    "降噪强度",
+                    (5, 100, 5),
+                    "%",
+                    move || session.preferences(|p| p.denoise_strength),
+                    move |strength| session.prefer(|p| p.denoise_strength = strength),
+                ))
+            },
+        ))
+}
+
 fn sound(session: Session) -> View {
     // One line each on a phone: what is below must not move with the choice.
     let quality_hint = move || {
@@ -202,13 +246,7 @@ fn sound(session: Session) -> View {
                 ))
                 .child(ui::hint(echo_hint)),
         )
-        .child(ui::switch(
-            Icon::Noise,
-            "降噪",
-            "去掉风扇、键盘等背景声",
-            move || session.preferences(|p| p.noise_suppression),
-            move |on| session.prefer(|p| p.noise_suppression = on),
-        ))
+        .child(noise(session))
         .child(ui::switch(
             Icon::AutomaticGain,
             "自动调节音量",

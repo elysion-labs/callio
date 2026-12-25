@@ -277,11 +277,18 @@ impl Worker {
             self.open();
             return;
         }
-        let steps = |s: &VoiceSettings| (s.noise_suppression, s.automatic_gain, s.limiter);
+        let steps = |s: &VoiceSettings| {
+            let suppressor = s.noise_suppression.map(|noise| noise.suppressor);
+            (suppressor, s.automatic_gain, s.limiter)
+        };
         if steps(&before) == steps(&settings) {
             if let Some(microphone) = &mut self.microphone {
                 let threshold = voice_threshold(&settings);
-                microphone.pipeline.adjust(threshold, settings.input_volume);
+                microphone.pipeline.adjust(
+                    threshold,
+                    settings.input_volume,
+                    settings.noise_suppression,
+                );
             }
         } else if let Some(microphone) = self.microphone.take() {
             match self.microphone(microphone.capture) {
