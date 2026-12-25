@@ -60,12 +60,20 @@ fn top(session: Session, manages: Memo<bool>) -> impl IntoElement {
         move || session.snapshot(|s| s.rooms.iter().map(|room| room.members.len()).sum::<usize>());
     let actions = view()
         .child(when(manages, move || {
-            ui::bare_button(
-                ui::Edge::None,
-                "邀请朋友",
-                ui::icon(Icon::Invite, 24.0),
-                move || session.invite(None),
-            )
+            view()
+                .flex_row()
+                .child(ui::bare_button(
+                    ui::Edge::None,
+                    "成员",
+                    ui::icon(Icon::Members, 24.0),
+                    move || session.show_people(),
+                ))
+                .child(ui::bare_button(
+                    ui::Edge::None,
+                    "邀请朋友",
+                    ui::icon(Icon::Invite, 24.0),
+                    move || session.invite(None),
+                ))
         }))
         .child(ui::bare_button(
             ui::Edge::Right,

@@ -21,9 +21,10 @@ mod tokens;
 
 pub(crate) use avatar::{avatar, avatar_button, avatars, picture_badge};
 pub(crate) use button::{
-    Edge, Variant, bare_button, button, content_button, icon_button, list_action, pad, quiet_button,
+    Edge, Variant, bare_button, button, content_button, icon_button, list_action, pad,
+    person_action, person_line, quiet_button,
 };
-pub(crate) use field::{error, field};
+pub(crate) use field::{copyable, error, field};
 pub(crate) use haptics::{Feel, enable_haptics, feel, felt};
 pub(crate) use icon::{Icon, back, close, icon, icon_of, label, spinner, swap};
 pub(crate) use meter::meter;

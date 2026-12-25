@@ -13,8 +13,8 @@ use callio_audio_device::{
     fake::{FakeBackend, device},
 };
 use callio_client::{
-    Auth, Client, ClientConfig, Command, Effect, Role, RoomSettings, ServerAddress, Snapshot, Talk,
-    Token, VoiceSettings, sign_in,
+    Auth, Client, ClientConfig, Command, ConnectionState, Effect, Role, RoomSettings,
+    ServerAddress, Snapshot, Talk, Token, VoiceSettings, sign_in,
 };
 use callio_server::{Options, Server, Store};
 use callio_transport::{Link, ServerIdentity};
@@ -26,7 +26,7 @@ use nsh_core::{
     prelude::*,
 };
 use nsh_engine::{EngineConfig, Root};
-use nsh_testing::{Headless, MemoryStorage};
+use nsh_testing::{Headless, MemoryStorage, Screen};
 use tokio::runtime::Runtime;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -352,6 +352,97 @@ fn owners_silence_and_appoint_people() {
     app.wait_for_within("text:客厅", WAIT).unwrap();
     friend.command(Command::DeleteRoom(1));
     app.wait_for_within("text:你已不在房间里", WAIT).unwrap();
+}
+
+#[test]
+fn the_shown_version_is_the_packages() {
+    let manifest = include_str!("../nsh.json");
+    let version = format!("\"version\": \"{}\"", env!("CARGO_PKG_VERSION"));
+    assert!(manifest.contains(&version), "{version}");
+}
+
+#[test]
+fn owners_manage_accounts_passwords_and_invites() {
+    let server = TestServer::start();
+    let token = server.register("小明", &server.setup_code);
+    let friend = server.friend("小红", "", 0.0);
+    friend.command(Command::Join(1));
+    let mut app = start_on_a_phone(server.signed_in(token));
+    app.wait_for_within("text:大厅", WAIT).unwrap();
+    app.press("text:大厅").unwrap();
+    app.wait_for_within("text:小红", WAIT).unwrap();
+
+    app.press("text:小红").unwrap();
+    app.press("label:移出房间").unwrap();
+    app.wait_for("text:把“小红”移出房间？").unwrap();
+    app.press("role:button[移出房间]").unwrap();
+    server.until(&friend, "out of the room", |s| s.room.is_none());
+    app.wait_for_gone("text:小红", WAIT).unwrap();
+
+    app.press("label:返回房间列表").unwrap();
+    app.wait_for("label:成员").unwrap();
+    app.press("label:成员").unwrap();
+    app.wait_for_within("text:成员（2）", WAIT).unwrap();
+    app.wait_for("text:所有者 · 在线").unwrap();
+    app.press("label:/小红，成员 · 在线/").unwrap();
+    let is_admin = |screen: &Screen| {
+        let state = screen.accessibility_state("label:管理员");
+        state.unwrap().checked == Some(Checked::True)
+    };
+    app.wait_for("label:管理员").unwrap();
+    assert!(!is_admin(app.screen()));
+    app.press("label:管理员").unwrap();
+    app.wait_until("she is an admin", WAIT, is_admin).unwrap();
+
+    app.press("label:重置密码").unwrap();
+    app.wait_for("text:重置“小红”的密码？").unwrap();
+    app.press("role:button[重置密码]").unwrap();
+    app.wait_for_within("text:/^[2-9A-Z]{4}(-[2-9A-Z]{4}){2}$/", WAIT)
+        .unwrap();
+    server.until(&friend, "signed out", |s| {
+        matches!(s.connection, ConnectionState::Failed(_))
+    });
+    app.press("role:button[复制密码]").unwrap();
+    app.wait_for("text:已复制新密码").unwrap();
+
+    app.press("label:移除账号").unwrap();
+    app.wait_for("text:移除“小红”？").unwrap();
+    app.press("role:button[移除账号]").unwrap();
+    app.wait_for_within("text:成员（1）", WAIT).unwrap();
+
+    app.press("text:邀请记录").unwrap();
+    app.wait_for_within("text:没有还能用的邀请。", WAIT)
+        .unwrap();
+    app.press("role:button[新建邀请]").unwrap();
+    app.wait_for_within("text:/^callio:/", WAIT).unwrap();
+    app.press("label:关闭").unwrap();
+    app.wait_for_within("text:还能用 10 次 · 7 天后过期", WAIT)
+        .unwrap();
+    app.press("role:button[撤销]").unwrap();
+    app.wait_for_within("text:没有还能用的邀请。", WAIT)
+        .unwrap();
+    app.press("label:关闭").unwrap();
+    app.wait_for_gone("text:邀请记录", WAIT).unwrap();
+
+    app.press("label:设置").unwrap();
+    app.press("text:账号").unwrap();
+    app.wait_for("label:修改密码").unwrap();
+    app.press("label:修改密码").unwrap();
+    app.press("role:button[修改]").unwrap();
+    app.wait_for("text:请输入当前密码").unwrap();
+    app.type_text("label:当前密码", "wrong horse").unwrap();
+    app.type_text("label:新密码", "battery staple").unwrap();
+    app.press("role:button[修改]").unwrap();
+    app.wait_for_within("text:当前密码不对", WAIT).unwrap();
+    // Typing adds to what is there. A new form is empty.
+    app.press("label:关闭").unwrap();
+    app.wait_for_gone("label:当前密码", WAIT).unwrap();
+    app.press("label:修改密码").unwrap();
+    app.type_text("label:当前密码", PASSWORD).unwrap();
+    app.type_text("label:新密码", "battery staple").unwrap();
+    app.press("role:button[修改]").unwrap();
+    app.wait_for_within("text:密码已修改", WAIT).unwrap();
+    app.wait_for_gone("label:当前密码", WAIT).unwrap();
 }
 
 #[test]

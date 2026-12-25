@@ -3,7 +3,7 @@ use nsh_core::{LiveRegion, prelude::*};
 
 use super::tokens::Corners;
 
-use super::{Icon, icon, motion, tokens};
+use super::{Icon, icon, icon::spinner, motion, tokens};
 
 /// A text field under its label, with what is wrong below it.
 pub(crate) fn field(
@@ -20,6 +20,21 @@ pub(crate) fn field(
         .child(icon::label(shape, label))
         .child(adjust(input))
         .child(error(problem))
+}
+
+/// A text made for the user to pass on, or a spinner until there is one.
+pub(crate) fn copyable(content: impl Fn() -> Option<String> + 'static) -> View {
+    view()
+        .min_h(px(48.0))
+        .px_3()
+        .py_2()
+        .justify_center()
+        .corners(move || theme().radius)
+        .bg(move || theme().muted)
+        .child(dynamic(move || match content() {
+            Some(content) => text(content).text_sm().selectable(true).into_element(),
+            None => spinner().into_element(),
+        }))
 }
 
 /// What is wrong, once something is.

@@ -1,12 +1,9 @@
 //! What opens over a page.
 
 use callio_client::{MAX_ROOM_NAME, Role, RoomSettings};
-use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use crate::ui::Corners;
-
-use super::{effects, fact, message, settings, who};
+use super::{effects, fact, message, people, settings, who};
 use crate::{
     session::{Dialog, Session},
     ui::{self, Icon, Variant, motion},
@@ -25,6 +22,12 @@ pub(crate) fn host(session: Session) -> AnyElement {
         Some(Dialog::Invite(_)) => "邀请朋友",
         Some(Dialog::SignOut) => "退出登录",
         Some(Dialog::Effects) => "音效",
+        Some(Dialog::Kick(_)) => "移出房间",
+        Some(Dialog::People | Dialog::Account(_)) => "成员",
+        Some(Dialog::RemoveAccount(_)) => "移除账号",
+        Some(Dialog::ResetPassword(_)) => "重置密码",
+        Some(Dialog::NewPassword(_)) => "新密码",
+        Some(Dialog::ChangePassword) => "修改密码",
         None => "",
     };
     ui::modal(
@@ -46,6 +49,13 @@ pub(crate) fn host(session: Session) -> AnyElement {
                         Dialog::DeleteRoom(room) => delete_room(session, room),
                         Dialog::Invite(after) => invite(session, after),
                         Dialog::SignOut => sign_out(session),
+                        Dialog::Kick(sender) => kick(session, sender),
+                        Dialog::People => people::people(session),
+                        Dialog::Account(user) => people::account(session, user),
+                        Dialog::RemoveAccount(user) => people::remove_account(session, user),
+                        Dialog::ResetPassword(user) => people::reset_password(session, user),
+                        Dialog::NewPassword(after) => people::new_password(session, after),
+                        Dialog::ChangePassword => people::change_password(session),
                         Dialog::Effects => framed(
                             ui::modal_title("音效", move || session.close()),
                             effects::board(session),
@@ -66,7 +76,7 @@ pub(crate) fn host(session: Session) -> AnyElement {
 
 /// A title and answers that always show, with `body` between them, which scrolls in a
 /// window too low for all of it.
-fn framed(top: impl IntoElement, body: View, bottom: Option<AnyElement>) -> AnyElement {
+pub(super) fn framed(top: impl IntoElement, body: View, bottom: Option<AnyElement>) -> AnyElement {
     view()
         .gap_4()
         .flex_shrink(1.0)
@@ -77,7 +87,7 @@ fn framed(top: impl IntoElement, body: View, bottom: Option<AnyElement>) -> AnyE
 }
 
 /// The part of [`framed`] under the title.
-fn fitted(body: View, bottom: Option<AnyElement>) -> View {
+pub(super) fn fitted(body: View, bottom: Option<AnyElement>) -> View {
     view()
         .gap_4()
         .flex_shrink(1.0)
@@ -193,6 +203,14 @@ fn person(session: Session, sender: u32) -> AnyElement {
                         },
                     )),
             )
+            .child(when(
+                move || session.outranks(account.with(|account| account.role)),
+                move || {
+                    ui::list_action(Icon::Kick, Variant::Danger, "移出房间", move || {
+                        session.open(Dialog::Kick(sender));
+                    })
+                },
+            ))
     };
     let top = view()
         .flex_row()
@@ -416,6 +434,18 @@ fn delete_room(session: Session, room: u32) -> AnyElement {
     )
 }
 
+fn kick(session: Session, sender: u32) -> AnyElement {
+    let member = untracked(|| session.person(sender));
+    let name = member.map(|member| member.account.name).unwrap_or_default();
+    confirm(
+        session,
+        format!("把“{name}”移出房间？"),
+        "对方仍然可以再次进入。",
+        "移出房间",
+        move || session.kick(sender),
+    )
+}
+
 fn sign_out(session: Session) -> AnyElement {
     confirm(
         session,
@@ -426,7 +456,7 @@ fn sign_out(session: Session) -> AnyElement {
     )
 }
 
-fn confirm(
+pub(super) fn confirm(
     session: Session,
     title: String,
     explanation: &'static str,
@@ -444,19 +474,7 @@ fn invite(session: Session, after: u64) -> AnyElement {
     let link = computed(move || session.invite_after(after));
     let body = view()
         .child(ui::hint("朋友粘贴这个链接就能注册，不用输入地址和指纹。"))
-        .child(
-            view()
-                .min_h(px(48.0))
-                .px_3()
-                .py_2()
-                .justify_center()
-                .corners(move || theme().radius)
-                .bg(move || theme().muted)
-                .child(dynamic(move || match link.get() {
-                    Some(link) => text(link).text_sm().selectable(true).into_element(),
-                    None => ui::spinner().into_element(),
-                })),
-        )
+        .child(ui::copyable(move || link.get()))
         .child(ui::hint("7 天内有效，最多 10 人使用。"));
     let copy = ui::button(Variant::Primary, "复制链接", move || {
         if let Some(link) = link.get_untracked() {
@@ -503,7 +521,7 @@ fn invite_form(session: Session, link: Signal<String>) -> View {
 }
 
 /// Cancel and the action itself.
-fn answers(
+pub(super) fn answers(
     session: Session,
     variant: Variant,
     action: &'static str,

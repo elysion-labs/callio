@@ -41,6 +41,7 @@ hear-off headphones-off F97316
 hello headset 5393FF
 invite user-plus EC4899
 key key F59E0B
+kick user-minus F97316
 leave phone-x F43F5E
 limiter activity F43F5E
 lock lock F97316
@@ -50,8 +51,10 @@ mic-off mic-off F97316
 name user EC4899
 noise sparkles 8B5CF6
 owner crown F59E0B
+password lock-keyhole 22C55E
 picture image 06B6D4
 quality audio-lines EC4899
+remove-account user-x F43F5E
 room door-open F59E0B
 room-settings settings F59E0B
 server server 5393FF

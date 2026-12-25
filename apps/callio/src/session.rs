@@ -7,8 +7,9 @@ use std::{
 };
 
 use callio_client::{
-    AudioBackend, Avatars, Client, ClientConfig, Command, ConnectionState, Effect, ErrorCode,
-    Event, Invite, Member, Meter, Played, Problem, Role, Room, RoomSettings, SignInError, Snapshot,
+    Account, AudioBackend, Avatars, Client, ClientConfig, Command, ConnectionState, Effect,
+    ErrorCode, Event, Invite, Member, Meter, Played, Problem, Role, Room, RoomSettings, Secret,
+    SignInError, Snapshot,
 };
 use nsh_core::{
     LayoutAnimation, LayoutCurve, LayoutTransition,
@@ -62,6 +63,17 @@ pub(crate) enum Dialog {
     SignOut,
     /// The board of sound effects.
     Effects,
+    /// Takes someone out of the room, by sender.
+    Kick(u32),
+    /// Everyone with an account, and the invites that still work.
+    People,
+    /// One of them, by account, like the next two.
+    Account(u32),
+    RemoveAccount(u32),
+    ResetPassword(u32),
+    /// The first password that was reset with a number over this.
+    NewPassword(u64),
+    ChangePassword,
 }
 
 /// The parts of the settings.
@@ -92,6 +104,8 @@ struct Reports {
 pub(crate) struct Session {
     pub(crate) setup: Setup,
     pub(crate) tab: Signal<Tab>,
+    /// The tab of [`Dialog::People`].
+    pub(crate) lists_invites: Signal<bool>,
     /// The root's, for what outlives a page.
     owner: Stored<Owner>,
     audio: Stored<Arc<dyn AudioBackend>>,
@@ -127,6 +141,7 @@ impl Session {
         let session = Self {
             setup: Setup::new(),
             tab: signal(Tab::Devices),
+            lists_invites: signal(false),
             owner: stored(Owner::current()),
             audio: stored(audio),
             client: stored(None),
@@ -276,6 +291,29 @@ impl Session {
             .unwrap_or_default()
     }
 
+    /// Whether the user may manage people of this role.
+    pub(crate) fn outranks(&self, role: Role) -> bool {
+        let mine = self.role();
+        mine.manages() && mine > role
+    }
+
+    /// Someone in the list of [`Dialog::People`].
+    pub(crate) fn account_of(&self, user: u32) -> Option<Account> {
+        self.snapshot(|s| {
+            let mut people = s.people.iter().flatten();
+            let person = people.find(|person| person.account.user == user);
+            person.map(|person| person.account.clone())
+        })
+    }
+
+    pub(crate) fn room_name(&self, room: u32) -> Option<String> {
+        self.snapshot(|s| {
+            let mut rooms = s.rooms.iter();
+            let room = rooms.find(|entry| entry.id == room);
+            room.map(|room| room.settings.name.clone())
+        })
+    }
+
     /// The room the user is in or enters.
     pub(crate) fn current_room(&self) -> Option<Room> {
         self.snapshot(|s| s.current().cloned())
@@ -328,6 +366,15 @@ impl Session {
         self.snapshot(|s| {
             let invite = s.invite.as_ref().filter(|invite| invite.number > number);
             invite.map(|invite| invite.value.to_string())
+        })
+    }
+
+    /// The new password that a dialog waits for.
+    pub(crate) fn password_after(&self, number: u64) -> Option<String> {
+        self.snapshot(|s| {
+            let reset = s.new_password.as_ref();
+            let reset = reset.filter(|reset| reset.number > number);
+            reset.map(|reset| reset.value.password.0.clone())
         })
     }
 
@@ -664,13 +711,69 @@ impl Session {
         self.command(Command::SetRole(user, role));
     }
 
+    /// Like [`set_role`](Self::set_role), for someone who may be in no room.
+    pub(crate) fn set_role_in_list(&self, user: u32, role: Role) {
+        self.set_role(user, role);
+        self.command(Command::ListPeople);
+    }
+
+    pub(crate) fn kick(&self, sender: u32) {
+        self.command(Command::Kick(sender));
+        self.close_all();
+    }
+
+    pub(crate) fn show_people(&self) {
+        self.command(Command::ListPeople);
+        self.command(Command::ListInvites);
+        self.lists_invites.set(false);
+        self.open(Dialog::People);
+    }
+
+    pub(crate) fn remove_account(&self, user: u32) {
+        self.command(Command::RemoveAccount(user));
+        // Back to the list: there is nothing more to do about the account.
+        self.close();
+        self.close();
+    }
+
+    /// Resets someone's password and shows the new one.
+    pub(crate) fn reset_password(&self, user: u32) {
+        let last = self
+            .snapshot
+            .with_untracked(|s| s.new_password.as_ref().map_or(0, |reset| reset.number));
+        batch(|| {
+            self.close();
+            self.open(Dialog::NewPassword(last));
+        });
+        self.command(Command::ResetPassword(user));
+    }
+
+    pub(crate) fn copy_password(&self, password: String) {
+        drop(set_clipboard_text(password));
+        self.close();
+        self.say(Icon::Copy, "已复制新密码");
+    }
+
+    pub(crate) fn change_password(&self, old: Secret, new: Secret) {
+        self.command(Command::ChangePassword { old, new });
+    }
+
+    pub(crate) fn revoke_invite(&self, id: u32) {
+        self.command(Command::RevokeInvite(id));
+    }
+
     /// Asks for an invite and shows it.
     pub(crate) fn invite(&self, room: Option<u32>) {
         let last = self
             .snapshot
             .with_untracked(|s| s.invite.as_ref().map_or(0, |invite| invite.number));
+        let listed =
+            self.dialog_open.get_untracked() && self.dialog.get_untracked() == Some(Dialog::People);
         self.open(Dialog::Invite(last));
         self.command(Command::CreateInvite(room));
+        if listed {
+            self.command(Command::ListInvites);
+        }
     }
 
     pub(crate) fn copy_invite(&self, link: String) {
@@ -761,6 +864,11 @@ impl Session {
             .effect
             .clone()
             .filter(|e| last.effect.as_ref().is_none_or(|l| l.number < e.number));
+        let password_changed = next.password_changed.as_ref().is_some_and(|c| {
+            last.password_changed
+                .as_ref()
+                .is_none_or(|l| l.number < c.number)
+        });
         let left = next.room.is_none() && (last.room.is_some() || problem.is_some());
         let name = next.current().map(|room| room.settings.name.clone());
         self.service.with(|service| match service {
@@ -774,7 +882,7 @@ impl Session {
         });
         let obsolete = match self.dialog.get_untracked() {
             Some(Dialog::Effects) => next.room.is_none(),
-            Some(Dialog::Person(sender)) => find(&next, sender).is_none(),
+            Some(Dialog::Person(sender) | Dialog::Kick(sender)) => find(&next, sender).is_none(),
             _ => false,
         };
         let opened = self.opening.get_untracked().then(|| {
@@ -807,14 +915,33 @@ impl Session {
                 self.say(Icon::Leave, "你已不在房间里");
             }
         }
+        if password_changed {
+            if self.dialog.get_untracked() == Some(Dialog::ChangePassword) {
+                self.close();
+            }
+            self.say(Icon::Password, "密码已修改");
+        }
         if let Some(problem) = problem {
-            if matches!(self.dialog.get_untracked(), Some(Dialog::Invite(_))) {
-                // The invite it waits for does not come.
+            let dialog = self.dialog.get_untracked();
+            let waits = match dialog {
+                Some(Dialog::Invite(_)) => true,
+                Some(Dialog::NewPassword(after)) => {
+                    untracked(|| self.password_after(after)).is_none()
+                }
+                _ => false,
+            };
+            if waits {
+                // What it waits for does not come.
                 self.close();
             }
             self.say(
                 Icon::Alert,
                 match problem {
+                    Problem::Refused(ErrorCode::WrongCredentials)
+                        if dialog == Some(Dialog::ChangePassword) =>
+                    {
+                        "当前密码不对"
+                    }
                     Problem::Refused(code) => refusal(code),
                     Problem::Offline => "没有连接到服务器，请稍后再试",
                 },

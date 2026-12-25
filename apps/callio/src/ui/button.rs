@@ -50,9 +50,52 @@ pub(crate) fn list_action(
     name: &'static str,
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
+    line(variant, name, label(shape, name), on_press)
+}
+
+/// Someone as a line of a list, which opens what can be done about them.
+pub(crate) fn person_action(
+    picture: View,
+    name: String,
+    about: String,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    let spoken = format!("{name}，{about}");
+    let content = person_line(picture, name, about).flex_1().min_w(px(0.0));
+    line(Variant::Secondary, spoken, content, on_press)
+}
+
+/// Someone as a line of a list.
+pub(crate) fn person_line(picture: View, name: String, about: String) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .min_h(px(52.0))
+        .child(picture)
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(
+                    tokens::body(text(name))
+                        .font_weight(FontWeight::MEDIUM)
+                        .number_of_lines(1),
+                )
+                .child(text(about).text_xs().text_color(tokens::muted)),
+        )
+}
+
+/// A line that opens something, with an arrow at its end.
+fn line(
+    variant: Variant,
+    name: impl Into<SharedString>,
+    content: View,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
     let button = nsh_base::button()
         .on_press(felt(on_press))
-        .accessibility_label(name)
+        .accessibility_label(name.into())
         .flex_row()
         .items_center()
         .justify_between()
@@ -68,7 +111,7 @@ pub(crate) fn list_action(
         .focus_visible(tokens::focus_ring)
         .hover(|s| s.bg(|| tokens::named("secondary-hover")))
         .active(|s| s.opacity(0.7))
-        .child(label(shape, name))
+        .child(content)
         .child(view().text_color(tokens::muted).child(chevron_right()));
     motion::smooth(button, motion::INSTANT)
 }
