@@ -435,6 +435,24 @@ fn a_lost_session_asks_to_sign_in_again() {
 }
 
 #[test]
+fn the_link_that_made_the_owner_signs_in_again() {
+    let server = TestServer::start();
+    let link = server.link(&server.setup_code);
+    server.register("小明", &server.setup_code);
+    let mut app = start(Vec::new());
+    app.wait_for("text:和朋友开口就聊").unwrap();
+    app.press("role:button[连接服务器]").unwrap();
+    app.type_text("label:邀请链接", &link).unwrap();
+    app.press("role:button[下一步]").unwrap();
+    app.wait_for_within("text:/已连接到“小屋”/", WAIT).unwrap();
+    app.press("text:登录").unwrap();
+    app.type_text("label:名字", "小明").unwrap();
+    app.type_text("label:密码", PASSWORD).unwrap();
+    app.press("role:button[登录]").unwrap();
+    app.wait_for_within("text:选个头像", WAIT).unwrap();
+}
+
+#[test]
 fn shows_reconnecting_when_the_server_vanishes() {
     let server = TestServer::start();
     let mut app = server.app(server.register("小明", &server.setup_code));

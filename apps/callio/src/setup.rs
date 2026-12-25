@@ -146,6 +146,10 @@ impl Setup {
         self.busy.set(false);
         match answer {
             Ok(info) => {
+                // Without an invite, only people who have an account get in.
+                if info.claimed && !info.open && self.code.with_untracked(String::is_empty) {
+                    self.registering.set(false);
+                }
                 self.found.set(Some((server, info)));
                 true
             }
@@ -210,25 +214,28 @@ impl Setup {
             return None;
         }
         let _ = Storage::set_item("name", name.as_str());
-        let auth = if creating {
-            Auth::Register {
-                name,
-                password,
-                code,
-            }
-        } else {
-            Auth::Password {
-                name,
-                password,
-                code,
-            }
-        };
         self.busy.set(true);
-        let answer = match sign_in(server.clone(), auth) {
-            Ok(answer) => answer.await.unwrap_or(Err(SignInError::Unreachable)),
-            Err(error) => {
-                log::error!("cannot sign in: {error}");
-                Err(SignInError::Unreachable)
+        let answer = if creating {
+            let auth = Auth::Register {
+                name,
+                password,
+                code,
+            };
+            request(&server, auth).await
+        } else {
+            let auth = |code| Auth::Password {
+                name: name.clone(),
+                password: password.clone(),
+                code,
+            };
+            let used = !code.is_empty();
+            match request(&server, auth(code)).await {
+                // The password was right. The link that made the account brings a code
+                // that works only once.
+                Err(SignInError::Refused(ErrorCode::InvalidCode)) if used => {
+                    request(&server, auth(String::new())).await
+                }
+                answer => answer,
             }
         };
         self.busy.set(false);
@@ -258,7 +265,13 @@ impl Setup {
                     ) => Field::Password,
                     _ => Field::Form,
                 };
-                self.report(field, explain(error));
+                let message = match error {
+                    SignInError::Refused(ErrorCode::InvalidCode) if info.claimed => {
+                        "邀请无效或已过期。已经有账号的话，请切换到“登录”"
+                    }
+                    error => explain(error),
+                };
+                self.report(field, message);
                 None
             }
         }
@@ -266,6 +279,16 @@ impl Setup {
 
     fn needs_code_untracked(self) -> bool {
         untracked(|| self.needs_code())
+    }
+}
+
+async fn request(server: &ServerAddress, auth: Auth) -> Result<(Account, Token), SignInError> {
+    match sign_in(server.clone(), auth) {
+        Ok(answer) => answer.await.unwrap_or(Err(SignInError::Unreachable)),
+        Err(error) => {
+            log::error!("cannot sign in: {error}");
+            Err(SignInError::Unreachable)
+        }
     }
 }
 
