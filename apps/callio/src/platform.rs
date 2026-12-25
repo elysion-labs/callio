@@ -376,7 +376,8 @@ mod android {
             let action = env.new_string("android.intent.action.SEND")?;
             let send =
                 env.new_object(intent, "(Ljava/lang/String;)V", &[JValue::Object(&action)])?;
-            let mime = env.new_string(&file.mime)?;
+            // NSH says "application/txt" here, which no app that takes text asks for.
+            let mime = env.new_string("text/plain")?;
             env.call_method(
                 &send,
                 "setType",
