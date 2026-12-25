@@ -78,11 +78,23 @@ fn note(pitch: f32, at: usize) -> f32 {
     envelope * (phase.sin() + 0.25 * (2.0 * phase).sin()) / 1.25
 }
 
+/// An effect that plays.
+struct Running {
+    samples: Vec<f32>,
+    volume: f32,
+    /// Samples played so far.
+    at: usize,
+}
+
+/// Effects at once. More are only noise.
+const EFFECTS: usize = 6;
+
 /// Plays sounds over the voices.
 #[derive(Default)]
 pub(crate) struct Player {
     /// Each with the samples played so far.
     playing: Vec<(Sound, usize)>,
+    effects: Vec<Running>,
 }
 
 impl Player {
@@ -95,9 +107,41 @@ impl Player {
 
     pub(crate) fn clear(&mut self) {
         self.playing.clear();
+        self.effects.clear();
     }
 
-    /// Until the last sound ends.
+    /// Starts an effect. It takes the place of the oldest one when there are many.
+    pub(crate) fn play_effect(&mut self, samples: Vec<f32>, volume: f32) {
+        if self.effects.len() == EFFECTS {
+            self.effects.remove(0);
+        }
+        self.effects.push(Running {
+            samples,
+            volume,
+            at: 0,
+        });
+    }
+
+    pub(crate) fn end_effects(&mut self) {
+        self.effects.clear();
+    }
+
+    /// Adds the next part of the effects to an interleaved stereo frame.
+    pub(crate) fn add_effects_to(&mut self, frame: &mut [f32], volume: f32) {
+        let pairs = frame.as_chunks_mut::<2>().0;
+        for effect in &mut self.effects {
+            let volume = volume.clamp(0.0, 2.0) * effect.volume;
+            for (pair, sample) in pairs.iter_mut().zip(&effect.samples[effect.at..]) {
+                for channel in pair {
+                    *channel = (*channel + volume * sample).clamp(-1.0, 1.0);
+                }
+            }
+            effect.at = (effect.at + pairs.len()).min(effect.samples.len());
+        }
+        self.effects.retain(|e| e.at < e.samples.len());
+    }
+
+    /// Until the last sound ends. Effects belong to a room and end with it.
     pub(crate) fn remaining(&self) -> Duration {
         let left = self.playing.iter().map(|(sound, at)| sound.length() - at);
         let samples = left.max().unwrap_or(0) as u64;

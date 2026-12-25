@@ -55,6 +55,11 @@ pub(crate) enum Command {
     /// Runs the devices outside a room too and measures the microphone.
     Monitor(bool),
     Play(Sound),
+    /// A sound effect that someone in the room plays.
+    Effect {
+        sender: u32,
+        samples: Vec<f32>,
+    },
     AddSpeaker {
         sender: u32,
         user: u32,
@@ -185,6 +190,7 @@ impl Worker {
         match command {
             Command::Link(link) => {
                 self.link = link;
+                self.sounds.end_effects();
                 self.mixer.clear();
                 self.speakers.clear();
                 self.speaking.clear();
@@ -207,6 +213,7 @@ impl Worker {
                 self.run_or_close(ran);
             }
             Command::Play(sound) => self.play(sound),
+            Command::Effect { sender, samples } => self.play_effect(sender, samples),
             Command::AddSpeaker { sender, user } => {
                 self.mixer.add(sender);
                 self.speakers.insert(sender, user);
@@ -315,6 +322,20 @@ impl Worker {
         let playback = self.session.as_ref().and_then(|s| s.playback.as_ref());
         if wanted && playback.is_some_and(Result::is_ok) {
             self.sounds.play(sound);
+        }
+    }
+
+    /// Plays an effect as loud as the user wants to hear its sender.
+    fn play_effect(&mut self, sender: u32, samples: Vec<f32>) {
+        // It may come when this client or the sender already left.
+        let volume = match (&self.link, self.speakers.get(&sender)) {
+            (Some(link), _) if link.me == sender => 1.0,
+            (Some(_), Some(user)) => self.volumes.get(user).copied().unwrap_or(1.0),
+            _ => return,
+        };
+        let playback = self.session.as_ref().and_then(|s| s.playback.as_ref());
+        if volume > 0.0 && playback.is_some_and(Result::is_ok) {
+            self.sounds.play_effect(samples, volume);
         }
     }
 
@@ -477,7 +498,14 @@ impl Worker {
             if self.deafened {
                 frame.fill(0.0);
             }
-            self.sounds.add_to(&mut frame, self.settings.output_volume);
+            let volume = self.settings.output_volume;
+            self.sounds.add_to(&mut frame, volume);
+            let effects = if self.deafened {
+                0.0
+            } else {
+                volume * self.settings.sounds.effects
+            };
+            self.sounds.add_effects_to(&mut frame, effects);
             if let Some(microphone) = &mut self.microphone
                 && let Err(error) = microphone.pipeline.push_render(&frame)
             {

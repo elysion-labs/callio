@@ -23,6 +23,8 @@ use crate::{
 pub(crate) const OUTBOX: usize = 256;
 /// How long someone counts as speaking after their last packet.
 const SPEAKING: Duration = Duration::from_millis(300);
+/// Sound effects of one client that come faster than this are dropped.
+const EFFECT_GAP: Duration = Duration::from_millis(250);
 
 pub(crate) struct State {
     store: Arc<Store>,
@@ -56,6 +58,7 @@ struct Peer {
     sent: u64,
     lost: u64,
     last_voice: Option<Instant>,
+    last_effect: Option<Instant>,
     /// The speakers this client was told last.
     told: Vec<u32>,
 }
@@ -64,6 +67,13 @@ impl Peer {
     fn push(&self, message: ServerMessage) {
         if self.outbox.try_send(message).is_err() {
             self.connection.close(1_u32.into(), b"too slow");
+        }
+    }
+
+    /// Sends something that a client which falls behind can do without.
+    fn offer(&self, message: ServerMessage) {
+        if self.outbox.capacity() > OUTBOX / 2 {
+            let _ = self.outbox.try_send(message);
         }
     }
 
@@ -191,6 +201,7 @@ impl State {
                     sent: 0,
                     lost: 0,
                     last_voice: None,
+                    last_effect: None,
                     told: Vec::new(),
                 };
                 inner.peers.insert(sender, peer);
@@ -371,6 +382,22 @@ impl State {
                 // Voice is best effort: a peer that cannot take the packet misses it.
                 let _ = peer.connection.send_datagram(datagram.clone());
             }
+        }
+    }
+
+    /// Tells everyone in the sender's room, the sender too, to play a sound effect.
+    pub(crate) fn play_effect(&self, sender: u32, effect: u8) {
+        let mut inner = self.lock();
+        let Some(peer) = inner.peers.get_mut(&sender) else {
+            return;
+        };
+        let Some(room) = peer.room else { return };
+        if peer.last_effect.is_some_and(|t| t.elapsed() < EFFECT_GAP) {
+            return;
+        }
+        peer.last_effect = Some(Instant::now());
+        for (_, peer) in inner.members(room) {
+            peer.offer(ServerMessage::Effect { sender, effect });
         }
     }
 

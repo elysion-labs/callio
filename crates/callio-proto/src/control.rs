@@ -142,6 +142,12 @@ pub enum ClientMessage {
     },
     /// Makes this connection's token useless and disconnects.
     SignOut,
+    /// Plays a sound effect to everyone in the room. The server passes the number on
+    /// without knowing it, so that clients can have new ones.
+    PlayEffect {
+        /// Which one.
+        effect: u8,
+    },
 }
 
 /// A message from the server.
@@ -178,6 +184,13 @@ pub enum ServerMessage {
     Error {
         /// Why it was refused.
         code: ErrorCode,
+    },
+    /// Someone in this client's room, maybe itself, plays a sound effect.
+    Effect {
+        /// Who plays it.
+        sender: u32,
+        /// Which one.
+        effect: u8,
     },
 }
 

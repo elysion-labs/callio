@@ -2,6 +2,7 @@
 //! automatic reconnection.
 
 mod connection;
+mod effect;
 mod greeting;
 mod sound;
 mod voice;
@@ -23,6 +24,7 @@ pub use callio_proto::{
 };
 pub use callio_transport::{Fingerprint, Link as Invite, ParseLinkError as ParseInviteError};
 pub use callio_voice::{Meter, Quality};
+pub use effect::Effect;
 pub use greeting::{ServerAddress, SignInError, look_up, sign_in};
 use tokio::sync::{mpsc, watch};
 
@@ -51,13 +53,15 @@ pub enum Talk {
     Always,
 }
 
-/// Which short sounds tell what happens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Which sounds play besides the voices.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sounds {
     /// What this client does: entering, leaving, muting, and losing the connection.
     pub own: bool,
     /// Others entering and leaving the room. Not while deafened.
     pub members: bool,
+    /// The volume of the sound effects that people play, from 0 to 1. Not while deafened.
+    pub effects: f32,
 }
 
 impl Default for Sounds {
@@ -65,6 +69,7 @@ impl Default for Sounds {
         Self {
             own: true,
             members: true,
+            effects: 0.7,
         }
     }
 }
@@ -143,6 +148,9 @@ pub enum Command {
     SetMonitoring(bool),
     /// Play a short sound to try the output. It needs running devices.
     PlayChime,
+    /// Play a sound effect to everyone in the room. This client hears it too, once the
+    /// server passed it on.
+    PlayEffect(Effect),
     /// Set someone's volume, from 0 to 2.
     SetVolume {
         /// Whose account.
@@ -254,6 +262,15 @@ pub struct Event<T> {
     pub value: T,
 }
 
+/// A sound effect that someone plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Played {
+    /// Who plays it.
+    pub sender: u32,
+    /// Which one.
+    pub effect: Effect,
+}
+
 /// Everything a user interface shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Snapshot {
@@ -277,6 +294,8 @@ pub struct Snapshot {
     pub problem: Option<Event<Problem>>,
     /// The last invite this client asked for.
     pub invite: Option<Event<Invite>>,
+    /// The last sound effect in this client's room.
+    pub effect: Option<Event<Played>>,
     /// The microphone is not sent.
     pub muted: bool,
     /// The others are not played.
@@ -400,6 +419,9 @@ impl Client {
             Command::SetRole(user, role) => self.send(ClientMessage::SetRole { user, role }),
             Command::CreateInvite(room) => self.send(ClientMessage::CreateInvite { room }),
             Command::UseInvite(code) => self.send(ClientMessage::UseInvite { code }),
+            Command::PlayEffect(effect) => self.send(ClientMessage::PlayEffect {
+                effect: effect.number(),
+            }),
             Command::SignOut => self.send(ClientMessage::SignOut),
         }
     }

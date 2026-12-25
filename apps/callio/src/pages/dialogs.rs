@@ -4,7 +4,7 @@ use callio_client::{MAX_ROOM_NAME, Role, RoomSettings};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::{fact, message, settings, who};
+use super::{effects, fact, message, settings, who};
 use crate::{
     session::{Dialog, Session},
     ui::{self, Icon, Variant, motion},
@@ -23,6 +23,7 @@ pub(crate) fn host(session: Session) -> AnyElement {
         Some(Dialog::Invite(_)) => "邀请朋友",
         Some(Dialog::UseInvite) => "加入私有房间",
         Some(Dialog::SignOut) => "退出登录",
+        Some(Dialog::Effects) => "音效",
         None => "",
     };
     ui::modal(
@@ -44,6 +45,11 @@ pub(crate) fn host(session: Session) -> AnyElement {
                         Dialog::Invite(after) => invite(session, after),
                         Dialog::UseInvite => use_invite(session),
                         Dialog::SignOut => sign_out(session),
+                        Dialog::Effects => framed(
+                            ui::modal_title("音效", move || session.close()),
+                            effects::board(session),
+                            None,
+                        ),
                     });
                     let content = view().flex_shrink(1.0).min_h(px(0.0)).child(content);
                     if opened.replace(true) {

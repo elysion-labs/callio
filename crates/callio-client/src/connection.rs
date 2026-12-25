@@ -16,14 +16,15 @@ use callio_transport::{ControlError, ControlReceiver, ControlSender};
 use quinn::Connection;
 use tokio::{
     sync::{Notify, mpsc::UnboundedReceiver, watch},
-    task::JoinSet,
+    task::{JoinSet, spawn_blocking},
     time::{sleep, timeout},
 };
 use tracing::debug;
 
 use crate::{
-    Avatars, ClientConfig, ConnectionState, Event, Invite, Link, Problem, ServerAddress, Shared,
-    SignInError, Snapshot, Token,
+    Avatars, ClientConfig, ConnectionState, Event, Invite, Link, Played, Problem, ServerAddress,
+    Shared, SignInError, Snapshot, Token,
+    effect::Effect,
     greeting::{Greeted, Welcome, greet},
     sound::Sound,
     update,
@@ -416,6 +417,19 @@ impl Connector {
                     code,
                 });
                 update(&self.shared, |s| s.invite = Some(event));
+            }
+            ServerMessage::Effect { sender, effect } => {
+                // A newer client may play what this one does not have.
+                if let Some(effect) = Effect::numbered(effect) {
+                    let voice = self.voice.clone();
+                    // Making the sound takes too long for the threads of a call.
+                    spawn_blocking(move || {
+                        let samples = effect.samples();
+                        let _ = voice.send(voice::Command::Effect { sender, samples });
+                    });
+                    let event = self.event(Played { sender, effect });
+                    update(&self.shared, |s| s.effect = Some(event));
+                }
             }
             ServerMessage::Error { code } => {
                 let entering = self.wanted.get() != session.confirmed.get();

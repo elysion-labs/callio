@@ -15,4 +15,4 @@ pub use voice::{
 };
 
 /// Version of the protocol, exchanged in the first control message.
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;

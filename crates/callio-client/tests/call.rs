@@ -7,9 +7,9 @@ use callio_audio_device::{
     fake::{FakeBackend, device},
 };
 use callio_client::{
-    AecMode, Auth, Client, ClientConfig, Command, ConnectionState, ErrorCode, Meter, Problem,
-    Quality, Role, Room, RoomSettings, ServerAddress, SignInError, Snapshot, Sounds, Talk, Token,
-    VoiceSettings, look_up, sign_in,
+    AecMode, Auth, Client, ClientConfig, Command, ConnectionState, Effect, ErrorCode, Meter,
+    Problem, Quality, Role, Room, RoomSettings, ServerAddress, SignInError, Snapshot, Sounds, Talk,
+    Token, VoiceSettings, look_up, sign_in,
 };
 use callio_server::{Options, Server, Store};
 use callio_transport::ServerIdentity;
@@ -37,6 +37,7 @@ const TONE: VoiceSettings = VoiceSettings {
     sounds: Sounds {
         own: false,
         members: false,
+        effects: 1.0,
     },
 };
 
@@ -574,7 +575,11 @@ async fn sounds_tell_what_happens_unless_turned_off() {
     let bob = server.client("bob", &Arc::new(FakeBackend::new(0.0))).await;
     let sounds = |own, members| {
         Command::SetVoice(VoiceSettings {
-            sounds: Sounds { own, members },
+            sounds: Sounds {
+                own,
+                members,
+                effects: 1.0,
+            },
             ..TONE
         })
     };
@@ -625,6 +630,51 @@ async fn sounds_tell_what_happens_unless_turned_off() {
     until(&alice, "alice is back", |s| s.joined).await;
     alice.command(Command::SetMuted(false));
     stays_silent(&audio).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn effects_play_to_everyone_in_the_room_who_wants_them() {
+    const AUDIBLE: fn(f32) -> bool = |level| level > 0.02;
+    let server = TestServer::start();
+    let audio = [(); 3].map(|()| Arc::new(FakeBackend::new(0.0)));
+    let alice = server.client("alice", &audio[0]).await;
+    let bob = server.client("bob", &audio[1]).await;
+    let eve = server.client("eve", &audio[2]).await;
+    for client in [&alice, &bob] {
+        client.command(Command::Join(HALL));
+    }
+    until(&alice, "both are in", |s| members(s).count() == 2).await;
+    until(&bob, "both are in", |s| members(s).count() == 2).await;
+
+    alice.command(Command::PlayEffect(Effect::Correct));
+    tokio::join!(
+        until_level(&audio[0], "alice hears herself", AUDIBLE),
+        until_level(&audio[1], "bob hears alice", AUDIBLE),
+    );
+    let sender = alice.subscribe().borrow().me.unwrap();
+    let shown = until(&bob, "the effect shows", |s| s.effect.is_some()).await;
+    let played = shown.effect.unwrap().value;
+    assert_eq!((played.sender, played.effect), (sender, Effect::Correct));
+    assert_eq!(eve.subscribe().borrow().effect, None, "not in the room");
+    until_level(&audio[1], "it ends", SILENT).await;
+
+    // Whoever does not want to hear someone does not hear their effects either.
+    let user = shown.rooms[0].members.iter().find(|m| m.sender == sender);
+    let user = user.unwrap().account.user;
+    bob.command(Command::SetVolume { user, volume: 0.0 });
+    alice.command(Command::PlayEffect(Effect::Wrong));
+    until_level(&audio[0], "alice hears herself", AUDIBLE).await;
+    stays_silent(&audio[1]).await;
+
+    // Leaving ends what still plays.
+    alice.command(Command::PlayEffect(Effect::Gong));
+    until_level(&audio[0], "the gong", AUDIBLE).await;
+    alice.command(Command::Leave);
+    until(&alice, "the devices closed", |s| s.audio.aec.is_none()).await;
+    sleep(Duration::from_millis(300)).await;
+    let last = audio[0].played();
+    sleep(Duration::from_millis(200)).await;
+    assert_eq!(audio[0].played(), last);
 }
 
 /// Watches for longer than a sound takes to start.

@@ -1,7 +1,7 @@
 //! The bar of the running call. It belongs to no page, so that it stays still while the
 //! pages behind it change.
 
-use nsh_base::theme;
+use nsh_base::{ButtonElement, theme};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -11,9 +11,10 @@ use crate::{
 
 const ICON: f32 = 24.0;
 /// A button and the gap after it.
-const STEP: f32 = 44.0 + 8.0;
+const STEP: f32 = 44.0 + GAP;
+const GAP: f32 = 8.0;
 /// The three buttons that always show, with what is around them.
-const SHORT: f32 = 3.0 * STEP - 8.0 + 2.0 * PADDING + 2.0;
+const SHORT: f32 = 3.0 * STEP - GAP + 2.0 * PADDING + 2.0;
 const LONG: f32 = 320.0;
 const PADDING: f32 = 8.0;
 
@@ -41,8 +42,8 @@ pub(crate) fn call_bar(session: Session, page: Memo<Page>) -> impl IntoElement {
         };
         let manages = computed(move || session.role().manages());
         let width = move || match (inside.get(), manages.get()) {
-            (true, true) => SHORT + STEP,
-            (true, false) => SHORT,
+            (true, true) => SHORT + 2.0 * STEP,
+            (true, false) => SHORT + STEP,
             (false, _) => long(),
         };
         let content = view()
@@ -61,14 +62,13 @@ pub(crate) fn call_bar(session: Session, page: Memo<Page>) -> impl IntoElement {
             .bg(move || theme().popover)
             .when(!is_desktop(), |v| v.mb_safe_area_plus(px(12.0)))
             .child(about(session, inside, move || long() - SHORT))
-            .child(
-                view()
-                    .flex_row()
-                    .flex_shrink_0()
-                    .gap_2()
-                    .children(buttons(session)),
-            )
-            .child(when(manages, move || room_settings(session, inside)));
+            .child(mute(session))
+            .child(deafen(session).ml(px(GAP)))
+            .child(only_inside(inside, effects(session)))
+            .child(leave(session).ml(px(GAP)))
+            .child(when(manages, move || {
+                only_inside(inside, room_settings(session))
+            }));
         motion::rise(content, 8.0, motion::BASE)
     })
 }
@@ -125,9 +125,66 @@ fn about(
     motion::smooth(content, motion::FAST)
 }
 
-/// Takes no room outside, where the bar cuts it off.
-fn room_settings(session: Session, inside: Memo<bool>) -> impl IntoElement {
-    let button = ui::icon_button(
+/// A button that takes no room outside, where the bar shows the room instead.
+fn only_inside(inside: Memo<bool>, button: ButtonElement) -> impl IntoElement {
+    let place = view()
+        .flex_shrink_0()
+        .w(move || px(if inside.get() { STEP } else { 0.0 }))
+        .accessibility_elements_hidden(move || !inside.get())
+        .style_when(
+            move || !inside.get(),
+            |s| s.opacity(0.0).pointer_events(PointerEvents::None),
+        )
+        .child(button.ml(px(GAP)).focusable(inside));
+    motion::smooth(place, motion::FAST)
+}
+
+fn mute(session: Session) -> ButtonElement {
+    let muted = move || session.snapshot(|s| s.muted);
+    ui::icon_button(
+        move || if muted() { "取消静音" } else { "静音" },
+        ui::swap(Icon::Mic, Icon::MicOff, ICON, muted),
+        muted,
+        move || session.toggle_muted(),
+    )
+}
+
+fn deafen(session: Session) -> ButtonElement {
+    let deafened = move || session.snapshot(|s| s.deafened);
+    ui::icon_button(
+        move || {
+            if deafened() {
+                "恢复声音"
+            } else {
+                "关闭声音"
+            }
+        },
+        ui::swap(Icon::Hear, Icon::HearOff, ICON, deafened),
+        deafened,
+        move || session.toggle_deafened(),
+    )
+}
+
+fn effects(session: Session) -> ButtonElement {
+    ui::icon_button(
+        "音效",
+        ui::icon(Icon::Effects, ICON),
+        || false,
+        move || session.open(Dialog::Effects),
+    )
+}
+
+fn leave(session: Session) -> ButtonElement {
+    ui::icon_button(
+        "离开房间",
+        ui::icon(Icon::Leave, ICON),
+        || false,
+        move || session.leave(),
+    )
+}
+
+fn room_settings(session: Session) -> ButtonElement {
+    ui::icon_button(
         "房间设置",
         ui::icon(Icon::RoomSettings, ICON),
         || false,
@@ -137,50 +194,4 @@ fn room_settings(session: Session, inside: Memo<bool>) -> impl IntoElement {
             }
         },
     )
-    .ml(px(STEP - 44.0))
-    .focusable(inside);
-    let place = view()
-        .flex_shrink_0()
-        .w(move || px(if inside.get() { STEP } else { 0.0 }))
-        .accessibility_elements_hidden(move || !inside.get())
-        .style_when(
-            move || !inside.get(),
-            |s| s.opacity(0.0).pointer_events(PointerEvents::None),
-        )
-        .child(button);
-    motion::smooth(place, motion::FAST)
-}
-
-fn buttons(session: Session) -> [AnyElement; 3] {
-    let muted = move || session.snapshot(|s| s.muted);
-    let deafened = move || session.snapshot(|s| s.deafened);
-    [
-        ui::icon_button(
-            move || if muted() { "取消静音" } else { "静音" },
-            ui::swap(Icon::Mic, Icon::MicOff, ICON, muted),
-            muted,
-            move || session.toggle_muted(),
-        )
-        .into_element(),
-        ui::icon_button(
-            move || {
-                if deafened() {
-                    "恢复声音"
-                } else {
-                    "关闭声音"
-                }
-            },
-            ui::swap(Icon::Hear, Icon::HearOff, ICON, deafened),
-            deafened,
-            move || session.toggle_deafened(),
-        )
-        .into_element(),
-        ui::icon_button(
-            "离开房间",
-            ui::icon(Icon::Leave, ICON),
-            || false,
-            move || session.leave(),
-        )
-        .into_element(),
-    ]
 }

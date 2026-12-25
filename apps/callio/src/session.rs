@@ -1,10 +1,14 @@
 //! The state of the app and the only way to change it.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+    time::Duration,
+};
 
 use callio_client::{
-    AudioBackend, Avatars, Client, ClientConfig, Command, ConnectionState, ErrorCode, Invite,
-    Member, Meter, Problem, Role, Room, RoomSettings, SignInError, Snapshot,
+    AudioBackend, Avatars, Client, ClientConfig, Command, ConnectionState, Effect, ErrorCode,
+    Event, Invite, Member, Meter, Played, Problem, Role, Room, RoomSettings, SignInError, Snapshot,
 };
 use nsh_core::{
     LayoutAnimation, LayoutCurve, LayoutTransition,
@@ -24,6 +28,8 @@ use crate::{
 };
 
 const TOAST_TIME: Duration = Duration::from_millis(2_600);
+/// How long it shows who played an effect.
+const EFFECT_TIME: Duration = Duration::from_millis(2_000);
 /// Often enough for the eye.
 const METER_INTERVAL: Duration = Duration::from_millis(50);
 /// A held key opens the microphone this fast.
@@ -54,6 +60,8 @@ pub(crate) enum Dialog {
     /// Opens a private room.
     UseInvite,
     SignOut,
+    /// The board of sound effects.
+    Effects,
 }
 
 /// The parts of the settings.
@@ -102,6 +110,8 @@ pub(crate) struct Session {
     dialog_open: Signal<bool>,
     /// Dialogs to go back to.
     behind: Stored<Vec<Dialog>>,
+    /// The effects played just now, by sender, with the numbers of their events.
+    effects: Signal<BTreeMap<u32, (u64, Effect)>>,
     toast: Signal<Option<Toast>>,
     toast_leaving: Signal<bool>,
     /// Counts the toasts.
@@ -132,6 +142,7 @@ impl Session {
             dialog: signal(None),
             dialog_open: signal(false),
             behind: stored(Vec::new()),
+            effects: signal(BTreeMap::new()),
             toast: signal(None),
             toast_leaving: signal(false),
             toasts: stored(0),
@@ -290,6 +301,18 @@ impl Session {
 
     pub(crate) fn dialog_open(&self) -> bool {
         self.dialog_open.get()
+    }
+
+    /// What someone played just now.
+    pub(crate) fn effect_of(&self, sender: u32) -> Option<Effect> {
+        self.effects
+            .with(|effects| effects.get(&sender).map(|(_, effect)| *effect))
+    }
+
+    /// Whether anyone played it just now.
+    pub(crate) fn plays(&self, effect: Effect) -> bool {
+        self.effects
+            .with(|effects| effects.values().any(|(_, played)| *played == effect))
     }
 
     pub(crate) fn toast(&self) -> Option<Toast> {
@@ -571,6 +594,30 @@ impl Session {
         self.command(Command::SetVolume { user, volume });
     }
 
+    pub(crate) fn play_effect(&self, effect: Effect) {
+        feel(Feel::Switch);
+        self.command(Command::PlayEffect(effect));
+    }
+
+    /// Shows for a while who played it.
+    fn show_effect(&self, played: Event<Played>) {
+        let effects = self.effects;
+        let Played { sender, effect } = played.value;
+        effects.update(|effects| {
+            effects.insert(sender, (played.number, effect));
+        });
+        self.owner.get().run(|| {
+            set_timeout(EFFECT_TIME, move || {
+                let last = effects.with_untracked(|e| e.get(&sender).map(|(number, _)| *number));
+                if last == Some(played.number) {
+                    effects.update(|effects| {
+                        effects.remove(&sender);
+                    });
+                }
+            });
+        });
+    }
+
     pub(crate) fn play_chime(&self) {
         self.command(Command::PlayChime);
     }
@@ -705,6 +752,10 @@ impl Session {
             .as_ref()
             .filter(|p| last.problem.as_ref().is_none_or(|l| l.number < p.number))
             .map(|problem| problem.value);
+        let effect = next
+            .effect
+            .clone()
+            .filter(|e| last.effect.as_ref().is_none_or(|l| l.number < e.number));
         let left = next.room.is_none() && (last.room.is_some() || problem.is_some());
         let name = next.current().map(|room| room.settings.name.clone());
         self.service.with(|service| match service {
@@ -716,7 +767,8 @@ impl Session {
             }
             None => {}
         });
-        let person_left = match self.dialog.get_untracked() {
+        let obsolete = match self.dialog.get_untracked() {
+            Some(Dialog::Effects) => next.room.is_none(),
             Some(Dialog::Person(sender)) => find(&next, sender).is_none(),
             _ => false,
         };
@@ -738,7 +790,10 @@ impl Session {
             feel(Feel::Done);
             self.say(Icon::Lock, format!("可以进入“{name}”了"));
         }
-        if person_left {
+        if let Some(effect) = effect {
+            self.show_effect(effect);
+        }
+        if obsolete {
             self.close_all();
         }
         if left && self.page.get_untracked() == Page::Room {

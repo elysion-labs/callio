@@ -1,10 +1,12 @@
 //! Devices, sound, when to talk, and the account.
 
+use std::time::Duration;
+
 use nsh_core::prelude::*;
 
 use super::account;
 use crate::{
-    platform::{HAS_TALK_KEYS, TalkKey},
+    platform::{self, HAS_TALK_KEYS, TalkKey},
     preferences::{Echo, TalkMode},
     session::{Session, Tab},
     ui::{self, Icon, Variant, motion},
@@ -119,6 +121,32 @@ fn devices(session: Session) -> View {
             move |volume| session.prefer(|p| p.output_volume = volume),
         ))
         .child(chime_button(session))
+        .child((!is_desktop()).then(background_calls))
+}
+
+/// Shows while the phone may cut off a call to save power.
+fn background_calls() -> impl IntoElement {
+    let unrestricted = signal(platform::unrestricted());
+    // The answer is given outside the app.
+    set_interval(Duration::from_secs(1), move || {
+        let now = platform::unrestricted();
+        if unrestricted.get_untracked() != now {
+            unrestricted.set(now);
+        }
+    });
+    when(
+        move || !unrestricted.get(),
+        || {
+            view()
+                .child(ui::list_action(
+                    Icon::Background,
+                    Variant::Secondary,
+                    "允许后台不断线",
+                    platform::ask_unrestricted,
+                ))
+                .child(ui::hint("系统的省电策略可能会在锁屏后中断通话。"))
+        },
+    )
 }
 
 fn sound(session: Session) -> View {
@@ -215,6 +243,14 @@ fn cues(session: Session) -> View {
             move |on| session.prefer(|p| p.member_sounds = on),
         ))
         .child(ui::hint("打开提示音时会试听一次，音量跟随总音量。"))
+        .child(ui::slider(
+            Icon::Effects,
+            "音效音量",
+            (0, 100, 5),
+            "%",
+            move || session.preferences(|p| p.effect_volume),
+            move |volume| session.prefer(|p| p.effect_volume = volume),
+        ))
         // A desktop has nothing to feel it with.
         .child((!is_desktop()).then(|| {
             ui::switch(

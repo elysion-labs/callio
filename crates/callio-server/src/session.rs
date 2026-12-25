@@ -109,6 +109,10 @@ async fn run(incoming: Incoming, shared: &Shared) -> anyhow::Result<()> {
                 ClientMessage::SetRole { user, role } => state.set_role(sender, user, role),
                 ClientMessage::CreateInvite { room } => state.create_invite(sender, room),
                 ClientMessage::UseInvite { code } => shared.use_invite(&connection, user, &code),
+                ClientMessage::PlayEffect { effect } => {
+                    state.play_effect(sender, effect);
+                    Ok(())
+                }
                 ClientMessage::SignOut => {
                     let _ = shared.store.remove_token(&token);
                     return Ok(());

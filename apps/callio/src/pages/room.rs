@@ -3,7 +3,7 @@
 use callio_client::{ConnectionState, Member};
 use nsh_core::prelude::*;
 
-use super::{grid, header, notices, role_icon, role_name};
+use super::{effects::face, grid, header, notices, role_icon, role_name};
 use crate::{
     session::{Dialog, Page, Session},
     ui::{self, Icon, motion},
@@ -103,6 +103,7 @@ fn tile(session: Session, member: ReadSignal<Member>) -> impl IntoElement {
         Some(link) => format!("{} ms", link.rtt_ms),
         None => "测量中".to_owned(),
     };
+    let effect = computed(move || session.effect_of(sender));
     let label = move || {
         let mut parts = vec![name()];
         if role_icon(role.get()).is_some() {
@@ -117,6 +118,9 @@ fn tile(session: Session, member: ReadSignal<Member>) -> impl IntoElement {
             if applies {
                 parts.push(state.to_owned());
             }
+        }
+        if let Some(effect) = effect.get() {
+            parts.push(format!("刚放了{}", face(effect).1));
         }
         parts.push(quality());
         parts.join("，")
@@ -142,13 +146,26 @@ fn tile(session: Session, member: ReadSignal<Member>) -> impl IntoElement {
     .justify_center()
     .gap_1()
     .child(
-        ui::avatar(
-            58.0,
-            move || member.with(|m| m.account.name.clone()),
-            move || session.picture(member.with(|m| m.account.avatar)),
-        )
-        .mb_1()
-        .style_when(silenced, |s| s.opacity(0.45)),
+        view()
+            .mb_1()
+            .child(
+                ui::avatar(
+                    58.0,
+                    move || member.with(|m| m.account.name.clone()),
+                    move || session.picture(member.with(|m| m.account.avatar)),
+                )
+                .style_when(silenced, |s| s.opacity(0.45)),
+            )
+            .child(dynamic(move || {
+                effect.get().map(|effect| {
+                    let badge = view()
+                        .absolute()
+                        .right(px(-14.0))
+                        .bottom(px(-6.0))
+                        .child(ui::icon(face(effect).0, 34.0));
+                    motion::pop(badge)
+                })
+            })),
     )
     .child(
         ui::body(text(name))

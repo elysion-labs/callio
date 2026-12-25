@@ -13,8 +13,8 @@ use callio_audio_device::{
     fake::{FakeBackend, device},
 };
 use callio_client::{
-    Auth, Client, ClientConfig, Command, Role, RoomSettings, ServerAddress, Snapshot, Talk, Token,
-    VoiceSettings, sign_in,
+    Auth, Client, ClientConfig, Command, Effect, Role, RoomSettings, ServerAddress, Snapshot, Talk,
+    Token, VoiceSettings, sign_in,
 };
 use callio_server::{Options, Server, Store};
 use callio_transport::{Link, ServerIdentity};
@@ -281,6 +281,34 @@ fn joins_mutes_picks_a_device_and_leaves() {
     app.press("label:离开房间").unwrap();
     server.until(&friend, "the app left", |s| s.rooms[0].members.len() == 1);
     app.wait_for_gone("text:通话中", WAIT).unwrap();
+}
+
+#[test]
+fn everyone_sees_and_hears_an_effect() {
+    let server = TestServer::start();
+    let friend = server.friend("小红", &server.setup_code, 0.0);
+    friend.command(Command::Join(1));
+    let mut app = server.app(server.register("小明", ""));
+    app.press("text:大厅").unwrap();
+    app.wait_for_within("text:小红", WAIT).unwrap();
+
+    app.press("label:音效").unwrap();
+    app.press("text:掌声").unwrap();
+    server.until(&friend, "applause", |s| {
+        let played = s.effect.as_ref().map(|event| event.value.effect);
+        played == Some(Effect::Applause)
+    });
+    app.press("label:关闭").unwrap();
+    friend.command(Command::PlayEffect(Effect::Gong));
+    app.wait_for_within("label:/小红.*刚放了铜锣/", WAIT)
+        .unwrap();
+    app.wait_for_gone("label:/小红.*刚放了/", WAIT).unwrap();
+
+    // The board belongs to the room.
+    app.press("label:音效").unwrap();
+    app.wait_for("text:掌声").unwrap();
+    friend.command(Command::DeleteRoom(1));
+    app.wait_for_gone("text:掌声", WAIT).unwrap();
 }
 
 #[test]

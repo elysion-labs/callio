@@ -314,6 +314,32 @@ async fn an_old_client_is_told_so() {
 }
 
 #[tokio::test]
+async fn effects_reach_the_room_but_not_too_often() {
+    let server = start(true);
+    let mut owner = Client::owner(&server).await;
+    let mut alice = Client::guest(&server, "alice").await;
+    let mut bob = Client::guest(&server, "bob").await;
+    let played = |message| match message {
+        ServerMessage::Effect { sender, effect } => Some((sender, effect)),
+        _ => None,
+    };
+    // Nobody is where the owner is.
+    owner.send(ClientMessage::PlayEffect { effect: 9 }).await;
+    for effect in [200, 201, 202] {
+        alice.send(ClientMessage::PlayEffect { effect }).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    alice.send(ClientMessage::PlayEffect { effect: 1 }).await;
+    let sender = alice.sender;
+    for client in [&mut alice, &mut bob] {
+        assert_eq!(client.until(played).await, (sender, 200));
+        assert_eq!(client.until(played).await, (sender, 1), "a flood is cut");
+    }
+    let heard = timeout(QUIET, owner.until(played)).await;
+    assert!(heard.is_err(), "the owner is in no room");
+}
+
+#[tokio::test]
 async fn voice_reaches_only_those_in_the_room_who_listen() {
     let server = start(true);
     let mut owner = Client::owner(&server).await;
