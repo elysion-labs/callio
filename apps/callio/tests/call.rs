@@ -471,6 +471,13 @@ fn the_shown_version_is_the_packages() {
     .unwrap();
     app.wait_for("label:项目主页").unwrap();
     app.wait_for("label:导出日志").unwrap();
+    // A build that is no package looks for no update.
+    assert_eq!(app.screen().count("label:有新版本"), Ok(0));
+    app.press("label:更新日志").unwrap();
+    app.wait_until("the changelog", WAIT, |screen| {
+        screen.count("label:导出日志") == Ok(0)
+    })
+    .unwrap();
 }
 
 #[test]

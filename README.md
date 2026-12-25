@@ -24,7 +24,7 @@
 </p>
 
 > [!NOTE]
-> Callio 还在早期开发，没有发布安装包，需要自己构建。
+> Callio 还在早期开发。安装包发布在 [Releases](https://github.com/elysion-labs/callio/releases)，第一个版本发布之前需要自己构建。
 
 ## 能做什么
 
@@ -126,6 +126,8 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cd apps/callio && cargo test    # 界面测试，带真实服务器
 ```
+
+用户能感觉到的改动要附一个[更新说明](./.changeset/README.md)，发版见[发布新版本](./docs/releasing.md)。
 
 ## 致谢
 

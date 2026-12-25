@@ -1,0 +1,16 @@
+{
+  "name": "callio",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Holds the version of Callio for Changesets. See docs/releasing.md.",
+  "type": "module",
+  "scripts": {
+    "changeset": "changeset",
+    "version": "changeset version && node scripts/release.mjs sync",
+    "check": "node scripts/release.mjs check"
+  },
+  "devDependencies": {
+    "@changesets/cli": "^3.2.0"
+  },
+  "packageManager": "pnpm@12.30.1"
+}

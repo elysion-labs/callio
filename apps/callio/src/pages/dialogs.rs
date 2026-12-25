@@ -3,7 +3,7 @@
 use callio_client::{MAX_ROOM_NAME, Role, RoomSettings};
 use nsh_core::prelude::*;
 
-use super::{effects, emojis, fact, message, people, settings, who};
+use super::{effects, emojis, fact, message, people, settings, version, who};
 use crate::{
     session::{Dialog, Session},
     ui::{self, Icon, Variant, motion},
@@ -29,6 +29,8 @@ pub(crate) fn host(session: Session) -> AnyElement {
         Some(Dialog::ResetPassword(_)) => "重置密码",
         Some(Dialog::NewPassword(_)) => "新密码",
         Some(Dialog::ChangePassword) => "修改密码",
+        Some(Dialog::Update) => "更新",
+        Some(Dialog::Changelog) => "更新日志",
         None => "",
     };
     ui::modal(
@@ -57,6 +59,8 @@ pub(crate) fn host(session: Session) -> AnyElement {
                         Dialog::ResetPassword(user) => people::reset_password(session, user),
                         Dialog::NewPassword(after) => people::new_password(session, after),
                         Dialog::ChangePassword => people::change_password(session),
+                        Dialog::Update => version::update(session),
+                        Dialog::Changelog => version::changelog(session),
                         Dialog::Effects => framed(
                             ui::modal_title("音效", move || session.close()),
                             effects::board(session),

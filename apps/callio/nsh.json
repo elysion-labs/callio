@@ -4,6 +4,10 @@
   "version": "0.1.0",
   "build": 3,
   "appearance": "dark",
+  "updater": {
+    "github": "elysion-labs/callio",
+    "publicKey": "prCRnRHh0yCrnMRXoF97yBdNTjmU/5hVBqYUy9DJj0Q="
+  },
   "icon": {
     "windows": "icon/icon.png",
     "android": {

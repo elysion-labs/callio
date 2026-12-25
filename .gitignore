@@ -7,3 +7,6 @@
 *.db-wal
 /deploy/.env
 /deploy/*.tar.gz
+/node_modules/
+*.secret
+*.keystore

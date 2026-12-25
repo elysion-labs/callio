@@ -19,7 +19,8 @@ pub(crate) enum CallEvent {
 
 #[cfg(target_os = "android")]
 pub(crate) use android::{
-    CallService, ask_unrestricted, listen, request_permissions, share, system, unrestricted,
+    CallService, ask_unrestricted, listen, open_installer, packages_folder, request_permissions,
+    share, system, unrestricted,
 };
 #[cfg(not(target_os = "android"))]
 pub(crate) use other::{
@@ -202,7 +203,10 @@ mod other {
 
 #[cfg(target_os = "android")]
 mod android {
-    use std::{cell::RefCell, path::Path};
+    use std::{
+        cell::RefCell,
+        path::{Path, PathBuf},
+    };
 
     use nsh::{
         activity,
@@ -218,6 +222,8 @@ mod android {
 
     const ACTION: &str = "dev.elysionlabs.callio.CALL";
     const SERVICE: &str = "dev.elysionlabs.callio.CallService";
+    /// NSH's bridge to the system's installer, which has no Rust interface.
+    const UPDATER: &str = "com.longbridge.nsh.Updater";
 
     /// The foreground service that lets a call go on in the background.
     pub(crate) struct CallService {
@@ -428,6 +434,48 @@ mod android {
     fn call_service<T>(
         call: impl FnOnce(&mut JNIEnv<'_>, &JClass<'_>, &JObject<'_>) -> Result<T>,
     ) -> Option<T> {
+        with_class(SERVICE, call)
+    }
+
+    /// Where NSH's installer takes packages from.
+    pub(crate) fn packages_folder() -> Option<PathBuf> {
+        with_class(UPDATER, |env, class, _| {
+            let folder = env
+                .call_static_method(class, "stagingDir", "()Ljava/lang/String;", &[])?
+                .l()?;
+            if folder.is_null() {
+                return Ok(None);
+            }
+            let folder = String::from(env.get_string(&JString::from(folder))?);
+            Ok(Some(folder.into()))
+        })?
+    }
+
+    /// Opens the system's installer for a package in [`packages_folder`]. Before the first
+    /// time, the system's settings open for the user to allow it.
+    pub(crate) fn open_installer(package: &Path) -> bool {
+        // NSH reports the outcome under this number, which none of its requests has.
+        const NOBODY: i64 = -1;
+        let Some(package) = package.to_str() else {
+            return false;
+        };
+        let opened = with_class(UPDATER, |env, class, _| {
+            let package = env.new_string(package)?;
+            env.call_static_method(
+                class,
+                "installApk",
+                "(Ljava/lang/String;J)V",
+                &[JValue::Object(&package), JValue::Long(NOBODY)],
+            )?
+            .v()
+        });
+        opened.is_some()
+    }
+
+    fn with_class<T>(
+        name: &str,
+        call: impl FnOnce(&mut JNIEnv<'_>, &JClass<'_>, &JObject<'_>) -> Result<T>,
+    ) -> Option<T> {
         let done = nsh::with_env(|env| {
             // SAFETY: NSH keeps a global reference to the context for the life of the
             // process. `JObject` does not delete references when it is dropped.
@@ -437,18 +485,18 @@ mod android {
             let loader = env
                 .call_method(&context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
                 .l()?;
-            let name = env.new_string(SERVICE)?;
+            let java_name = env.new_string(name)?;
             let class = env
                 .call_method(
                     &loader,
                     "loadClass",
                     "(Ljava/lang/String;)Ljava/lang/Class;",
-                    &[JValue::Object(&name)],
+                    &[JValue::Object(&java_name)],
                 )?
                 .l()?;
             call(env, &JClass::from(class), &context)
         });
-        done.inspect_err(|error| tracing::error!("the call service failed: {error}"))
+        done.inspect_err(|error| tracing::error!("{name} failed: {error}"))
             .ok()
     }
 

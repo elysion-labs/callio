@@ -1,0 +1,119 @@
+# Tests main and keeps the pull request that raises the version. Merging that one releases:
+# see docs/releasing.md.
+name: Release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: release
+permissions:
+  contents: read
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      release: ${{ steps.pending.outputs.release }}
+      tag: ${{ steps.pending.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: pending
+        run: node scripts/release.mjs pending
+
+  test:
+    name: Test
+    uses: ./.github/workflows/ci.yml
+
+  version:
+    name: Release pull request
+    needs: plan
+    if: needs.plan.outputs.release == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: changesets/action@v2
+        with:
+          version-script: pnpm run version
+          commit-message: "chore(release): raise the version"
+          pr-title: "chore(release): 发布新版本"
+
+  # Before the long builds.
+  keys:
+    name: Release keys
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
+    steps:
+      - env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+        run: |
+          for name in ANDROID_KEYSTORE ANDROID_KEYSTORE_PASSWORD UPDATE_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::The environment \"release\" has no secret $name. See docs/releasing.md."
+              missing=1
+            fi
+          done
+          exit ${missing:-0}
+
+  package:
+    name: Package
+    needs: [keys, test]
+    uses: ./.github/workflows/package.yml
+    with:
+      sign: true
+    secrets: inherit
+
+  publish:
+    name: Publish
+    needs: [plan, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: native-shell/setup-nsh@v1
+        with:
+          version: v0.11.0
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: packages-*
+          merge-multiple: true
+          path: packages
+      - name: Sign the manifest and publish
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          key=$RUNNER_TEMP/update.secret
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$UPDATE_KEY" > "$key"
+          node scripts/release.mjs notes > "$RUNNER_TEMP/notes.md"
+          nsh update-manifest packages/*.zip packages/*.apk \
+            --entry apps/callio --out packages --notes "$RUNNER_TEMP/notes.md" --key "$key" \
+            --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          ls -l packages
+          # Apps see the release only once all of its files are there.
+          # Without a tag, what an earlier attempt left is a draft.
+          gh release delete "$TAG" --yes 2>/dev/null || true
+          gh release create "$TAG" packages/* --draft --target "$GITHUB_SHA" \
+            --title "Callio $TAG" --notes-file "$RUNNER_TEMP/notes.md"
+          gh release edit "$TAG" --draft=false --latest

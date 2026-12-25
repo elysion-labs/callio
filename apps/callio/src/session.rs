@@ -2,8 +2,9 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
+    path::PathBuf,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use callio_client::{
@@ -13,11 +14,12 @@ use callio_client::{
 };
 use nsh_core::{
     LayoutAnimation, LayoutCurve, LayoutTransition,
-    element::{ImageSrc, SignalEquals, pick_images, set_clipboard_text},
+    element::{ImageSrc, SignalEquals, open_url, pick_images, set_clipboard_text},
     geometry::DevicePixels,
     picker::PickRequest,
     prelude::*,
 };
+use nsh_updater::Available;
 use tokio::sync::watch;
 
 use crate::{
@@ -28,8 +30,11 @@ use crate::{
     preferences::{Hearing, People, Preferences, TalkMode, load_people, save_people},
     setup::{Field, Saved, Setup, explain, refusal},
     ui::{Feel, Icon, enable_haptics, feel, motion},
+    updates,
 };
 
+/// Where to get the app when it cannot replace itself.
+const RELEASES: &str = "https://github.com/elysion-labs/callio/releases/latest";
 const TOAST_TIME: Duration = Duration::from_millis(2_600);
 /// How long it shows who played an effect.
 const EFFECT_TIME: Duration = Duration::from_millis(2_000);
@@ -39,6 +44,10 @@ pub(crate) const ON_AVATAR_MS: f32 = 3_000.0;
 const METER_INTERVAL: Duration = Duration::from_millis(50);
 /// A held key opens the microphone this fast.
 const KEY_INTERVAL: Duration = Duration::from_millis(20);
+/// How often a running app looks for a newer version.
+const UPDATE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// Looking more often than this finds nothing new.
+const UPDATE_PAUSE: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Page {
@@ -80,6 +89,10 @@ pub(crate) enum Dialog {
     /// The first password that was reset with a number over this.
     NewPassword(u64),
     ChangePassword,
+    /// The newer version of the app.
+    Update,
+    /// What changed in each version.
+    Changelog,
 }
 
 /// The parts of [`Dialog::Emojis`].
@@ -171,6 +184,14 @@ pub(crate) struct Session {
     was_muted: Stored<bool>,
     /// An invite to a private room was sent and not answered yet.
     opening: Signal<bool>,
+    /// A newer version of the app.
+    update: Signal<Option<Available>>,
+    /// How much of it has arrived, from 0 to 1, while it comes in.
+    downloaded: Signal<Option<f32>>,
+    /// The package, once it is here.
+    package: Stored<Option<PathBuf>>,
+    /// When the app last looked for a newer version.
+    looked: Stored<Option<Instant>>,
 }
 
 impl Session {
@@ -205,12 +226,18 @@ impl Session {
             toasts: stored(0),
             was_muted: stored(false),
             opening: signal(false),
+            update: signal(None),
+            downloaded: signal(None),
+            package: stored(None),
+            looked: stored(None),
         };
         enable_haptics(session.preferences.with_untracked(|p| p.haptics));
         session.follow_client();
         session.follow_talk_key();
         session.follow_system();
         session.follow_load();
+        session.look_for_update();
+        set_interval(UPDATE_INTERVAL, move || session.look_for_update());
         // The microphone is measured only where a meter shows.
         effect(move || {
             let measures = session.page.get() == Page::CheckSound
@@ -1102,6 +1129,86 @@ impl Session {
                     tracing::warn!("the log cannot be exported: {error}");
                     session.say(Icon::Alert, "日志没有导出");
                 }
+            }
+        });
+    }
+
+    // Updates.
+
+    /// The newer version of the app, if there is one.
+    pub(crate) fn update(&self) -> Option<Available> {
+        self.update.get()
+    }
+
+    /// How much of the update has arrived, from 0 to 1, while it comes in.
+    pub(crate) fn downloaded(&self) -> Option<f32> {
+        self.downloaded.get()
+    }
+
+    /// Asks GitHub for a newer version. A failure is only for the log: nobody asked.
+    pub(crate) fn look_for_update(&self) {
+        let session = *self;
+        let just_now = |at: &mut Option<Instant>| at.is_some_and(|at| at.elapsed() < UPDATE_PAUSE);
+        if session.looked.with(just_now) || !updates::is_packaged() {
+            return;
+        }
+        session.looked.replace(Some(Instant::now()));
+        session.run(async move {
+            let found = match updates::check().await {
+                Ok(found) => found,
+                Err(error) => return tracing::info!("no answer about updates: {error}"),
+            };
+            // Not under a download, which is of the version before.
+            if session.downloaded.get_untracked().is_some()
+                || session.update.with_untracked(|known| *known == found)
+            {
+                return;
+            }
+            session.package.replace(None);
+            let version = found.as_ref().map(|found| found.version.clone());
+            session.update.set(found);
+            // A call is not the time for it. The settings show it too.
+            if let Some(version) = version
+                && session.snapshot.with_untracked(|s| s.room.is_none())
+            {
+                session.say(Icon::Update, format!("有新版本 {version}"));
+            }
+        });
+    }
+
+    /// Downloads the newer version and installs it, which ends the app.
+    pub(crate) fn install_update(&self) {
+        let session = *self;
+        let Some(offer) = session.update.get_untracked() else {
+            return;
+        };
+        if !updates::installs() {
+            drop(open_url(RELEASES));
+            return;
+        }
+        if session.downloaded.get_untracked().is_some() {
+            return;
+        }
+        session.downloaded.set(Some(0.0));
+        session.run(async move {
+            let package = match session.package.get() {
+                Some(package) if package.exists() => Ok(package),
+                _ => {
+                    let progress = move |share| session.downloaded.set(Some(share));
+                    updates::download(offer.clone(), progress).await
+                }
+            };
+            let done = match package {
+                Ok(package) => {
+                    session.package.replace(Some(package.clone()));
+                    updates::install(&package, &offer).await
+                }
+                Err(error) => Err(error),
+            };
+            session.downloaded.set(None);
+            if let Err(error) = done {
+                tracing::warn!("the update failed: {error}");
+                session.say(Icon::Alert, "更新没有完成，请稍后再试");
             }
         });
     }

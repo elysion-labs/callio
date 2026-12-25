@@ -8,6 +8,7 @@ mod preferences;
 mod session;
 mod setup;
 mod ui;
+mod updates;
 
 use std::sync::Arc;
 

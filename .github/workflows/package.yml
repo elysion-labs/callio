@@ -1,0 +1,118 @@
+# Builds the packages of the app. A release calls it with `sign`. The runs in between only
+# keep the caches: GitHub deletes those that nothing used for seven days.
+name: Package
+on:
+  workflow_call:
+    inputs:
+      sign:
+        description: Sign the packages with the release key and hand them over
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 3 */3 * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  RUST: 1.100.1
+  NSH: v0.11.0
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+jobs:
+  package:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows
+            os: windows-latest
+          - target: android
+            os: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    environment: ${{ inputs.sign && 'release' || '' }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/callio
+    steps:
+      - uses: actions/checkout@v7
+      # Dependencies compile once per lock file. Their link-time optimization with the app
+      # is part of every build.
+      - uses: actions/cache@v6
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            apps/callio/target
+          key: package-${{ matrix.target }}-${{ env.RUST }}-${{ env.NSH }}-${{ hashFiles('apps/callio/Cargo.lock') }}
+          restore-keys: package-${{ matrix.target }}-${{ env.RUST }}-${{ env.NSH }}-
+      - name: Decide whether to build
+        id: plan
+        run: echo "build=${{ inputs.sign || steps.cache.outputs.cache-hit != 'true' }}" >> "$GITHUB_OUTPUT"
+      - name: Install Rust
+        if: steps.plan.outputs.build == 'true'
+        run: |
+          rustup toolchain install $RUST --profile minimal
+          rustup default $RUST
+          if [ ${{ matrix.target }} = android ]; then rustup target add aarch64-linux-android; fi
+      - uses: native-shell/setup-nsh@v1
+        if: steps.plan.outputs.build == 'true'
+        with:
+          version: ${{ env.NSH }}
+          components: ${{ matrix.target == 'android' && 'android' || '' }}
+
+      - name: Package for Windows
+        if: steps.plan.outputs.build == 'true' && matrix.target == 'windows'
+        run: |
+          if [ ! -e "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ]; then
+            choco install innosetup --yes --no-progress
+          fi
+          nsh package --target windows
+      - name: Package for Android
+        if: steps.plan.outputs.build == 'true' && matrix.target == 'android'
+        env:
+          KEYSTORE: ${{ inputs.sign && secrets.ANDROID_KEYSTORE || '' }}
+          NSH_KEYSTORE_PASSWORD: ${{ inputs.sign && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+        run: |
+          export ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME
+          signing=()
+          if [ -n "$KEYSTORE" ]; then
+            keystore=$RUNNER_TEMP/release.keystore
+            trap 'rm -f "$keystore"' EXIT
+            printf %s "$KEYSTORE" | base64 --decode > "$keystore"
+            signing=(--keystore "$keystore" --key-alias callio)
+          else
+            unset NSH_KEYSTORE_PASSWORD
+          fi
+          nsh package --target android --abi arm64-v8a "${signing[@]}"
+          # Android refuses an update that another key signed.
+          if [ -n "$KEYSTORE" ]; then
+            tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+            "$tools/apksigner" verify --print-certs .nsh/out/*-android-aarch64.apk |
+              grep -q 6e3d5cffe255169bf2e1503a6aea8e6d32b3ecb8fb62d82fa7d0bfa43c660f97 ||
+              { echo "::error::The APK does not carry Callio's certificate."; exit 1; }
+          fi
+
+      - name: Collect
+        if: inputs.sign
+        run: |
+          version=$(node -p 'require("./nsh.json").version')
+          mkdir -p packages
+          if [ ${{ matrix.target }} = windows ]; then
+            cp ".nsh/out/Callio-setup.exe" "packages/Callio-$version-windows-setup.exe"
+            cp ".nsh/out/Callio-$version-windows-x86_64.zip" packages/
+          else
+            cp ".nsh/out/Callio-$version-android-aarch64.apk" packages/
+          fi
+          ls -l packages
+      - uses: actions/upload-artifact@v7
+        if: inputs.sign
+        with:
+          name: packages-${{ matrix.target }}
+          path: apps/callio/packages
+          if-no-files-found: error
+          compression-level: 0

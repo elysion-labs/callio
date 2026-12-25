@@ -12,6 +12,7 @@ admin shield-user 8B5CF6
 alert circle-alert F43F5E
 automatic-gain gauge 22C55E
 background battery-charging 22C55E
+changes scroll F59E0B
 copy copy 5393FF
 create circle-plus 22C55E
 delete trash F43F5E
@@ -69,6 +70,7 @@ signal-slow signal F59E0B
 sounds bell F59E0B
 speaker speaker 8B5CF6
 speaking volume 22C55E
+update download 22C55E
 version info 5393FF
 volume-off volume-off F97316
 warning triangle-alert F59E0B
