@@ -207,6 +207,12 @@ pub(super) fn drawer<E: IntoElement, A: IntoElement>(
             .on_cancel(close)
             .child(backdrop)
             .child(panel)
-            .child(above())
+            // The panel is an overlay, so what shows over it has to be a later one.
+            .child(
+                overlay()
+                    .inset_0()
+                    .pointer_events(PointerEvents::None)
+                    .child(above()),
+            )
     })
 }

@@ -52,16 +52,10 @@ pub(crate) fn settings(session: Session) -> AnyElement {
                 Tab::Account => account::account(session),
                 Tab::Version => version::version(session),
             };
-            // Room for the light around keys, which the scroll would cut off.
-            let content = content.gap_4().px_1().py_1();
             let content = content.when(steady, |v| v.min_h(move || px(room.get())));
-            scroll()
-                .when(steady, |s| s.flex_1())
-                .flex_shrink(1.0)
-                .min_h(px(0.0))
-                .on_layout(move |frame: &Bounds<Points>| room.set(frame.size.height.0))
-                .mx(px(-4.0))
-                .child(motion::rise(content, 4.0, motion::BASE))
+            let scroll = ui::modal_scroll(content, steady)
+                .on_layout(move |frame: &Bounds<Points>| room.set(frame.size.height.0));
+            motion::rise(scroll, 4.0, motion::BASE)
         }))
         .into_element()
 }

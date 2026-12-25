@@ -95,6 +95,20 @@ pub(crate) fn modal<E: IntoElement, A: IntoElement>(
     .into_element()
 }
 
+/// What a dialog scrolls. The scroll cuts off what stands out of it, so it leaves room for
+/// the wash of a line, the light around keys and the ring of the focus.
+pub(crate) fn modal_scroll(content: View, grows: bool) -> Scroll {
+    const ROOM: f32 = 12.0;
+    const ABOVE: f32 = 4.0;
+    scroll()
+        .when(grows, |s| s.flex_1())
+        .flex_shrink(1.0)
+        .min_h(px(0.0))
+        .mx(px(-ROOM))
+        .my(px(-ABOVE))
+        .child(content.gap_4().px(px(ROOM)).py(px(ABOVE)))
+}
+
 fn card() -> View {
     view()
         .bg(move || theme().popover)

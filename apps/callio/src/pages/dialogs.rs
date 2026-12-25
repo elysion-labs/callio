@@ -98,15 +98,7 @@ pub(super) fn fitted(body: View, bottom: Option<AnyElement>) -> View {
         .gap_4()
         .flex_shrink(1.0)
         .min_h(px(0.0))
-        .child(
-            scroll()
-                .flex_shrink(1.0)
-                .min_h(px(0.0))
-                // Room for the light around keys, which the scroll would cut off.
-                .mx(px(-8.0))
-                .my(px(-4.0))
-                .child(body.gap_4().px(px(8.0)).py(px(4.0))),
-        )
+        .child(ui::modal_scroll(body, false))
         .children(bottom)
 }
 

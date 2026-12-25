@@ -131,6 +131,10 @@ impl Journal {
 
     fn export(&self, to: &Path) -> io::Result<()> {
         self.flush();
+        // The system may have cleared the cache, with the directory.
+        if let Some(directory) = to.parent() {
+            fs::create_dir_all(directory)?;
+        }
         let mut out = File::create(to)?;
         for name in [OLD, CURRENT] {
             match File::open(self.directory.join(name)) {
@@ -265,7 +269,7 @@ mod tests {
         for number in 0..20 {
             writeln!(journal.make_writer(), "line number {number:02}").unwrap();
         }
-        let whole = directory.join("whole.log");
+        let whole = directory.join("not there yet").join("whole.log");
         journal.export(&whole).unwrap();
         let text = fs::read_to_string(&whole).unwrap();
         // Three lines fill a file. Older ones are gone, and the order is kept.
