@@ -4,7 +4,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use callio_proto::{
-    Account, Auth, AvatarId, ClientMessage, ErrorCode, FileReply, FileRequest, MAX_AVATAR,
+    Account, Auth, AvatarId, ClientMessage, ErrorCode, FileReply, FileRequest, MAX_AVATAR, Notice,
     PROTOCOL_VERSION, Presence, Role, Room, RoomSettings, Secret, ServerInfo, ServerMessage, Token,
     VoiceFlags, VoiceHeader, VoicePacket,
 };
@@ -474,6 +474,16 @@ fn the_machines_owner_resets_a_password_without_the_app() {
         let back = Client::sign_in(&started, password("owner", &new)).await;
         assert_eq!(back.unwrap().account.role, Role::Owner);
     });
+}
+
+#[tokio::test]
+async fn the_server_tells_its_version() {
+    let server = start(true);
+    let owner = Client::owner(&server).await;
+    let stream = timeout(WAIT, owner.connection.accept_uni()).await.unwrap();
+    let notice: Option<Notice> = ControlReceiver::new(stream.unwrap()).recv().await.unwrap();
+    let version = env!("CARGO_PKG_VERSION").to_owned();
+    assert_eq!(notice, Some(Notice::Version(version)));
 }
 
 #[tokio::test]

@@ -9,8 +9,8 @@ use std::{
 
 use bytes::Bytes;
 use callio_proto::{
-    Account, Auth, AvatarId, ClientMessage, ErrorCode, FileReply, FileRequest, LinkStats, Presence,
-    Room, ServerMessage,
+    Account, Auth, AvatarId, ClientMessage, ErrorCode, FileReply, FileRequest, LinkStats, Notice,
+    Presence, Room, ServerMessage,
 };
 use callio_transport::{ControlError, ControlReceiver, ControlSender};
 use quinn::Connection;
@@ -301,6 +301,18 @@ impl Connector {
             }
             End::Lost
         };
+        let notices = async {
+            while let Ok(stream) = connection.accept_uni().await {
+                match timeout(SILENCE_TIMEOUT, ControlReceiver::new(stream).recv()).await {
+                    Ok(Ok(Some(Notice::Version(version)))) => {
+                        update(&self.shared, |s| s.server_version = Some(version));
+                    }
+                    // Perhaps a newer server says something new.
+                    _ => debug!("a notice is not understood"),
+                }
+            }
+            End::Lost
+        };
         let transfers = async {
             loop {
                 let done = std::future::poll_fn(|context| {
@@ -318,6 +330,7 @@ impl Connector {
             end = replies => end,
             end = voice => end,
             end = transfers => end,
+            end = notices => end,
         };
         connection.close(0_u32.into(), b"");
         if matches!(end, End::Closed) {

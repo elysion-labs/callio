@@ -363,7 +363,12 @@ fn the_shown_version_is_the_packages() {
     let mut app = server.app(server.register("小明", &server.setup_code));
     app.press("label:设置").unwrap();
     app.press("text:版本").unwrap();
-    app.wait_for(&format!("text:{version}")).unwrap();
+    app.wait_for("text:服务器版本").unwrap();
+    let shown = format!("text:{version}");
+    app.wait_until("both versions", WAIT, |screen| {
+        screen.count(&shown) == Ok(2)
+    })
+    .unwrap();
     app.wait_for("label:项目主页").unwrap();
 }
 

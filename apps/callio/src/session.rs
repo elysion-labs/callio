@@ -298,6 +298,18 @@ impl Session {
         mine.manages() && mine > role
     }
 
+    /// Whether the server manages accounts. Tells the user when it does not: an old one
+    /// would end the connection.
+    fn manages_accounts(&self) -> bool {
+        let known = self
+            .snapshot
+            .with_untracked(|s| s.server_version.is_some() || s.account.is_none());
+        if !known {
+            self.say(Icon::Warning, "服务器版本太旧，请先更新服务器");
+        }
+        known
+    }
+
     /// Someone in the list of [`Dialog::People`].
     pub(crate) fn account_of(&self, user: u32) -> Option<Account> {
         self.snapshot(|s| {
@@ -719,11 +731,17 @@ impl Session {
     }
 
     pub(crate) fn kick(&self, sender: u32) {
+        if !self.manages_accounts() {
+            return;
+        }
         self.command(Command::Kick(sender));
         self.close_all();
     }
 
     pub(crate) fn show_people(&self) {
+        if !self.manages_accounts() {
+            return;
+        }
         self.command(Command::ListPeople);
         self.command(Command::ListInvites);
         self.lists_invites.set(false);
@@ -756,7 +774,9 @@ impl Session {
     }
 
     pub(crate) fn change_password(&self, old: Secret, new: Secret) {
-        self.command(Command::ChangePassword { old, new });
+        if self.manages_accounts() {
+            self.command(Command::ChangePassword { old, new });
+        }
     }
 
     pub(crate) fn revoke_invite(&self, id: u32) {

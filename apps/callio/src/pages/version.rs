@@ -14,11 +14,16 @@ pub(super) fn version(session: Session) -> View {
     view().child(
         view()
             .gap_1()
-            .child(fact(Icon::Version, "当前版本", || {
+            .child(fact(Icon::Version, "应用版本", || {
                 env!("CARGO_PKG_VERSION").to_owned()
             }))
-            .child(fact(Icon::Server, "服务器", move || {
-                session.server_name()
+            .child(fact(Icon::Server, "服务器版本", move || {
+                session.snapshot(|s| match (&s.server_version, &s.account) {
+                    (Some(version), _) => version.clone(),
+                    (None, Some(_)) => "旧版本，请更新".to_owned(),
+                    // Not connected yet.
+                    (None, None) => "—".to_owned(),
+                })
             }))
             .child(ui::list_action(
                 Icon::Project,

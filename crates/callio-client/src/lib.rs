@@ -309,6 +309,9 @@ pub struct Snapshot {
     pub account: Option<Account>,
     /// This client's sender among the members.
     pub me: Option<u32>,
+    /// The server program's version. A server from before 0.2 does not tell it, and does
+    /// not manage accounts, passwords and invites either.
+    pub server_version: Option<String>,
     /// Every room this account can see. Kept while the connection is lost.
     pub rooms: Vec<Room>,
     /// The room the user wants to be in.

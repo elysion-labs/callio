@@ -253,6 +253,14 @@ pub enum ServerMessage {
     Invites(Vec<OpenInvite>),
 }
 
+/// What the server tells a client that signed in, each on a stream of its own that only
+/// it opens. Clients leave out what they do not know, and old ones never look.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Notice {
+    /// The server program's version, such as `0.2.0`.
+    Version(String),
+}
+
 /// A request on a stream of its own, answered by one [`FileReply`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FileRequest {

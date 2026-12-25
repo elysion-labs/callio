@@ -4,7 +4,7 @@ use std::{io::Cursor, sync::Arc, time::Duration};
 
 use anyhow::{Context, bail};
 use callio_proto::{
-    ClientMessage, ErrorCode, FileReply, FileRequest, MAX_AVATAR, MAX_AVATAR_SIDE,
+    ClientMessage, ErrorCode, FileReply, FileRequest, MAX_AVATAR, MAX_AVATAR_SIDE, Notice,
     PROTOCOL_VERSION, ServerMessage,
 };
 use callio_transport::{ControlReceiver, ControlSender};
@@ -93,6 +93,8 @@ async fn run(incoming: Incoming, shared: &Shared) -> anyhow::Result<()> {
     };
     control_out.send(&welcome).await?;
     state.announce();
+    // On its own, because a client may allow no such stream.
+    tokio::spawn(tell_version(connection.clone()));
 
     let requests = async {
         while let Some(message) = control_in.recv().await? {
@@ -178,6 +180,16 @@ async fn run(incoming: Incoming, shared: &Shared) -> anyhow::Result<()> {
     };
     info!(sender, "client disconnected");
     result
+}
+
+async fn tell_version(connection: Connection) {
+    let notice = Notice::Version(env!("CARGO_PKG_VERSION").to_owned());
+    if let Ok(stream) = connection.open_uni().await {
+        let mut stream = ControlSender::new(stream);
+        if stream.send(&notice).await.is_ok() {
+            stream.finish();
+        }
+    }
 }
 
 async fn greet(

@@ -328,6 +328,8 @@ async fn someone_taken_out_of_the_room_stays_out() {
     owner.command(Command::Kick(sender));
     until(&bob, "out", |s| s.room.is_none()).await;
 
+    let version = Some(env!("CARGO_PKG_VERSION").to_owned());
+    until(&owner, "the version", |s| s.server_version == version).await;
     owner.command(Command::ListPeople);
     let listed = until(&owner, "the list", |s| s.people.is_some()).await;
     let people = listed.people.unwrap();
