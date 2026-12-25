@@ -1,0 +1,16 @@
+# Callio 应用
+
+桌面和 Android 共用的界面，用 Rust 和 NSH 编写。设计规则和动效清单见 `DESIGN.md`。
+
+```sh
+cargo run                                            # 在本机运行（Windows）
+cargo test                                           # 无头界面测试，带真实服务器
+nsh run --target android                             # 开发模式装到手机，改代码后自动更新
+nsh package --target android --abi arm64-v8a --run   # 打包并安装
+```
+
+Android 构建需要 `ANDROID_HOME`、`ANDROID_NDK_HOME`、`JAVA_HOME`，
+`CMAKE_GENERATOR_aarch64_linux_android=Ninja`，并且 `PATH` 里有 SDK 自带的 Ninja。
+
+修改 `android/java` 后运行 `sh android/build-java.sh`，并提交新的 `android/callio.jar`。
+图标来自 Lucide（`assets/icons/LICENSE`）。
