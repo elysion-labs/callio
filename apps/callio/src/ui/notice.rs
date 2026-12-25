@@ -23,6 +23,7 @@ pub(crate) fn notice(tone: Tone, message: impl IntoReactive<SharedString>) -> im
     };
     let row = view()
         .flex_row()
+        .items_center()
         .gap_2()
         .px_3()
         .py_2()
@@ -32,7 +33,8 @@ pub(crate) fn notice(tone: Tone, message: impl IntoReactive<SharedString>) -> im
         .accessibility_live_region(|| LiveRegion::Polite)
         .child(match tone {
             Tone::Progress => spinner().into_element(),
-            Tone::Warning | Tone::Error => icon(Icon::Alert).into_element(),
+            Tone::Warning => icon(Icon::Warning).into_element(),
+            Tone::Error => icon(Icon::Alert).into_element(),
         })
         .child(text(message).flex_1().min_w(px(0.0)).text_sm());
     motion::rise(row, 4.0, motion::BASE)

@@ -6,7 +6,7 @@ use nsh_core::prelude::*;
 use super::column;
 use crate::{
     session::Session,
-    ui::{self, Tone, Variant, motion},
+    ui::{self, Icon, Tone, Variant, motion},
 };
 
 pub(crate) fn connect(session: Session) -> impl IntoElement {
@@ -30,12 +30,14 @@ pub(crate) fn connect(session: Session) -> impl IntoElement {
                 ),
         )
         .child(ui::field(
+            Icon::Server,
             "服务器地址",
             "voice.example.com",
             form.server,
             |input| input.keyboard_type(KeyboardType::Url),
         ))
         .child(ui::field(
+            Icon::Fingerprint,
             "证书指纹",
             "64 位十六进制",
             form.fingerprint,
@@ -43,17 +45,24 @@ pub(crate) fn connect(session: Session) -> impl IntoElement {
             |input| input.keyboard_type(KeyboardType::Url),
         ))
         .child(ui::field(
+            Icon::Name,
             "名字",
             "别人看到的名字",
             form.name,
             |input| input,
         ))
-        .child(ui::field("房间号", "1", form.room, move |input| {
-            input
-                .keyboard_type(KeyboardType::Number)
-                .return_key_type(ReturnKeyType::Go)
-                .on_submit(move |_: &str| session.join())
-        }))
+        .child(ui::field(
+            Icon::Room,
+            "房间号",
+            "1",
+            form.room,
+            move |input| {
+                input
+                    .keyboard_type(KeyboardType::Number)
+                    .return_key_type(ReturnKeyType::Go)
+                    .on_submit(move |_: &str| session.join())
+            },
+        ))
         .child(when(
             move || session.error().is_some(),
             move || ui::notice(Tone::Error, move || session.error().unwrap_or_default()),

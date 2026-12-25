@@ -27,11 +27,6 @@ pub(super) fn warning() -> AdaptiveColor {
     named("warning")
 }
 
-/// Text on the destructive color.
-pub(super) fn destructive_foreground() -> AdaptiveColor {
-    named("destructive-foreground")
-}
-
 fn named(name: &str) -> AdaptiveColor {
     let theme = theme();
     theme.color(name).unwrap_or(theme.foreground)

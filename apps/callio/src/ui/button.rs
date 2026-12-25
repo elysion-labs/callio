@@ -18,8 +18,7 @@ impl Variant {
     fn background(self) -> AdaptiveColor {
         match self {
             Self::Primary => theme().primary,
-            Self::Secondary => theme().secondary,
-            Self::Danger => theme().destructive,
+            Self::Secondary | Self::Danger => theme().secondary,
         }
     }
 
@@ -27,7 +26,7 @@ impl Variant {
         match self {
             Self::Primary => theme().primary_foreground,
             Self::Secondary => theme().secondary_foreground,
-            Self::Danger => tokens::destructive_foreground(),
+            Self::Danger => theme().destructive,
         }
     }
 }

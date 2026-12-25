@@ -1,10 +1,11 @@
 use nsh_base::{Input, input, theme};
 use nsh_core::prelude::*;
 
-use super::{motion, tokens};
+use super::{Icon, icon, motion, tokens};
 
 /// A text field under its label.
 pub(crate) fn field(
+    icon: Icon,
     label: &'static str,
     placeholder: &'static str,
     value: Signal<String>,
@@ -37,11 +38,6 @@ pub(crate) fn field(
         });
     view()
         .gap_1()
-        .child(
-            text(label)
-                .text_sm()
-                .font_weight(FontWeight::MEDIUM)
-                .accessibility_elements_hidden(true),
-        )
+        .child(icon::label(icon, label))
         .child(adjust(tokens::body(input)))
 }

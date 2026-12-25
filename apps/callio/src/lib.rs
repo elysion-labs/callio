@@ -37,6 +37,7 @@ pub fn app_with(audio: Arc<dyn AudioBackend>) -> impl IntoElement {
         Ok(tokens) => set_tokens(tokens),
         Err(error) => log::error!("the theme does not load: {error}"),
     }
+    set_color_scheme(Appearance::Dark);
     let session = Session::new(audio);
     on_key("mod+shift+m", move |_| session.toggle_muted());
 

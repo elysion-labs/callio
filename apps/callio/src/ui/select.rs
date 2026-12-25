@@ -9,6 +9,7 @@ const SYSTEM: &str = "";
 
 /// Chooses a device or the system's default.
 pub(crate) fn device_select(
+    shape: Icon,
     label: &'static str,
     devices: impl Fn() -> Vec<DeviceInfo> + Copy + 'static,
     chosen: impl Fn() -> Option<String> + Copy + 'static,
@@ -30,12 +31,7 @@ pub(crate) fn device_select(
     let animated = !reduce_motion();
     view()
         .gap_1()
-        .child(
-            text(label)
-                .text_xs()
-                .text_color(move || theme().muted_foreground)
-                .accessibility_elements_hidden(true),
-        )
+        .child(icon::label(shape, label))
         .child(
             select()
                 .items(move || {

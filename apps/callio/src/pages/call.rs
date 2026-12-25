@@ -97,6 +97,7 @@ fn members(session: Session) -> impl IntoElement {
 fn controls(session: Session) -> impl IntoElement {
     let muted = computed(move || session.snapshot(|s| s.muted));
     let output = ui::device_select(
+        Icon::Speaker,
         "扬声器",
         move || session.snapshot(|s| s.audio.devices.outputs.clone()),
         move || session.selection().output,
@@ -106,6 +107,7 @@ fn controls(session: Session) -> impl IntoElement {
     // A phone's microphone follows its output.
     let input = is_desktop().then(|| {
         ui::device_select(
+            Icon::Mic,
             "麦克风",
             move || session.snapshot(|s| s.audio.devices.inputs.clone()),
             move || session.selection().input,
