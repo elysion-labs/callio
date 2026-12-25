@@ -54,7 +54,19 @@ jobs:
           workspaces: apps/callio
           cache-on-failure: true
       - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
+      # A test that never ends must not hold up a release for an hour.
+      - name: Test
+        timeout-minutes: 15
+        shell: bash
+        run: cargo test --locked 2>&1 | tee "$RUNNER_TEMP/test.log"
+      # Readable without opening the log.
+      - name: Show why it failed
+        if: failure()
+        shell: bash
+        run: |
+          [ -e "$RUNNER_TEMP/test.log" ] || exit 0
+          sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/test.log" | grep -v '^ *Compiling' | tail -n 60 |
+            node -e 'console.log("::error::" + require("fs").readFileSync(0, "utf8").trim().replaceAll("%", "%25").replaceAll("\r", "").replaceAll("\n", "%0A"))'
 
   android:
     name: Android lints
