@@ -4,6 +4,14 @@
   "version": "0.1.0",
   "build": 1,
   "appearance": "dark",
+  "icon": {
+    "windows": "icon/icon.png",
+    "android": {
+      "foreground": "icon/android-foreground.png",
+      "background": "#000000",
+      "monochrome": "icon/android-monochrome.png"
+    }
+  },
   "theme": "theme.json",
   "rust": ".",
   "root": "App",
