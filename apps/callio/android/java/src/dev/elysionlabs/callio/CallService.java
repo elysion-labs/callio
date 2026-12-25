@@ -11,14 +11,22 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.drawable.Icon;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
+import android.media.MediaMetadata;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.IBinder;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.provider.Settings;
 
 /**
@@ -26,6 +34,8 @@ import android.provider.Settings;
  *
  * <p>It holds the audio focus, so that other apps pause and the call pauses for a phone call, and
  * keeps the processor and the Wi-Fi awake while the screen is off.
+ *
+ * <p>A media session puts the call among the system's media controls.
  *
  * <p>It tells the app what the user and the system want through the {@link #ACTION} broadcast.
  */
@@ -37,6 +47,8 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
     private static final String CHANNEL = "call";
     private static final int NOTIFICATION = 1;
 
+    private MediaSession session;
+    private Bitmap art;
     private AudioFocusRequest focus;
     private PowerManager.WakeLock processor;
     private WifiManager.WifiLock wifi;
@@ -49,15 +61,24 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
     private boolean phoneCall;
     private boolean held;
     private long since;
+    /** The same moment on the clock that media positions use. */
+    private long started;
 
     /** Starts the service or updates its notification. The app must be visible at the start. */
-    public static void show(Context context, String title, String text, String mute, String leave) {
+    public static void show(
+            Context context,
+            String title,
+            String text,
+            String mute,
+            String leave,
+            boolean muted) {
         context.startService(
                 new Intent(context, CallService.class)
                         .putExtra("title", title)
                         .putExtra("text", text)
                         .putExtra("mute", mute)
-                        .putExtra("leave", leave));
+                        .putExtra("leave", leave)
+                        .putExtra("muted", muted));
     }
 
     public static void stop(Context context) {
@@ -67,9 +88,11 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
     @Override
     public void onCreate() {
         since = System.currentTimeMillis();
+        started = SystemClock.elapsedRealtime();
         NotificationChannel channel =
                 new NotificationChannel(CHANNEL, "通话", NotificationManager.IMPORTANCE_LOW);
         getSystemService(NotificationManager.class).createNotificationChannel(channel);
+        openSession();
         stayAwake();
         AudioManager audio = getSystemService(AudioManager.class);
         // Transient, so that music goes on after the call.
@@ -100,6 +123,48 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
         holdOrResume();
     }
 
+    private void openSession() {
+        art = BitmapFactory.decodeResource(getResources(), drawable("callio_art"));
+        session = new MediaSession(this, "call");
+        session.setSessionActivity(open());
+        session.setCallback(
+                new MediaSession.Callback() {
+                    @Override
+                    public void onCustomAction(String name, Bundle extras) {
+                        sendBroadcast(event(name));
+                    }
+                });
+        session.setActive(true);
+    }
+
+    /**
+     * Describes the call to the media controls. It always plays: the system takes away what is
+     * paused for long, and a play button would not say that it is about the microphone.
+     */
+    private void describe(String title, String text, String mute, String leave, int muteIcon) {
+        session.setMetadata(
+                new MediaMetadata.Builder()
+                        .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                        .putString(MediaMetadata.METADATA_KEY_ARTIST, text)
+                        .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art)
+                        // No end, so there is no bar to drag.
+                        .putLong(MediaMetadata.METADATA_KEY_DURATION, -1)
+                        .build());
+        long now = SystemClock.elapsedRealtime();
+        session.setPlaybackState(
+                new PlaybackState.Builder()
+                        .setState(PlaybackState.STATE_PLAYING, now - started, 1, now)
+                        .addCustomAction("mute", mute, muteIcon)
+                        .addCustomAction("leave", leave, drawable("callio_leave"))
+                        .build());
+    }
+
+    /** The app has no R class: NSH packages the resources. */
+    @SuppressLint("DiscouragedApi")
+    private int drawable(String name) {
+        return getResources().getIdentifier(name, "drawable", getPackageName());
+    }
+
     @SuppressWarnings("deprecation") // The newer Wi-Fi mode works only while the screen is on.
     @SuppressLint("WakelockTimeout") // A call has no longest time. onDestroy releases them.
     private void stayAwake() {
@@ -125,20 +190,33 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        String title = intent.getStringExtra("title");
+        String text = intent.getStringExtra("text");
+        String mute = intent.getStringExtra("mute");
+        String leave = intent.getStringExtra("leave");
+        // What the button does, as its label says.
+        int muteIcon =
+                drawable(intent.getBooleanExtra("muted", false) ? "callio_mic" : "callio_mic_off");
+        describe(title, text, mute, leave, muteIcon);
         Notification.Builder builder =
                 new Notification.Builder(this, CHANNEL)
-                        .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-                        .setContentTitle(intent.getStringExtra("title"))
-                        .setContentText(intent.getStringExtra("text"))
-                        .setCategory(Notification.CATEGORY_CALL)
+                        .setSmallIcon(drawable("callio_mic"))
+                        .setLargeIcon(art)
+                        .setContentTitle(title)
+                        .setContentText(text)
+                        .setCategory(Notification.CATEGORY_TRANSPORT)
                         .setOngoing(true)
                         // Android 14 lets the user swipe it away. Then it comes back.
                         .setDeleteIntent(again(intent))
                         .setWhen(since)
                         .setUsesChronometer(true)
                         .setContentIntent(open())
-                        .addAction(action("mute", 1, intent.getStringExtra("mute")))
-                        .addAction(action("leave", 2, intent.getStringExtra("leave")));
+                        .addAction(action("mute", 1, mute, muteIcon))
+                        .addAction(action("leave", 2, leave, drawable("callio_leave")))
+                        .setStyle(
+                                new Notification.MediaStyle()
+                                        .setMediaSession(session.getSessionToken())
+                                        .setShowActionsInCompactView(0, 1));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             // Else it may take ten seconds to show.
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
@@ -179,6 +257,7 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
 
     @Override
     public void onDestroy() {
+        session.release();
         AudioManager audio = getSystemService(AudioManager.class);
         audio.abandonAudioFocusRequest(focus);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -225,14 +304,15 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
         return new Intent(ACTION).setPackage(getPackageName()).putExtra(EVENT, name);
     }
 
-    private Notification.Action action(String name, int code, String label) {
+    private Notification.Action action(String name, int code, String label, int icon) {
         PendingIntent intent =
                 PendingIntent.getBroadcast(
                         this,
                         code,
                         event(name),
                         PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        return new Notification.Action.Builder(null, label, intent).build();
+        return new Notification.Action.Builder(Icon.createWithResource(this, icon), label, intent)
+                .build();
     }
 
     private PendingIntent open() {

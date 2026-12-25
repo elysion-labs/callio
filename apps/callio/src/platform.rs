@@ -191,13 +191,14 @@ mod android {
                     class,
                     "show",
                     "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;\
-                     Ljava/lang/String;Ljava/lang/String;)V",
+                     Ljava/lang/String;Ljava/lang/String;Z)V",
                     &[
                         JValue::Object(context),
                         JValue::Object(&title),
                         JValue::Object(&text),
                         JValue::Object(&mute),
                         JValue::Object(&leave),
+                        JValue::Bool(muted.into()),
                     ],
                 )?
                 .v()
