@@ -8,15 +8,38 @@ cd "$(dirname "$0")"
 while read -r name source color; do
     curl -fsS -o "$name.svg" "https://icons.kubai.design/api/icon/$source.svg?color=$color"
 done <<'ICONS'
+admin shield-user 8B5CF6
 alert circle-alert F43F5E
+automatic-gain gauge 22C55E
+copy copy 5393FF
+create circle-plus 22C55E
+delete trash F43F5E
+echo waves 06B6D4
 fingerprint shield-check 22C55E
+hear headphones 06B6D4
+hear-off headphones-off F97316
+hello headset 5393FF
+invite user-plus EC4899
+key key F59E0B
 leave phone-x F43F5E
+limiter activity F43F5E
+lock lock F97316
 mic mic 5393FF
 mic-off mic-off F97316
 name user EC4899
+noise sparkles 8B5CF6
+owner crown F59E0B
+picture image 06B6D4
+quality audio-lines EC4899
 room door-open F59E0B
 server server 5393FF
+settings settings 8B5CF6
+sign-out log-out F43F5E
+signal signal 22C55E
+signal-off wifi-off F43F5E
+signal-slow signal F59E0B
 speaker speaker 8B5CF6
 speaking volume 22C55E
+volume-off volume-off F97316
 warning triangle-alert F59E0B
 ICONS

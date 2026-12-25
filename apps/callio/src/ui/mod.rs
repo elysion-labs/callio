@@ -1,19 +1,34 @@
 //! Callio's styled controls. Pages use only these.
 
+mod avatar;
 mod button;
 mod field;
 mod icon;
-mod member;
+mod meter;
+mod modal;
 pub(crate) mod motion;
 mod notice;
+mod segments;
 mod select;
+mod slider;
+mod switch;
+mod tile;
 mod title_bar;
+mod toast;
 mod tokens;
 
-pub(crate) use button::{Variant, button, content_button};
-pub(crate) use field::field;
-pub(crate) use icon::{Icon, icon, spinner, swap};
-pub(crate) use member::member_row;
+pub(crate) use avatar::{avatar, avatars};
+pub(crate) use button::{ButtonSize, Variant, button, content_button, icon_button};
+pub(crate) use field::{error, field, plain_field};
+pub(crate) use icon::{Icon, back, close, icon, icon_of, label, spinner, swap};
+pub(crate) use meter::meter;
+pub(crate) use modal::{modal, modal_title};
 pub(crate) use notice::{Tone, notice};
-pub(crate) use select::device_select;
+pub(crate) use segments::segments;
+pub(crate) use select::{device_select, select_field};
+pub(crate) use slider::slider;
+pub(crate) use switch::switch;
+pub(crate) use tile::{new_tile, tile};
 pub(crate) use title_bar::title_bar;
+pub(crate) use toast::toast;
+pub(crate) use tokens::{body, heading, hint, muted, success, warning};

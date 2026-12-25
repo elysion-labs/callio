@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use callio_client::AudioBackend;
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
 
 /// A request from outside the app's window.
@@ -20,6 +21,68 @@ pub(crate) enum CallEvent {
 pub(crate) use android::{CallService, listen, request_permissions};
 #[cfg(not(target_os = "android"))]
 pub(crate) use other::{CallService, listen, request_permissions};
+
+/// Whether [`held`] works here.
+pub(crate) const HAS_TALK_KEYS: bool = cfg!(windows);
+
+/// A key or button that opens the microphone, also while another app is in front.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum TalkKey {
+    #[default]
+    RightControl,
+    RightAlt,
+    LeftAlt,
+    CapsLock,
+    MouseBack,
+    MouseForward,
+}
+
+impl TalkKey {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::RightControl,
+        Self::RightAlt,
+        Self::LeftAlt,
+        Self::CapsLock,
+        Self::MouseBack,
+        Self::MouseForward,
+    ];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::RightControl => "右 Ctrl",
+            Self::RightAlt => "右 Alt",
+            Self::LeftAlt => "左 Alt",
+            Self::CapsLock => "大写锁定",
+            Self::MouseBack => "鼠标后退键",
+            Self::MouseForward => "鼠标前进键",
+        }
+    }
+}
+
+/// Whether the user holds `key` down now.
+#[cfg(windows)]
+pub(crate) fn held(key: TalkKey) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_CAPITAL, VK_LMENU, VK_RCONTROL, VK_RMENU, VK_XBUTTON1, VK_XBUTTON2,
+    };
+    let code = match key {
+        TalkKey::RightControl => VK_RCONTROL,
+        TalkKey::RightAlt => VK_RMENU,
+        TalkKey::LeftAlt => VK_LMENU,
+        TalkKey::CapsLock => VK_CAPITAL,
+        TalkKey::MouseBack => VK_XBUTTON1,
+        TalkKey::MouseForward => VK_XBUTTON2,
+    };
+    // SAFETY: the function only reads the state of a key and takes any code.
+    let state = unsafe { GetAsyncKeyState(i32::from(code)) };
+    // The sign says that the key is down.
+    state < 0
+}
+
+#[cfg(not(windows))]
+pub(crate) fn held(_: TalkKey) -> bool {
+    false
+}
 
 /// The system's audio devices.
 pub(crate) fn audio_backend() -> Arc<dyn AudioBackend> {
@@ -53,12 +116,12 @@ mod other {
     pub(crate) struct CallService;
 
     impl CallService {
-        pub(crate) fn start(_room: u32) -> Self {
+        pub(crate) fn start(_room: &str) -> Self {
             Self
         }
 
         #[expect(clippy::unused_self)]
-        pub(crate) fn show(&self, _muted: bool, _held: bool) {}
+        pub(crate) fn show(&self, _room: &str, _muted: bool, _held: bool) {}
     }
 
     pub(crate) fn listen(_events: UnboundedSender<CallEvent>) {}
@@ -68,7 +131,7 @@ mod other {
 
 #[cfg(target_os = "android")]
 mod android {
-    use std::cell::Cell;
+    use std::cell::RefCell;
 
     use nsh::{
         jni::{
@@ -86,26 +149,25 @@ mod android {
 
     /// The foreground service that lets a call go on in the background.
     pub(crate) struct CallService {
-        room: u32,
-        shown: Cell<Option<(bool, bool)>>,
+        shown: RefCell<Option<(String, bool, bool)>>,
     }
 
     impl CallService {
-        pub(crate) fn start(room: u32) -> Self {
+        pub(crate) fn start(room: &str) -> Self {
             let service = Self {
-                room,
-                shown: Cell::new(None),
+                shown: RefCell::new(None),
             };
-            service.show(false, false);
+            service.show(room, false, false);
             service
         }
 
         /// Updates the notification.
-        pub(crate) fn show(&self, muted: bool, held: bool) {
-            if self.shown.replace(Some((muted, held))) == Some((muted, held)) {
+        pub(crate) fn show(&self, room: &str, muted: bool, held: bool) {
+            let next = Some((room.to_owned(), muted, held));
+            if self.shown.replace(next.clone()) == next {
                 return;
             }
-            let title = format!("房间 {}", self.room);
+            let title = room;
             let text = match (held, muted) {
                 (true, _) => "通话已暂停",
                 (false, true) => "已静音",

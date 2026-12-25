@@ -109,9 +109,9 @@
 
 **Files:** Create `apps/callio/`
 
-- [ ] 先读 NSH Design Guides，建立主题、控件和动效清单
-- [ ] 一个页面：服务器地址与指纹、加入/离开、静音、设备选择、成员延迟、当前 AEC 类型
-- [ ] 无头测试覆盖以上流程；Windows 和 Android 截图检查
+- [x] 先读 NSH Design Guides，建立主题、控件和动效清单
+- [x] 一个页面：服务器地址与指纹、加入/离开、静音、设备选择、成员延迟、当前 AEC 类型
+- [x] 无头测试覆盖以上流程；Windows 和 Android 截图检查
 
 ### Task 8: 原型验收
 

@@ -8,53 +8,92 @@ use nsh_core::{
 
 use super::motion;
 
-/// The drawing fills three quarters of this. The rest is room for its shadow.
-const SIZE: Points = px(24.0);
+macro_rules! icons {
+    ($($name:ident = $file:literal,)*) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum Icon {
+            $($name,)*
+        }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Icon {
-    Alert,
-    Fingerprint,
-    Leave,
-    Mic,
-    MicOff,
-    Name,
-    Room,
-    Server,
-    Speaker,
-    Speaking,
-    Warning,
+        impl Icon {
+            fn markup(self) -> &'static str {
+                match self {
+                    $(Self::$name => include_str!(concat!(
+                        "../../assets/icons/kubai/",
+                        $file,
+                        ".svg"
+                    )),)*
+                }
+            }
+        }
+    };
 }
 
-impl Icon {
-    fn source(self) -> ImageSrc {
-        ImageSrc::svg_markup(match self {
-            Self::Alert => include_str!("../../assets/icons/kubai/alert.svg"),
-            Self::Fingerprint => include_str!("../../assets/icons/kubai/fingerprint.svg"),
-            Self::Leave => include_str!("../../assets/icons/kubai/leave.svg"),
-            Self::Mic => include_str!("../../assets/icons/kubai/mic.svg"),
-            Self::MicOff => include_str!("../../assets/icons/kubai/mic-off.svg"),
-            Self::Name => include_str!("../../assets/icons/kubai/name.svg"),
-            Self::Room => include_str!("../../assets/icons/kubai/room.svg"),
-            Self::Server => include_str!("../../assets/icons/kubai/server.svg"),
-            Self::Speaker => include_str!("../../assets/icons/kubai/speaker.svg"),
-            Self::Speaking => include_str!("../../assets/icons/kubai/speaking.svg"),
-            Self::Warning => include_str!("../../assets/icons/kubai/warning.svg"),
-        })
-    }
+icons! {
+    Admin = "admin",
+    Alert = "alert",
+    AutomaticGain = "automatic-gain",
+    Copy = "copy",
+    Create = "create",
+    Delete = "delete",
+    Echo = "echo",
+    Fingerprint = "fingerprint",
+    Hear = "hear",
+    HearOff = "hear-off",
+    Hello = "hello",
+    Invite = "invite",
+    Key = "key",
+    Leave = "leave",
+    Limiter = "limiter",
+    Lock = "lock",
+    Mic = "mic",
+    MicOff = "mic-off",
+    Name = "name",
+    Noise = "noise",
+    Owner = "owner",
+    Picture = "picture",
+    Quality = "quality",
+    Room = "room",
+    Server = "server",
+    Settings = "settings",
+    SignOut = "sign-out",
+    Signal = "signal",
+    SignalOff = "signal-off",
+    SignalSlow = "signal-slow",
+    Speaker = "speaker",
+    Speaking = "speaking",
+    VolumeOff = "volume-off",
+    Warning = "warning",
 }
 
-/// An icon for something that a text beside it says.
-pub(crate) fn icon(icon: Icon) -> Image {
+/// An icon for something that a text beside it or the control's name says. The
+/// drawing fills three quarters of `size`. The rest is room for its shadow.
+pub(crate) fn icon(icon: Icon, size: f32) -> Image {
     // `svg()` would leave out the filters and masks that these icons are made of.
-    image(icon.source())
-        .size(SIZE)
+    image(ImageSrc::svg_markup(icon.markup()))
+        .size(px(size))
         .flex_shrink_0()
         .accessibility_elements_hidden(true)
 }
 
+/// An icon that changes with the state.
+pub(crate) fn icon_of(shape: impl Fn() -> Icon + 'static, size: f32) -> impl IntoElement {
+    let shape = computed(shape);
+    dynamic(move || icon(shape.get(), size))
+}
+
+/// The arrow back to the last page.
+pub(crate) fn back() -> impl IntoElement {
+    glyph(include_str!("../../assets/icons/lucide/arrow-left.svg"))
+}
+
+/// The cross of a dialog.
+pub(crate) fn close() -> impl IntoElement {
+    glyph(include_str!("../../assets/icons/lucide/x.svg"))
+}
+
 /// The arrow of a control that opens a list, in the color of the text around it.
-pub(crate) fn chevron_down() -> impl IntoElement {
+pub(super) fn chevron_down() -> impl IntoElement {
     glyph(include_str!("../../assets/icons/lucide/chevron-down.svg"))
 }
 
@@ -66,13 +105,13 @@ fn glyph(markup: &str) -> Svg {
 }
 
 /// The icon and the name of a control below them, which must carry the name itself.
-pub(crate) fn label(shape: Icon, name: &'static str) -> impl IntoElement {
+pub(crate) fn label(shape: Icon, name: &'static str) -> View {
     view()
         .flex_row()
         .items_center()
         .gap_1()
         .accessibility_elements_hidden(true)
-        .child(icon(shape))
+        .child(icon(shape, 24.0))
         .child(text(name).text_sm().font_weight(FontWeight::MEDIUM))
 }
 
@@ -88,22 +127,22 @@ pub(crate) fn spinner() -> impl IntoElement {
 }
 
 /// One of two icons, which trade places when `second` changes.
-pub(crate) fn swap(first: Icon, second: Icon, showing_second: Memo<bool>) -> impl IntoElement {
+pub(crate) fn swap(
+    first: Icon,
+    second: Icon,
+    size: f32,
+    showing_second: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
     let layer = move |shape: Icon, shown_when: bool| {
-        view()
-            .absolute()
-            .inset_0()
-            .when(!reduce_motion(), |v| {
-                v.transition().duration(motion::BASE).ease_in_out()
-            })
+        motion::smooth(view().absolute().inset_0(), motion::BASE)
             .style_when(
-                move || showing_second.get() != shown_when,
+                move || showing_second() != shown_when,
                 |s| s.opacity(0.0).scale(0.5),
             )
-            .child(icon(shape))
+            .child(icon(shape, size))
     };
     view()
-        .size(SIZE)
+        .size(px(size))
         .child(layer(first, false))
         .child(layer(second, true))
 }

@@ -14,14 +14,62 @@ pub(crate) const BASE: f32 = 240.0;
 /// Whole pages.
 pub(crate) const SLOW: f32 = 360.0;
 
+/// Between two tiles of a wave.
+const WAVE_STEP: f32 = 40.0;
+/// Tiles after this one arrive together.
+const WAVE_LENGTH: usize = 8;
+
 /// Comes in from `distance` points below while fading in. Call it once, where the
 /// element is made.
 pub(crate) fn rise<E: Element>(element: E, distance: f32, duration_ms: f32) -> E {
+    enter(
+        element,
+        MotionChannel::TranslateY,
+        distance,
+        0.0,
+        duration_ms,
+        0.0,
+    )
+}
+
+/// Rises as the one at `index` among several.
+pub(crate) fn wave<E: Element>(element: E, index: usize) -> E {
+    #[expect(clippy::cast_precision_loss, reason = "at most the wave's length")]
+    let delay = index.min(WAVE_LENGTH) as f32 * WAVE_STEP;
+    enter(element, MotionChannel::TranslateY, 8.0, 0.0, BASE, delay)
+}
+
+/// Grows into place while fading in.
+pub(crate) fn pop<E: Element>(element: E) -> E {
+    enter(element, MotionChannel::Scale, 0.96, 1.0, BASE, 0.0)
+}
+
+fn enter<E: Element>(
+    element: E,
+    channel: MotionChannel,
+    from: f32,
+    to: f32,
+    duration_ms: f32,
+    delay_ms: f32,
+) -> E {
+    if reduce_motion() {
+        return element;
+    }
     let mut timing = KeyframeTiming::default();
     timing.duration_ms = duration_ms;
+    timing.delay_ms = delay_ms;
     timing.easing = Easing::EaseOut;
     let spec = MotionSpec::new(timing)
         .values(MotionChannel::Opacity, [0.0, 1.0])
-        .values(MotionChannel::TranslateY, [distance, 0.0]);
+        .values(channel, [from, to]);
     element.bind_motion(&motion().entering(spec))
+}
+
+/// Lets style changes take `duration_ms`.
+pub(super) fn smooth<S: Styled>(element: S, duration_ms: f32) -> S {
+    if reduce_motion() {
+        element
+    } else {
+        element.transition().duration(duration_ms).ease_out()
+    }
 }

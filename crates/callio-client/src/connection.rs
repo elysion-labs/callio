@@ -377,7 +377,11 @@ impl Connector {
                 update(&self.shared, |s| {
                     // The voice that arrives tells more precisely who speaks here.
                     let here = session.speakers.borrow();
-                    let nearby = |sender: &u32| here.contains_key(sender) || *sender == session.me;
+                    // It does not arrive while this client is deafened.
+                    let deafened = self.presence.get().deafened;
+                    let nearby = |sender: &u32| {
+                        *sender == session.me || (!deafened && here.contains_key(sender))
+                    };
                     s.speaking.retain(nearby);
                     s.speaking
                         .extend(speaking.into_iter().filter(|sender| !nearby(sender)));

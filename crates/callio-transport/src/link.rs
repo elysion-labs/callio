@@ -15,7 +15,7 @@ pub struct Link {
     pub server: String,
     /// The certificate to trust.
     pub fingerprint: Fingerprint,
-    /// The invite or the setup code.
+    /// The invite or the setup code. Empty in a link that only shows the way.
     pub code: String,
 }
 
@@ -44,7 +44,7 @@ impl FromStr for Link {
         let rest = text.strip_prefix(SCHEME).ok_or(ParseLinkError)?;
         let (rest, fingerprint) = rest.split_once('#').ok_or(ParseLinkError)?;
         let (server, code) = rest.split_once('/').ok_or(ParseLinkError)?;
-        if server.is_empty() || code.is_empty() {
+        if server.is_empty() {
             return Err(ParseLinkError);
         }
         Ok(Self {
@@ -69,7 +69,12 @@ mod tests {
         let text = link.to_string();
         assert_eq!(text.parse(), Ok(link.clone()));
         let (start, end) = text.split_at(30);
-        assert_eq!(format!(" {start}\n{end} ").parse(), Ok(link));
+        assert_eq!(format!(" {start}\n{end} ").parse(), Ok(link.clone()));
+        let bare = Link {
+            code: String::new(),
+            ..link
+        };
+        assert_eq!(bare.to_string().parse(), Ok(bare));
     }
 
     #[test]

@@ -421,8 +421,11 @@ impl Worker {
     fn show_speakers(&mut self) {
         self.speaking.retain(|_, last| last.elapsed() < SPEAKING);
         let Some(link) = &self.link else { return };
-        // The server tells who speaks in the other rooms.
-        let here = |sender: &u32| *sender == link.me || self.speakers.contains_key(sender);
+        // The server tells who speaks in the other rooms, and here too while no voice
+        // arrives.
+        let here = |sender: &u32| {
+            *sender == link.me || (!self.deafened && self.speakers.contains_key(sender))
+        };
         let shown = &self.shared.borrow().speaking.clone();
         let stale = shown.iter().filter(|s| here(s)).count() != self.speaking.len()
             || self.speaking.keys().any(|sender| !shown.contains(sender));

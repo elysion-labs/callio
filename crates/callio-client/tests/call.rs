@@ -486,9 +486,13 @@ async fn sound_settings_apply_during_a_call() {
         bob.command(Command::SetVolume { user, volume });
         until_level(&bob_audio, "alice's volume", wanted).await;
     }
+    let sender = alice.subscribe().borrow().me.unwrap();
     for (deafened, wanted) in [(true, SILENT), (false, LOUD)] {
         bob.command(Command::SetDeafened(deafened));
         until_level(&bob_audio, "deafened", wanted).await;
+        // Bob still sees who speaks. The server tells it every 200 ms.
+        sleep(Duration::from_millis(600)).await;
+        until(&bob, "alice speaks", |s| s.speaking.contains(&sender)).await;
     }
     for (output_volume, wanted) in [(0.0, SILENT), (1.0, LOUD)] {
         bob.command(Command::SetVoice(VoiceSettings {

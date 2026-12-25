@@ -50,16 +50,18 @@ async fn main() -> anyhow::Result<()> {
     let host = host.unwrap_or_else(local_host);
     println!("Listening on {} (UDP)", server.local_addr()?);
     println!("Fingerprint {}", identity.fingerprint());
-    if let Some(code) = server.setup_code() {
-        let link = Link {
-            server: format!("{host}:{port}"),
-            fingerprint: identity.fingerprint(),
-            code: code.to_owned(),
-        };
-        println!(
-            "\nThis server has no owner yet. Open this link in Callio to become it:\n{link}\n"
-        );
+    let code = server.setup_code();
+    let link = Link {
+        server: format!("{host}:{port}"),
+        fingerprint: identity.fingerprint(),
+        code: code.unwrap_or_default().to_owned(),
+    };
+    if code.is_some() {
+        println!("\nThis server has no owner yet. Paste this link into Callio to become it:");
+    } else {
+        println!("\nPaste this link into Callio to sign in:");
     }
+    println!("{link}\n\nIf others cannot reach {host}, start the server with --host ADDRESS.");
     tokio::select! {
         () = server.run() => {}
         result = tokio::signal::ctrl_c() => result?,

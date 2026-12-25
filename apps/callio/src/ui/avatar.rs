@@ -1,0 +1,57 @@
+use nsh_base::theme;
+use nsh_core::{element::ImageSrc, prelude::*};
+
+use super::tokens;
+
+/// Someone's picture, or the first letter of their name.
+pub(crate) fn avatar(
+    side: f32,
+    name: impl Fn() -> String + Copy + 'static,
+    picture: impl Fn() -> Option<ImageSrc> + 'static,
+) -> View {
+    view()
+        .size(px(side))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(move || theme().secondary)
+        .shadow(tokens::raised())
+        // The name stands beside it.
+        .accessibility_elements_hidden(true)
+        .child(
+            nsh_base::avatar()
+                .src(picture)
+                .size_full()
+                .rounded_full()
+                .overflow_hidden()
+                .image_style(|s| s.size_full().rounded_full())
+                .fallback_style(|s| s.items_center().justify_center())
+                .fallback(
+                    text(move || initial(&name()))
+                        .text_size(px(side * 0.4))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || theme().secondary_foreground),
+                ),
+        )
+}
+
+/// The first few of several people, overlapping.
+pub(crate) fn avatars(
+    people: impl Fn() -> Vec<(u32, String, Option<ImageSrc>)> + Copy + 'static,
+) -> impl IntoElement {
+    view().flex_row().h(px(28.0)).pr_2().child(each(
+        people,
+        |(id, _, _)| *id,
+        |person, _| {
+            avatar(
+                28.0,
+                move || person.with(|(_, name, _)| name.clone()),
+                move || person.with(|(_, _, picture)| picture.clone()),
+            )
+            .mr(px(-7.0))
+        },
+    ))
+}
+
+fn initial(name: &str) -> String {
+    name.chars().take(1).flat_map(char::to_uppercase).collect()
+}

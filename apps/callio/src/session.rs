@@ -1,316 +1,754 @@
-//! The state of the app: one call at most, and what the user typed last time.
+//! The state of the app and the only way to change it.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use callio_client::{
-    AudioBackend, AudioSelection, Client, ClientConfig, Command, ConnectionState, ErrorCode,
-    Failure, Fingerprint, MemberState, Snapshot, VoiceSettings,
+    AudioBackend, Avatars, Client, ClientConfig, Command, ConnectionState, ErrorCode, Invite,
+    Member, Meter, Problem, Role, Room, RoomSettings, SignInError, Snapshot,
 };
 use nsh_core::{
-    LayoutAnimation, LayoutCurve, LayoutTransition, element::SignalEquals, prelude::*,
-    storage::Storage,
+    LayoutAnimation, LayoutCurve, LayoutTransition,
+    element::{ImageSrc, SignalEquals, pick_images, set_clipboard_text},
+    geometry::DevicePixels,
+    picker::PickRequest,
+    prelude::*,
 };
 use tokio::sync::watch;
 
 use crate::{
+    picture,
     platform::{self, CallEvent, CallService},
-    ui::motion,
+    preferences::{Hearing, People, Preferences, TalkMode, load_people, save_people},
+    setup::{Field, Saved, Setup, explain, refusal},
+    ui::{Icon, motion},
 };
 
-const DEFAULT_PORT: u16 = 7340;
+const TOAST_TIME: Duration = Duration::from_millis(2_600);
+/// Often enough for the eye.
+const METER_INTERVAL: Duration = Duration::from_millis(50);
+/// A held key opens the microphone this fast.
+const KEY_INTERVAL: Duration = Duration::from_millis(20);
 
-/// What the user fills in to join.
-#[derive(Clone, Copy)]
-pub(crate) struct Form {
-    pub(crate) server: Signal<String>,
-    pub(crate) fingerprint: Signal<String>,
-    pub(crate) name: Signal<String>,
-    pub(crate) room: Signal<String>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Page {
+    Welcome,
+    FindServer,
+    SignIn,
+    CheckSound,
+    Rooms,
+    Room,
 }
 
-impl Form {
-    fn load() -> Self {
-        let field = |key: &str| signal(Storage::get_item(key).unwrap_or_default());
-        let form = Self {
-            server: field("server"),
-            fingerprint: field("fingerprint"),
-            name: field("name"),
-            room: field("room"),
-        };
-        if form.room.with_untracked(String::is_empty) {
-            form.room.set("1".to_owned());
-        }
-        form
-    }
-
-    fn save(&self) {
-        for (key, field) in [
-            ("server", self.server),
-            ("fingerprint", self.fingerprint),
-            ("name", self.name),
-            ("room", self.room),
-        ] {
-            // Losing it costs only typing it again.
-            let _ = Storage::set_item(key, field.get_untracked().trim());
-        }
-    }
-
-    /// The client's settings and the room, or what is wrong with the input.
-    fn parse(&self) -> Result<(ClientConfig, u32), &'static str> {
-        let text = |field: Signal<String>| field.get_untracked().trim().to_owned();
-        let mut server = text(self.server);
-        if server.is_empty() {
-            return Err("请填写服务器地址");
-        }
-        if !server.contains(':') {
-            server = format!("{server}:{DEFAULT_PORT}");
-        }
-        let fingerprint: Fingerprint = text(self.fingerprint)
-            .parse()
-            .map_err(|_| "证书指纹不对，应为服务器启动时显示的 64 位十六进制")?;
-        let name = text(self.name);
-        if name.is_empty() {
-            return Err("请填写名字");
-        }
-        let room = text(self.room).parse().map_err(|_| "房间号应为数字")?;
-        let config = ClientConfig {
-            server,
-            fingerprint,
-            name,
-            audio: AudioSelection {
-                input: Storage::get_item("input"),
-                output: Storage::get_item("output"),
-            },
-            voice: VoiceSettings::default(),
-        };
-        Ok((config, room))
-    }
+/// What shows over the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dialog {
+    Settings,
+    /// Someone in the room, by sender.
+    Person(u32),
+    /// A room to change, or a new one.
+    Room(Option<u32>),
+    DeleteRoom(u32),
+    /// The first invite with a number over this.
+    Invite(u64),
+    SignOut,
 }
 
-/// A call that runs. Dropping it ends the call.
-struct Call {
-    client: Client,
-    service: CallService,
+/// The parts of the settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tab {
+    Devices,
+    Sound,
+    Talk,
+    Account,
 }
 
-/// The app's state and the only way to change it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Toast {
+    number: u64,
+    pub(crate) icon: Icon,
+    pub(crate) message: SharedString,
+}
+
+/// What a running client reports.
+struct Reports {
+    snapshot: watch::Receiver<Snapshot>,
+    avatars: watch::Receiver<Avatars>,
+    meter: watch::Receiver<Meter>,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Session {
-    pub(crate) form: Form,
+    pub(crate) setup: Setup,
+    pub(crate) tab: Signal<Tab>,
+    /// The root's, for what outlives a page.
+    owner: Stored<Owner>,
     audio: Stored<Arc<dyn AudioBackend>>,
-    call: Stored<Option<Call>>,
-    room: Signal<Option<u32>>,
-    updates: Signal<Option<watch::Receiver<Snapshot>>>,
+    client: Stored<Option<Client>>,
+    service: Stored<Option<CallService>>,
+    reports: Signal<Option<Reports>>,
+    server: Signal<Option<Saved>>,
     snapshot: Signal<Snapshot>,
-    selection: Signal<AudioSelection>,
-    joining: Signal<bool>,
-    error: Signal<Option<SharedString>>,
+    pictures: Signal<HashMap<callio_client::AvatarId, ImageSrc>>,
+    meter: Signal<Meter>,
+    preferences: Signal<Preferences>,
+    people: Signal<People>,
+    page: Signal<Page>,
+    /// Stays set while the dialog closes, so its content does not vanish first.
+    dialog: Signal<Option<Dialog>>,
+    dialog_open: Signal<bool>,
+    /// Dialogs to go back to.
+    behind: Stored<Vec<Dialog>>,
+    toast: Signal<Option<Toast>>,
+    toast_leaving: Signal<bool>,
+    /// Counts the toasts.
+    toasts: Stored<u64>,
+    /// Whether the user was muted before turning the sound off.
+    was_muted: Stored<bool>,
 }
 
 impl Session {
     pub(crate) fn new(audio: Arc<dyn AudioBackend>) -> Self {
         let session = Self {
-            form: Form::load(),
+            setup: Setup::new(),
+            tab: signal(Tab::Devices),
+            owner: stored(Owner::current()),
             audio: stored(audio),
-            call: stored(None),
-            room: signal(None),
-            updates: signal_with(None, SignalEquals::Never),
+            client: stored(None),
+            service: stored(None),
+            reports: signal_with(None, SignalEquals::Never),
+            server: signal_with(None, SignalEquals::Never),
             snapshot: signal(Snapshot::default()),
-            selection: signal(AudioSelection::default()),
-            joining: signal(false),
-            error: signal(None),
+            pictures: signal(HashMap::new()),
+            meter: signal(Meter::default()),
+            preferences: signal(Preferences::load()),
+            people: signal(load_people()),
+            page: signal(Page::Welcome),
+            dialog: signal(None),
+            dialog_open: signal(false),
+            behind: stored(Vec::new()),
+            toast: signal(None),
+            toast_leaving: signal(false),
+            toasts: stored(0),
+            was_muted: stored(false),
         };
-        // A new call reruns the effect, which ends the task of the last one.
+        session.follow_client();
+        session.follow_talk_key();
+        session.follow_system();
+        // The microphone is measured only where a meter shows.
         effect(move || {
-            let Some(mut updates) = session.updates.get() else {
+            let measures = session.page.get() == Page::CheckSound
+                || (session.dialog_open.get() && session.dialog.get() == Some(Dialog::Settings));
+            // A new client starts without measuring.
+            session.reports.with(|_| ());
+            session.command(Command::SetMonitoring(measures));
+        });
+        if let Some(saved) = Saved::load()
+            && session.start(saved)
+        {
+            session.page.set(Page::Rooms);
+        }
+        session
+    }
+
+    /// Takes over what the client reports. A new client reruns the effect, which ends
+    /// the tasks of the last one.
+    fn follow_client(self) {
+        effect(move || {
+            let reports = self.reports.with(|reports| {
+                reports
+                    .as_ref()
+                    .map(|r| (r.snapshot.clone(), r.avatars.clone(), r.meter.clone()))
+            });
+            let Some((mut snapshots, mut avatars, meters)) = reports else {
                 return;
             };
             spawn(async move {
                 loop {
-                    let snapshot = updates.borrow_and_update().clone();
-                    session.apply(snapshot);
-                    if updates.changed().await.is_err() {
+                    let snapshot = snapshots.borrow_and_update().clone();
+                    self.apply(snapshot);
+                    if snapshots.changed().await.is_err() {
                         return;
                     }
                 }
             });
+            spawn(async move {
+                while avatars.changed().await.is_ok() {
+                    let avatars = avatars.borrow_and_update().clone();
+                    self.pictures.update(|pictures| {
+                        pictures.retain(|id, _| avatars.contains_key(id));
+                        for (id, jpeg) in avatars.iter() {
+                            pictures.entry(*id).or_insert_with(|| picture::source(jpeg));
+                        }
+                    });
+                }
+            });
+            set_interval(METER_INTERVAL, move || {
+                let meter = *meters.borrow();
+                if self.meter.get_untracked() != meter {
+                    self.meter.set(meter);
+                }
+            });
         });
+    }
+
+    /// Watches the key that opens the microphone, while it is needed.
+    fn follow_talk_key(self) {
+        let key = computed(move || {
+            let watched = self
+                .preferences
+                .with(|p| (p.talk == TalkMode::Push).then_some(p.key));
+            watched.filter(|_| self.snapshot.with(|s| s.room.is_some()))
+        });
+        effect(move || {
+            let held = stored(false);
+            self.command(Command::SetPushed(false));
+            if let Some(key) = key.get() {
+                set_interval(KEY_INTERVAL, move || {
+                    let now = platform::held(key);
+                    if held.replace(now) != now {
+                        self.command(Command::SetPushed(now));
+                    }
+                });
+            }
+        });
+    }
+
+    /// Obeys the notification and the system.
+    fn follow_system(self) {
         let (events, mut requests) = tokio::sync::mpsc::unbounded_channel();
         platform::listen(events);
         spawn(async move {
             while let Some(event) = requests.recv().await {
                 match event {
-                    CallEvent::ToggleMuted => session.toggle_muted(),
-                    CallEvent::Leave => session.leave(),
-                    CallEvent::Hold(held) => session.command(Command::SetHeld(held)),
+                    CallEvent::ToggleMuted => self.toggle_muted(),
+                    CallEvent::Leave => self.leave(),
+                    CallEvent::Hold(held) => self.command(Command::SetHeld(held)),
                 }
             }
         });
-        session
     }
 
-    /// Whether a call runs or is being connected.
-    pub(crate) fn in_call(&self) -> bool {
-        self.room.with(Option::is_some)
-    }
+    // What the pages read.
 
-    pub(crate) fn room(&self) -> u32 {
-        self.room.get().unwrap_or_default()
-    }
-
-    /// Waiting for the user's answer about permissions.
-    pub(crate) fn joining(&self) -> bool {
-        self.joining.get()
-    }
-
-    /// Why joining did not work or the call ended.
-    pub(crate) fn error(&self) -> Option<SharedString> {
-        self.error.get()
+    pub(crate) fn page(&self) -> Page {
+        self.page.get()
     }
 
     pub(crate) fn snapshot<T>(&self, read: impl FnOnce(&Snapshot) -> T) -> T {
         self.snapshot.with(read)
     }
 
-    /// The members with this client first.
-    pub(crate) fn members(&self) -> Vec<(u32, MemberState)> {
-        self.snapshot(|s| {
-            let mut members: Vec<_> = s.members.iter().map(|(id, m)| (*id, m.clone())).collect();
-            members.sort_by_key(|(id, _)| Some(*id) != s.me);
-            members
+    /// The microphone, where [`Command::SetMonitoring`] is on.
+    pub(crate) fn meter(&self) -> Meter {
+        self.meter.get()
+    }
+
+    pub(crate) fn preferences<T>(&self, read: impl FnOnce(&Preferences) -> T) -> T {
+        self.preferences.with(read)
+    }
+
+    pub(crate) fn server_name(&self) -> String {
+        self.server
+            .with(|saved| saved.as_ref().map(|s| s.name.clone()).unwrap_or_default())
+    }
+
+    pub(crate) fn server_host(&self) -> String {
+        self.server.with(|s| {
+            s.as_ref()
+                .map(|s| s.server.host.clone())
+                .unwrap_or_default()
         })
     }
 
-    /// The devices the user chose. `None` follows the system.
-    pub(crate) fn selection(&self) -> AudioSelection {
-        self.selection.get()
+    pub(crate) fn role(&self) -> Role {
+        self.snapshot(|s| s.account.as_ref().map(|account| account.role))
+            .unwrap_or_default()
     }
 
-    pub(crate) fn join(&self) {
-        if self.joining.get_untracked() || self.room.get_untracked().is_some() {
-            return;
-        }
-        self.form.save();
-        let (config, room) = match self.form.parse() {
-            Ok(parsed) => parsed,
-            Err(message) => return self.error.set(Some(message.into())),
+    /// The room the user is in or enters.
+    pub(crate) fn current_room(&self) -> Option<Room> {
+        self.snapshot(|s| s.current().cloned())
+    }
+
+    /// Someone in any room.
+    pub(crate) fn person(&self, sender: u32) -> Option<Member> {
+        self.snapshot(|s| find(s, sender).cloned())
+    }
+
+    pub(crate) fn picture(&self, id: Option<callio_client::AvatarId>) -> Option<ImageSrc> {
+        self.pictures.with(|pictures| pictures.get(&id?).cloned())
+    }
+
+    pub(crate) fn hearing(&self, user: u32) -> Hearing {
+        self.people
+            .with(|people| people.get(&user).copied().unwrap_or_default())
+    }
+
+    pub(crate) fn dialog(&self) -> Option<Dialog> {
+        self.dialog.get()
+    }
+
+    pub(crate) fn dialog_open(&self) -> bool {
+        self.dialog_open.get()
+    }
+
+    pub(crate) fn toast(&self) -> Option<Toast> {
+        self.toast.get()
+    }
+
+    pub(crate) fn toast_leaving(&self) -> bool {
+        self.toast_leaving.get()
+    }
+
+    /// The link of the invite that a dialog waits for.
+    pub(crate) fn invite_after(&self, number: u64) -> Option<String> {
+        self.snapshot(|s| {
+            let invite = s.invite.as_ref().filter(|invite| invite.number > number);
+            invite.map(|invite| invite.value.to_string())
+        })
+    }
+
+    // Moving around.
+
+    pub(crate) fn show(&self, page: Page) {
+        self.setup.clear_problem();
+        self.page.set(page);
+    }
+
+    /// The Android back button. `false` leaves the app.
+    pub(crate) fn go_back(&self) -> bool {
+        let page = match self.page.get_untracked() {
+            Page::FindServer => Page::Welcome,
+            Page::SignIn => Page::FindServer,
+            Page::Room | Page::CheckSound => Page::Rooms,
+            Page::Welcome | Page::Rooms => return false,
         };
-        self.error.set(None);
-        self.joining.set(true);
-        let session = *self;
-        spawn(async move {
-            // Without the microphone the user can still listen.
-            platform::request_permissions().await;
-            session.joining.set(false);
-            session.start(config, room);
+        self.show(page);
+        true
+    }
+
+    pub(crate) fn open(&self, dialog: Dialog) {
+        if self.dialog_open.get_untracked()
+            && let Some(current) = self.dialog.get_untracked()
+        {
+            self.behind.with(|behind| behind.push(current));
+        }
+        batch(|| {
+            self.dialog.set(Some(dialog));
+            self.dialog_open.set(true);
         });
     }
 
-    fn start(&self, config: ClientConfig, room: u32) {
-        self.selection.set(config.audio.clone());
+    /// Closes the dialog, or goes back to the one that opened it.
+    pub(crate) fn close(&self) {
+        match self.behind.with(Vec::pop) {
+            Some(dialog) => self.dialog.set(Some(dialog)),
+            None => self.dialog_open.set(false),
+        }
+    }
+
+    fn close_all(&self) {
+        self.behind.with(Vec::clear);
+        self.dialog_open.set(false);
+    }
+
+    pub(crate) fn say(&self, icon: Icon, message: impl Into<SharedString>) {
+        let session = *self;
+        let number = self.toasts.with(|count| {
+            *count += 1;
+            *count
+        });
+        batch(|| {
+            self.toast_leaving.set(false);
+            self.toast.set(Some(Toast {
+                number,
+                icon,
+                message: message.into(),
+            }));
+        });
+        let shown = move || {
+            session
+                .toast
+                .with_untracked(|toast| toast.as_ref().is_some_and(|t| t.number == number))
+        };
+        self.owner.get().run(|| {
+            set_timeout(TOAST_TIME, move || {
+                if shown() {
+                    session.toast_leaving.set(true);
+                }
+            });
+            let gone = TOAST_TIME + Duration::from_secs_f32(motion::FAST / 1_000.0);
+            set_timeout(gone, move || {
+                if shown() {
+                    session.toast.set(None);
+                }
+            });
+        });
+    }
+
+    /// Runs a task that goes on when the page that started it is gone.
+    fn run(&self, task: impl Future<Output = ()> + 'static) {
+        self.owner.get().run(|| drop(spawn(task)));
+    }
+
+    // Signing in and out.
+
+    pub(crate) fn find_server(&self) {
+        let session = *self;
+        if !session.setup.busy.get_untracked() {
+            session.run(async move {
+                if session.setup.find().await {
+                    session.show(Page::SignIn);
+                }
+            });
+        }
+    }
+
+    pub(crate) fn sign_in(&self) {
+        let session = *self;
+        if session.setup.busy.get_untracked() {
+            return;
+        }
+        session.run(async move {
+            let last = Saved::load().map(|saved| saved.server.fingerprint);
+            let Some(saved) = session.setup.enter().await else {
+                return;
+            };
+            if last != Some(saved.server.fingerprint) {
+                // Other people have these numbers on another server.
+                session.people.set(People::default());
+                save_people(&People::default());
+            }
+            // Without the microphone the user can still listen.
+            platform::request_permissions().await;
+            if session.start(saved) {
+                session.show(Page::CheckSound);
+            }
+        });
+    }
+
+    fn start(&self, saved: Saved) -> bool {
+        let (audio, voice) = self.preferences.with_untracked(|p| (p.audio(), p.voice()));
+        let config = ClientConfig {
+            server: saved.server.clone(),
+            token: saved.token,
+            audio,
+            voice,
+            volumes: self.people.with_untracked(|people| {
+                let people = people.iter();
+                people.map(|(id, h)| (*id, h.effective())).collect()
+            }),
+        };
         let client = match Client::start(config, self.audio.with(|audio| Arc::clone(audio))) {
             Ok(client) => client,
             Err(error) => {
-                return self
-                    .error
-                    .set(Some(format!("无法启动通话：{error}").into()));
+                self.setup.report(Field::Form, format!("无法启动：{error}"));
+                return false;
             }
         };
-        client.command(Command::Join(room));
-        let updates = client.subscribe();
-        let service = CallService::start(room);
+        let reports = Reports {
+            snapshot: client.subscribe(),
+            avatars: client.avatars(),
+            meter: client.meter(),
+        };
         batch(|| {
             self.snapshot.set(Snapshot::default());
-            self.call
-                .with(|call| *call = Some(Call { client, service }));
-            self.room.set(Some(room));
-            self.updates.set(Some(updates));
+            self.server.set(Some(saved));
+            self.client.replace(Some(client));
+            self.reports.set(Some(reports));
+        });
+        true
+    }
+
+    fn stop(&self) {
+        batch(|| {
+            self.close_all();
+            self.reports.set(None);
+            self.pictures.set(HashMap::new());
+            self.snapshot.set(Snapshot::default());
+        });
+        self.service.replace(None);
+        // Ends without waiting for the network.
+        self.client.replace(None);
+    }
+
+    pub(crate) fn sign_out(&self) {
+        self.command(Command::SignOut);
+        self.stop();
+        Saved::forget();
+        self.setup.registering.set(false);
+        self.show(Page::Welcome);
+    }
+
+    // The call.
+
+    pub(crate) fn enter(&self, room: u32) {
+        let (current, online, name) = self.snapshot.with_untracked(|s| {
+            let entry = s.rooms.iter().find(|entry| entry.id == room);
+            (
+                s.room,
+                s.connection == ConnectionState::Online,
+                entry.map(|entry| {
+                    let full = entry.members.len() >= usize::from(entry.settings.capacity);
+                    (entry.settings.name.clone(), full)
+                }),
+            )
+        });
+        let Some((name, full)) = name else { return };
+        if current == Some(room) {
+            return self.show(Page::Room);
+        }
+        if !online {
+            return self.say(Icon::Warning, "正在重连，请稍后再试");
+        }
+        if full {
+            return self.say(Icon::Warning, format!("“{name}”已满"));
+        }
+        let session = *self;
+        session.run(async move {
+            // Without the microphone the user can still listen.
+            platform::request_permissions().await;
+            session.command(Command::Join(room));
+            session.service.with(|service| {
+                service.get_or_insert_with(|| CallService::start(&name));
+            });
+            session.show(Page::Room);
         });
     }
 
-    /// Ends the call.
     pub(crate) fn leave(&self) {
-        batch(|| {
-            self.updates.set(None);
-            self.room.set(None);
-        });
-        // Ends without waiting for the network.
-        drop(self.call.with(Option::take));
+        self.command(Command::Leave);
+        self.service.replace(None);
+        if self.page.get_untracked() == Page::Room {
+            self.show(Page::Rooms);
+        }
     }
 
     pub(crate) fn toggle_muted(&self) {
-        let muted = self.snapshot.with_untracked(|s| s.muted);
+        let (muted, deafened) = self.snapshot.with_untracked(|s| (s.muted, s.deafened));
         self.command(Command::SetMuted(!muted));
-    }
-
-    pub(crate) fn select_input(&self, input: Option<String>) {
-        self.select("input", input, |selection| &mut selection.input);
-    }
-
-    pub(crate) fn select_output(&self, output: Option<String>) {
-        self.select("output", output, |selection| &mut selection.output);
-    }
-
-    fn select(
-        &self,
-        key: &str,
-        device: Option<String>,
-        field: impl FnOnce(&mut AudioSelection) -> &mut Option<String>,
-    ) {
-        match &device {
-            // Forgetting the choice costs only choosing it again.
-            Some(device) => drop(Storage::set_item(key, device.as_str())),
-            None => Storage::remove_item(key),
+        if muted && deafened {
+            // Nobody talks without hearing the answer.
+            self.command(Command::SetDeafened(false));
         }
-        self.selection
-            .update(|selection| *field(selection) = device);
-        self.command(Command::SelectAudio(self.selection.get_untracked()));
+    }
+
+    pub(crate) fn toggle_deafened(&self) {
+        let (muted, deafened) = self.snapshot.with_untracked(|s| (s.muted, s.deafened));
+        if deafened {
+            self.command(Command::SetMuted(self.was_muted.get()));
+        } else {
+            self.was_muted.replace(muted);
+            self.command(Command::SetMuted(true));
+        }
+        self.command(Command::SetDeafened(!deafened));
+    }
+
+    pub(crate) fn hear(&self, user: u32, change: impl FnOnce(&mut Hearing)) {
+        let mut hearing = untracked(|| self.hearing(user));
+        change(&mut hearing);
+        self.people.update(|people| {
+            if hearing == Hearing::default() {
+                people.remove(&user);
+            } else {
+                people.insert(user, hearing);
+            }
+        });
+        self.people.with_untracked(save_people);
+        let volume = hearing.effective();
+        self.command(Command::SetVolume { user, volume });
+    }
+
+    pub(crate) fn play_chime(&self) {
+        self.command(Command::PlayChime);
+    }
+
+    /// Changes the preferences, and the running client with them.
+    pub(crate) fn prefer(&self, change: impl FnOnce(&mut Preferences)) {
+        let before = self.preferences.get_untracked();
+        self.preferences.update(change);
+        let after = self.preferences.get_untracked();
+        if before == after {
+            return;
+        }
+        after.save();
+        if before.audio() != after.audio() {
+            self.command(Command::SelectAudio(after.audio()));
+        }
+        if before.voice() != after.voice() {
+            self.command(Command::SetVoice(after.voice()));
+        }
+    }
+
+    // Rooms and people.
+
+    pub(crate) fn save_room(&self, room: Option<u32>, settings: RoomSettings) {
+        self.command(match room {
+            Some(room) => Command::EditRoom(room, settings),
+            None => Command::CreateRoom(settings),
+        });
+        self.close();
+    }
+
+    pub(crate) fn delete_room(&self, room: u32) {
+        self.command(Command::DeleteRoom(room));
+        self.close_all();
+    }
+
+    pub(crate) fn set_role(&self, user: u32, role: Role) {
+        self.command(Command::SetRole(user, role));
+    }
+
+    /// Asks for an invite and shows it.
+    pub(crate) fn invite(&self, room: Option<u32>) {
+        let last = self
+            .snapshot
+            .with_untracked(|s| s.invite.as_ref().map_or(0, |invite| invite.number));
+        self.open(Dialog::Invite(last));
+        self.command(Command::CreateInvite(room));
+    }
+
+    pub(crate) fn copy_invite(&self, link: String) {
+        drop(set_clipboard_text(link));
+        self.close();
+        self.say(Icon::Copy, "已复制邀请链接");
+    }
+
+    /// Opens a private room with an invite. `true` means that it was sent.
+    pub(crate) fn use_invite(&self, typed: &str) -> bool {
+        let typed = typed.trim();
+        let code = match typed.parse::<Invite>() {
+            Ok(invite) => {
+                let here = self.server.with_untracked(|saved| {
+                    let saved = saved.as_ref();
+                    saved.is_some_and(|s| s.server.fingerprint == invite.fingerprint)
+                });
+                if !here {
+                    self.say(Icon::Warning, "这个邀请属于另一台服务器");
+                    return false;
+                }
+                invite.code
+            }
+            Err(_) => typed.to_owned(),
+        };
+        if code.is_empty() {
+            return false;
+        }
+        self.command(Command::UseInvite(code));
+        true
+    }
+
+    /// Lets the user pick a picture and uses it.
+    pub(crate) fn pick_avatar(&self) {
+        let session = *self;
+        session.run(async move {
+            let mut request = PickRequest::default();
+            request.max_dimension = Some(DevicePixels(1_024));
+            // Nothing picked means that the user changed their mind.
+            let Some(file) = pick_images(request).await.into_iter().next() else {
+                return;
+            };
+            let avatar = background(async move { picture::avatar(file.data.bytes()) }).await;
+            match avatar {
+                Ok(Ok(avatar)) => session.command(Command::SetAvatar(Some(avatar))),
+                Ok(Err(error)) => {
+                    log::warn!("the picture does not decode: {error}");
+                    session.say(Icon::Alert, refusal(ErrorCode::InvalidImage));
+                }
+                Err(error) => log::error!("preparing the picture failed: {error}"),
+            }
+        });
+    }
+
+    pub(crate) fn remove_avatar(&self) {
+        self.command(Command::SetAvatar(None));
     }
 
     fn command(&self, command: Command) {
-        self.call.with(|call| {
-            if let Some(call) = call {
-                call.client.command(command);
+        self.client.with(|client| {
+            if let Some(client) = client {
+                client.command(command);
             }
         });
     }
 
+    /// Takes over a new snapshot and follows what it means for the page.
     fn apply(&self, next: Snapshot) {
-        if let Some(reason) = end_reason(&next) {
-            self.error.set(Some(reason.into()));
-            self.leave();
-            return;
+        if let ConnectionState::Failed(error) = next.connection {
+            return self.fail(error);
         }
-        let moved = self
-            .snapshot
-            .with_untracked(|s| !s.members.keys().eq(next.members.keys()));
-        if moved && !reduce_motion() {
+        let last = self.snapshot.get_untracked();
+        if layout(&last) != layout(&next) && !reduce_motion() {
             let transition = LayoutTransition::new(LayoutCurve::EaseInEaseOut, motion::BASE);
             animate_layout(LayoutAnimation::all(transition));
         }
-        self.call.with(|call| {
-            if let Some(call) = call {
-                call.service.show(next.muted, next.held);
+        let problem = next
+            .problem
+            .as_ref()
+            .filter(|p| last.problem.as_ref().is_none_or(|l| l.number < p.number))
+            .map(|problem| problem.value);
+        let left = next.room.is_none() && (last.room.is_some() || problem.is_some());
+        let name = next.current().map(|room| room.settings.name.clone());
+        self.service.with(|service| match service {
+            Some(_) if left => *service = None,
+            Some(service) => {
+                if let Some(name) = &name {
+                    service.show(name, next.muted, next.held);
+                }
             }
+            None => {}
         });
+        let person_left = match self.dialog.get_untracked() {
+            Some(Dialog::Person(sender)) => find(&next, sender).is_none(),
+            _ => false,
+        };
         self.snapshot.set(next);
+        if person_left {
+            self.close_all();
+        }
+        if left && self.page.get_untracked() == Page::Room {
+            self.show(Page::Rooms);
+            if problem.is_none() {
+                self.say(Icon::Leave, "你已不在房间里");
+            }
+        }
+        if let Some(problem) = problem {
+            if matches!(self.dialog.get_untracked(), Some(Dialog::Invite(_))) {
+                // The invite it waits for does not come.
+                self.close();
+            }
+            self.say(
+                Icon::Alert,
+                match problem {
+                    Problem::Refused(code) => refusal(code),
+                    Problem::Offline => "没有连接到服务器，请稍后再试",
+                },
+            );
+        }
+    }
+
+    /// Goes back to where the user can repair what the client cannot.
+    fn fail(&self, error: SignInError) {
+        self.stop();
+        if error == SignInError::Refused(ErrorCode::SignedOut) {
+            Saved::forget();
+            self.setup.registering.set(false);
+        }
+        self.setup.by_hand.set(true);
+        self.page.set(Page::FindServer);
+        self.setup.report(Field::Form, explain(error));
     }
 }
 
-/// Why the client cannot stay in the room, in the user's words.
-fn end_reason(snapshot: &Snapshot) -> Option<&'static str> {
-    let code = match (&snapshot.connection, snapshot.refused) {
-        (ConnectionState::Failed(Failure::FingerprintMismatch), _) => {
-            return Some("服务器证书与指纹不符。请核对指纹，或联系管理员");
-        }
-        (ConnectionState::Failed(Failure::Refused(code)), _) => *code,
-        (_, Some(code)) => code,
-        _ => return None,
-    };
-    Some(match code {
-        ErrorCode::UnsupportedVersion => "版本与服务器不兼容，请更新 Callio",
-        ErrorCode::InvalidName => "名字太长，请换一个短些的",
-        ErrorCode::RoomFull => "房间已满",
-        ErrorCode::UnexpectedMessage => "服务器拒绝了请求，请重试",
-    })
+fn find(snapshot: &Snapshot, sender: u32) -> Option<&Member> {
+    let mut members = snapshot.rooms.iter().flat_map(|room| &room.members);
+    members.find(|member| member.sender == sender)
+}
+
+/// What decides where the cards are.
+fn layout(snapshot: &Snapshot) -> Vec<(u32, Vec<u32>)> {
+    let rooms = snapshot.rooms.iter();
+    rooms
+        .map(|room| (room.id, room.members.iter().map(|m| m.sender).collect()))
+        .collect()
 }

@@ -1,8 +1,11 @@
 //! Callio's user interface.
 
 mod pages;
+mod picture;
 mod platform;
+mod preferences;
 mod session;
+mod setup;
 mod ui;
 
 use std::sync::Arc;
@@ -51,7 +54,7 @@ pub fn app_with(audio: Arc<dyn AudioBackend>) -> impl IntoElement {
     app_window()
         .id("main")
         .title("Callio")
-        .default_size(size(px(420.0), px(660.0)))
+        .default_size(size(px(760.0), px(640.0)))
         .attributes(attributes)
         .content(move || {
             view()
@@ -59,9 +62,6 @@ pub fn app_with(audio: Arc<dyn AudioBackend>) -> impl IntoElement {
                 .bg(move || theme().background)
                 .text_color(move || theme().foreground)
                 .child(ui::title_bar())
-                .child(
-                    when(move || session.in_call(), move || pages::call(session))
-                        .otherwise(move || pages::connect(session)),
-                )
+                .child(pages::shell(session))
         })
 }

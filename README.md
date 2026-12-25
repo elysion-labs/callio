@@ -2,24 +2,31 @@
 
 自建服务器的轻量语音聊天。使用 Rust、QUIC 和 Opus。
 
-目前处于语音原型阶段：Windows 可用命令行通话，图形界面和 Android 还在开发。
+有账号、房间、私有房间、邀请、管理员和头像；每个人的音量可以单独调，延迟和丢包直接显示在卡片上。支持 Windows 和 Android。文字聊天还没有做。
 
 ## 试用
 
-启动服务器，它会显示证书指纹：
+启动服务器：
 
 ```sh
-cargo run --release -p callio-server -- 0.0.0.0:7340
+cargo run --release -p callio-server -- --host 其他设备能访问的地址
 ```
 
-服务器需要放行 UDP 7340 端口。在每台电脑上加入同一个房间：
+服务器默认使用 UDP 7340 端口，需要放行。第一次启动会显示一个 `callio://` 链接，把它粘贴到 Callio 里就能创建所有者账号，之后在应用里邀请别人。`--name` 设置服务器的名字，`--open` 允许没有邀请的人注册。证书、密钥和账号都在 `callio-data` 目录，请备份并妥善保管。
+
+运行应用（Windows）：
 
 ```sh
-cargo run --release -p callio-cli -- 服务器地址:7340 指纹 昵称 1
+cd apps/callio && cargo run --release
 ```
 
-输入 `m` 静音，`d` 列出设备，`i ID` 和 `o ID` 切换输入和输出，`q` 退出。
-加上 `--fake` 可以不用声卡，改为发送测试音。
+Android 的构建方法见 [应用说明](apps/callio/README.md)。
+
+命令行客户端可以用来测试，`--fake` 不用声卡，改为发送测试音：
+
+```sh
+CALLIO_PASSWORD=密码 cargo run --release -p callio-cli -- 链接 名字 房间号 --new --fake
+```
 
 语音目前只有传输加密（TLS 1.3），服务器能够读取。端到端加密在计划中。
 

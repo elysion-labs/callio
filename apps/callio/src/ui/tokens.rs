@@ -1,15 +1,15 @@
-//! Sizes and the colors that `theme.json` adds to the usual ones.
+//! Sizes, surfaces and the colors that `theme.json` adds to the usual ones.
 
 use nsh_base::theme;
-use nsh_core::prelude::*;
+use nsh_core::{Color, element::StyleRefinement, prelude::*};
 
 /// Height of buttons, fields and selects.
 pub(super) fn control_height() -> Points {
-    px(if is_desktop() { 36.0 } else { 48.0 })
+    px(if is_desktop() { 40.0 } else { 48.0 })
 }
 
 /// Text of controls and rows.
-pub(super) fn body<S: Styled>(element: S) -> S {
+pub(crate) fn body<S: Styled>(element: S) -> S {
     if is_desktop() {
         element.text_sm()
     } else {
@@ -17,17 +17,107 @@ pub(super) fn body<S: Styled>(element: S) -> S {
     }
 }
 
-/// Someone speaks.
-pub(super) fn success() -> AdaptiveColor {
+/// The title of a page or a dialog.
+pub(crate) fn heading(title: impl IntoReactive<SharedString>) -> Text {
+    text(title)
+        .text_xl()
+        .font_weight(FontWeight::SEMIBOLD)
+        .role(AccessibilityRole::Header)
+}
+
+/// An explanation in quiet text.
+pub(crate) fn hint(message: impl IntoReactive<SharedString>) -> Text {
+    text(message)
+        .text_sm()
+        .text_color(move || theme().muted_foreground)
+}
+
+/// Less important than the text around it.
+pub(crate) fn muted() -> AdaptiveColor {
+    theme().muted_foreground
+}
+
+/// Someone speaks, or this is where the user is.
+pub(crate) fn success() -> AdaptiveColor {
     named("success")
 }
 
 /// Something works badly.
-pub(super) fn warning() -> AdaptiveColor {
+pub(crate) fn warning() -> AdaptiveColor {
     named("warning")
 }
 
-fn named(name: &str) -> AdaptiveColor {
+pub(super) fn named(name: &str) -> AdaptiveColor {
     let theme = theme();
     theme.color(name).unwrap_or(theme.foreground)
+}
+
+fn layer(name: &str, y: f32, blur: f32, spread: f32, inset: bool) -> BoxShadow {
+    BoxShadow {
+        offset_y: px(y),
+        blur: px(blur),
+        spread: px(spread),
+        color: Color::from(color(named(name))),
+        inset,
+        ..BoxShadow::default()
+    }
+}
+
+/// A key that stands out: light on its upper edge, dark on the lower one.
+pub(super) fn raised() -> [BoxShadow; 4] {
+    [
+        layer("edge", 0.0, 0.0, 1.0, false),
+        layer("gap", 0.0, 0.0, 3.0, false),
+        layer("edge-light", 1.0, 0.4, 0.0, true),
+        layer("edge-dark", -1.0, 0.4, 0.0, true),
+    ]
+}
+
+/// The same key held down.
+pub(super) fn pressed() -> [BoxShadow; 4] {
+    [
+        layer("edge", 0.0, 0.0, 1.0, false),
+        layer("gap", 0.0, 0.0, 3.0, false),
+        layer("sunken", 2.0, 4.0, 0.0, true),
+        layer("edge-dark", -1.0, 0.4, 0.0, true),
+    ]
+}
+
+/// The bright key of a page's main action.
+pub(super) fn raised_primary() -> [BoxShadow; 4] {
+    [
+        layer("primary-glow", 0.0, 14.0, 0.0, false),
+        layer("gap", 0.0, 0.0, 2.0, false),
+        layer("primary-hover", 1.0, 0.4, 0.0, true),
+        layer("edge-dark", -1.0, 0.4, 0.0, true),
+    ]
+}
+
+/// The knob of a switch.
+pub(super) fn raised_knob() -> [BoxShadow; 2] {
+    [
+        layer("sunken", 1.0, 2.0, 0.0, false),
+        layer("edge-light", 1.0, 0.4, 0.0, true),
+    ]
+}
+
+/// A groove that holds something.
+pub(super) fn sunken() -> [BoxShadow; 2] {
+    [
+        layer("edge", 0.0, 0.0, 1.0, false),
+        layer("sunken", 1.0, 2.0, 0.0, true),
+    ]
+}
+
+/// The light on the upper edge of a tile or a dialog.
+pub(super) fn lit() -> [BoxShadow; 1] {
+    [layer("edge", 1.0, 0.4, 0.0, true)]
+}
+
+/// The ring around the focused control.
+pub(super) fn focus_ring(style: StyleRefinement) -> StyleRefinement {
+    style
+        .outline(px(2.0))
+        .outline_offset(px(2.0))
+        .outline_color(move || theme().ring)
 }

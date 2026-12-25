@@ -1,0 +1,173 @@
+//! What the user chose, kept between runs.
+
+use std::collections::HashMap;
+
+use callio_client::{AecMode, AudioSelection, Quality, Talk, VoiceSettings};
+use nsh_core::storage::Storage;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::platform::TalkKey;
+
+const PREFERENCES: &str = "preferences";
+const PEOPLE: &str = "people";
+
+/// Who removes the echo.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Echo {
+    #[default]
+    System,
+    Software,
+    Off,
+}
+
+/// When the microphone is sent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum TalkMode {
+    #[default]
+    Voice,
+    Push,
+    Always,
+}
+
+/// Volumes are in percent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Preferences {
+    pub(crate) input: Option<String>,
+    pub(crate) output: Option<String>,
+    pub(crate) input_volume: u8,
+    pub(crate) output_volume: u8,
+    pub(crate) music: bool,
+    pub(crate) echo: Echo,
+    pub(crate) noise_suppression: bool,
+    pub(crate) automatic_gain: bool,
+    pub(crate) limiter: bool,
+    pub(crate) talk: TalkMode,
+    /// How easily speech is noticed, in percent.
+    pub(crate) sensitivity: u8,
+    pub(crate) key: TalkKey,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            input: None,
+            output: None,
+            input_volume: 100,
+            output_volume: 100,
+            music: false,
+            echo: Echo::default(),
+            noise_suppression: true,
+            automatic_gain: true,
+            limiter: true,
+            talk: TalkMode::default(),
+            sensitivity: 50,
+            key: TalkKey::default(),
+        }
+    }
+}
+
+impl Preferences {
+    pub(crate) fn load() -> Self {
+        load(PREFERENCES)
+    }
+
+    pub(crate) fn save(&self) {
+        save(PREFERENCES, self);
+    }
+
+    pub(crate) fn audio(&self) -> AudioSelection {
+        AudioSelection {
+            input: self.input.clone(),
+            output: self.output.clone(),
+        }
+    }
+
+    /// The speech probability from which the microphone is sent.
+    pub(crate) fn threshold(&self) -> f32 {
+        (1.0 - f32::from(self.sensitivity) / 100.0).clamp(0.05, 0.95)
+    }
+
+    pub(crate) fn voice(&self) -> VoiceSettings {
+        VoiceSettings {
+            quality: if self.music {
+                Quality::HighFidelity
+            } else {
+                Quality::Voice
+            },
+            aec: match self.echo {
+                Echo::System => AecMode::System,
+                Echo::Software => AecMode::Software,
+                Echo::Off => AecMode::Off,
+            },
+            noise_suppression: self.noise_suppression,
+            automatic_gain: self.automatic_gain,
+            limiter: self.limiter,
+            talk: match self.talk {
+                TalkMode::Voice => Talk::Voice(self.threshold()),
+                TalkMode::Push => Talk::Push,
+                TalkMode::Always => Talk::Always,
+            },
+            input_volume: f32::from(self.input_volume) / 100.0,
+            output_volume: f32::from(self.output_volume) / 100.0,
+        }
+    }
+}
+
+/// How this user wants to hear someone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Hearing {
+    /// In percent.
+    pub(crate) volume: u8,
+    pub(crate) silenced: bool,
+}
+
+impl Default for Hearing {
+    fn default() -> Self {
+        Self {
+            volume: 100,
+            silenced: false,
+        }
+    }
+}
+
+impl Hearing {
+    pub(crate) fn effective(self) -> f32 {
+        if self.silenced {
+            0.0
+        } else {
+            f32::from(self.volume) / 100.0
+        }
+    }
+}
+
+/// How to hear people, by account.
+pub(crate) type People = HashMap<u32, Hearing>;
+
+pub(crate) fn load_people() -> People {
+    load(PEOPLE)
+}
+
+pub(crate) fn save_people(people: &People) {
+    save(PEOPLE, people);
+}
+
+fn load<T: Default + DeserializeOwned>(key: &str) -> T {
+    let saved = Storage::get_item(key).map(|text| serde_json::from_str(&text));
+    match saved {
+        Some(Ok(value)) => value,
+        Some(Err(error)) => {
+            log::warn!("{key} does not load, using the defaults: {error}");
+            T::default()
+        }
+        None => T::default(),
+    }
+}
+
+fn save<T: Serialize>(key: &str, value: &T) {
+    match serde_json::to_string(value) {
+        // Losing it costs only choosing it again.
+        Ok(text) => drop(Storage::set_item(key, text.as_str())),
+        Err(error) => log::error!("{key} cannot be saved: {error}"),
+    }
+}

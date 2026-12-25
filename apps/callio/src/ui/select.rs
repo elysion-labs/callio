@@ -1,6 +1,6 @@
 use callio_client::DeviceInfo;
 use nsh_base::{SelectEntry, SelectItem, select, theme};
-use nsh_core::{color::black, prelude::*};
+use nsh_core::prelude::*;
 
 use super::{Icon, icon, motion, tokens};
 
@@ -28,26 +28,50 @@ pub(crate) fn device_select(
         (None, Some(id)) => format!("自动：{}", name(&id).unwrap_or_default()),
         (None, None) => "没有设备".to_owned(),
     };
+    let options = move || {
+        let mut options = vec![(SYSTEM.to_owned(), "自动".to_owned())];
+        options.extend(devices().into_iter().map(|d| (d.id, d.name)));
+        options
+    };
+    select_field(
+        shape,
+        label,
+        options,
+        move || chosen().unwrap_or_default(),
+        shown,
+        move |id| on_change((id != SYSTEM).then_some(id)),
+    )
+}
+
+/// Chooses one of a list of values with names.
+pub(crate) fn select_field(
+    shape: Icon,
+    label: &'static str,
+    options: impl Fn() -> Vec<(String, String)> + Copy + 'static,
+    chosen: impl Fn() -> String + Copy + 'static,
+    shown: impl Fn() -> String + Copy + 'static,
+    on_change: impl Fn(String) + 'static,
+) -> impl IntoElement {
     let animated = !reduce_motion();
     view()
-        .gap_1()
+        .gap_1p5()
         .child(icon::label(shape, label))
         .child(
             select()
                 .items(move || {
-                    let mut items = vec![SelectItem::new(SYSTEM, "自动")];
-                    items.extend(devices().into_iter().map(|d| SelectItem::new(d.id, d.name)));
-                    items
+                    let options = options().into_iter();
+                    options.map(|(id, name)| SelectItem::new(id, name)).collect::<Vec<_>>()
                 })
-                .value(move || Some(SharedString::from(chosen().unwrap_or_default())))
+                .value(move || Some(SharedString::from(chosen())))
                 .on_change(move |value: &Option<SharedString>| {
-                    let value = value.as_deref().filter(|value| *value != SYSTEM);
-                    on_change(value.map(str::to_owned));
+                    if let Some(value) = value {
+                        on_change(value.to_string());
+                    }
                 })
                 .accessibility_label(label)
                 .offset(px(4.0))
                 .margin(px(8.0))
-                .backdrop_style(|s| s.bg(black().opacity(0.4)))
+                .backdrop_style(|s| s.bg(|| tokens::named("scrim")))
                 .popup_style(move |s| {
                     let s = s.p_1().bg(move || theme().popover);
                     if !is_desktop() {
@@ -85,19 +109,15 @@ pub(crate) fn device_select(
                         .min_h(tokens::control_height())
                         .px_3()
                         .rounded(move || theme().radius)
-                        .border_1()
-                        .border_color(move || theme().input)
-                        .bg(move || theme().card)
-                        .hover(|s| s.bg(move || theme().accent))
-                        .active(|s| s.bg(move || theme().secondary))
-                        .focus_visible(|s| {
-                            s.outline(px(2.0))
-                                .outline_offset(px(2.0))
-                                .outline_color(move || theme().ring)
+                        .bg(move || theme().secondary)
+                        .shadow(tokens::raised())
+                        .hover(|s| s.bg(|| tokens::named("secondary-hover")))
+                        .active(|s| {
+                            s.bg(|| tokens::named("secondary-pressed"))
+                                .shadow(tokens::pressed())
                         })
-                        .when(animated, |v| {
-                            v.transition_colors().duration(motion::INSTANT)
-                        })
+                        .focus_visible(tokens::focus_ring)
+                        .map(|v| motion::smooth(v, motion::INSTANT))
                         .child(
                             tokens::body(text(shown))
                                 .flex_1()

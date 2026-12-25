@@ -1,4 +1,4 @@
-use nsh_base::theme;
+use nsh_base::{ButtonElement, theme};
 use nsh_core::prelude::*;
 
 use super::{motion, tokens};
@@ -10,25 +10,17 @@ pub(crate) enum Variant {
     Primary,
     /// Any other action.
     Secondary,
-    /// Ends something.
+    /// Ends or destroys something.
     Danger,
 }
 
-impl Variant {
-    fn background(self) -> AdaptiveColor {
-        match self {
-            Self::Primary => theme().primary,
-            Self::Secondary | Self::Danger => theme().secondary,
-        }
-    }
-
-    fn foreground(self) -> AdaptiveColor {
-        match self {
-            Self::Primary => theme().primary_foreground,
-            Self::Secondary => theme().secondary_foreground,
-            Self::Danger => theme().destructive,
-        }
-    }
+/// How large a button with only an icon is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ButtonSize {
+    /// Beside a title or in the bar of a running call.
+    Small,
+    /// The controls of a room.
+    Large,
 }
 
 /// A button with a text.
@@ -36,7 +28,7 @@ pub(crate) fn button(
     variant: Variant,
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
-) -> nsh_base::ButtonElement {
+) -> ButtonElement {
     content_button(variant, [text(label).into_element()], on_press)
 }
 
@@ -45,40 +37,70 @@ pub(crate) fn content_button(
     variant: Variant,
     content: impl IntoIterator<Item = AnyElement>,
     on_press: impl Fn() + 'static,
-) -> nsh_base::ButtonElement {
-    let button = nsh_base::button()
-        .on_press(on_press)
+) -> ButtonElement {
+    let button = key(variant, 0.97, on_press)
         .min_h(tokens::control_height())
         .px_4()
         .py_2()
         .flex_row()
+        .gap_1p5()
+        .rounded(move || theme().radius)
+        .font_weight(FontWeight::MEDIUM)
+        .children(content);
+    tokens::body(button)
+}
+
+/// A square button with only an icon. `off` marks something that is switched off.
+pub(crate) fn icon_button(
+    size: ButtonSize,
+    label: impl IntoReactive<SharedString>,
+    content: impl IntoElement,
+    off: impl Fn() -> bool + 'static,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    let label = label.into_reactive();
+    let (side, radius) = match size {
+        ButtonSize::Small => (44.0, 12.0),
+        ButtonSize::Large => (56.0, 16.0),
+    };
+    key(Variant::Secondary, 0.94, on_press)
+        .size(px(side))
+        .flex_shrink_0()
+        .rounded(px(radius))
+        .style_when(off, |s| s.bg(|| tokens::named("secondary-off")))
+        .accessibility_label(label.clone().map(Some))
+        .when(is_desktop(), |b| b.tooltip(text(label)))
+        .child(content)
+}
+
+/// The look and feel that all buttons share.
+fn key(variant: Variant, scale: f32, on_press: impl Fn() + 'static) -> ButtonElement {
+    let primary = variant == Variant::Primary;
+    let name = move |state: &str| {
+        let base = if primary { "primary" } else { "secondary" };
+        tokens::named(&format!("{base}{state}"))
+    };
+    let button = nsh_base::button()
+        .on_press(on_press)
         .items_center()
         .justify_center()
-        .gap_2()
-        .rounded(move || theme().radius)
-        .bg(move || variant.background())
-        .text_color(move || variant.foreground())
-        .font_weight(FontWeight::MEDIUM)
-        .hover(move |s| s.bg(move || variant.background().opacity(0.88)))
-        .focus_visible(|s| {
-            s.outline(px(2.0))
-                .outline_offset(px(2.0))
-                .outline_color(move || theme().ring)
+        .bg(move || name(""))
+        .text_color(move || match variant {
+            Variant::Primary => theme().primary_foreground,
+            Variant::Secondary => theme().secondary_foreground,
+            Variant::Danger => theme().destructive,
         })
+        .shadow(if primary {
+            tokens::raised_primary()
+        } else {
+            tokens::raised()
+        })
+        .hover(move |s| s.bg(move || name("-hover")))
+        .focus_visible(tokens::focus_ring)
         .disabled_style(|s| s.opacity(0.5))
-        .children(content);
-    let button = tokens::body(button);
-    if reduce_motion() {
-        button.active(move |s| s.bg(move || variant.background().opacity(0.76)))
-    } else {
-        button
-            .transition()
-            .duration(motion::INSTANT)
-            .ease_out()
-            .active(move |s| {
-                s.bg(move || variant.background().opacity(0.76))
-                    .scale(0.97)
-                    .duration(motion::FAST)
-            })
-    }
+        .active(move |s| {
+            let s = s.bg(move || name("-pressed")).shadow(tokens::pressed());
+            if reduce_motion() { s } else { s.scale(scale) }
+        });
+    motion::smooth(button, motion::FAST)
 }
