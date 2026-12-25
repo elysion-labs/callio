@@ -7,6 +7,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+anyhow.workspace = true
 bytes.workspace = true
 callio-audio-device.workspace = true
 callio-proto.workspace = true
@@ -21,6 +22,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 callio-server.workspace = true
+image.workspace = true
 
 [lints]
 workspace = true

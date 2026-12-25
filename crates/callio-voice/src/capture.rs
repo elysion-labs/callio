@@ -28,6 +28,10 @@ pub struct CaptureConfig {
     pub noise_suppression: bool,
     /// Even out the speaker's level.
     pub automatic_gain: bool,
+    /// Hold down sudden loud sounds.
+    pub limiter: bool,
+    /// The microphone's volume. 1 is normal.
+    pub gain: f32,
     /// Lowest speech probability that opens the gate, or `None` to send always.
     pub voice_threshold: Option<f32>,
 }
@@ -43,6 +47,8 @@ impl CaptureConfig {
             echo_cancellation: true,
             noise_suppression: voice,
             automatic_gain: voice,
+            limiter: true,
+            gain: 1.0,
             voice_threshold: Some(0.5),
         }
     }
@@ -57,15 +63,27 @@ pub struct EncodedFrame {
     pub payload: Vec<u8>,
 }
 
+/// What the microphone hears.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Meter {
+    /// Loudness from 0 to 1 on a scale that follows hearing.
+    pub level: f32,
+    /// Probability of speech from 0 to 1.
+    pub speech: f32,
+}
+
 /// Processes and encodes the microphone's audio.
 ///
 /// Runs on a worker thread, never in an audio callback, because it allocates.
 pub struct CapturePipeline {
     channels: Channels,
     processing: Option<AudioProcessing>,
-    detector: Option<SpeechDetector>,
+    detector: SpeechDetector,
+    threshold: Option<f32>,
+    gain: f32,
+    meter: Meter,
     gate: Gate,
-    limiter: Limiter,
+    limiter: Option<Limiter>,
     encoder: Encoder,
     timestamp: u32,
 }
@@ -80,12 +98,28 @@ impl CapturePipeline {
         Ok(Self {
             channels: config.channels,
             processing: processing(&config),
-            detector: config.voice_threshold.map(SpeechDetector::new),
+            detector: SpeechDetector::new(),
+            threshold: config.voice_threshold,
+            gain: valid_gain(config.gain),
+            meter: Meter::default(),
             gate: Gate::default(),
-            limiter: Limiter::default(),
+            limiter: config.limiter.then(Limiter::default),
             encoder: codec::encoder(config.quality, config.channels)?,
             timestamp: 0,
         })
+    }
+
+    /// Changes what [`CaptureConfig::voice_threshold`] and [`CaptureConfig::gain`] set
+    /// without interrupting the audio.
+    pub fn adjust(&mut self, voice_threshold: Option<f32>, gain: f32) {
+        self.threshold = voice_threshold;
+        self.gain = valid_gain(gain);
+    }
+
+    /// What the last frame held.
+    #[must_use]
+    pub fn meter(&self) -> Meter {
+        self.meter
     }
 
     /// Gives the echo canceller the stereo frame that is about to be played.
@@ -121,11 +155,19 @@ impl CapturePipeline {
                 processing.process_capture_f32(input, output)
             })?;
         }
-        let speech = match &mut self.detector {
-            Some(detector) => detector.is_speech(&frame, self.channels),
-            None => true,
+        for sample in &mut frame {
+            *sample *= self.gain;
+        }
+        self.meter = Meter {
+            level: loudness(&frame),
+            speech: self.detector.score(&frame, self.channels),
         };
-        self.limiter.process(&mut frame, self.channels.count());
+        let speech = self
+            .threshold
+            .is_none_or(|threshold| self.meter.speech >= threshold);
+        if let Some(limiter) = &mut self.limiter {
+            limiter.process(&mut frame, self.channels.count());
+        }
 
         let timestamp = self.timestamp;
         self.timestamp = timestamp.wrapping_add(FRAME_SAMPLES as u32);
@@ -138,6 +180,21 @@ impl CapturePipeline {
             })
             .collect()
     }
+}
+
+fn valid_gain(gain: f32) -> f32 {
+    if gain.is_finite() {
+        gain.clamp(0.0, 2.0)
+    } else {
+        1.0
+    }
+}
+
+/// Maps -60 to 0 dB to 0 to 1.
+#[expect(clippy::cast_precision_loss, reason = "frames are short")]
+fn loudness(frame: &[f32]) -> f32 {
+    let power = frame.iter().map(|s| s * s).sum::<f32>() / frame.len().max(1) as f32;
+    (1.0 + 10.0 * power.max(1e-9).log10() / 60.0).clamp(0.0, 1.0)
 }
 
 fn processing(config: &CaptureConfig) -> Option<AudioProcessing> {

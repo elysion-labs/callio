@@ -1,26 +1,45 @@
 //! Whole clients with fake devices against a real server.
 
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 
 use callio_audio_device::{
     AudioSelection, DeviceList,
     fake::{FakeBackend, device},
 };
 use callio_client::{
-    Client, ClientConfig, Command, ConnectionState, ErrorCode, Failure, Snapshot, VoiceSettings,
+    AecMode, Auth, Client, ClientConfig, Command, ConnectionState, ErrorCode, Meter, Problem,
+    Quality, Role, Room, RoomSettings, ServerAddress, SignInError, Snapshot, Talk, Token,
+    VoiceSettings, look_up, sign_in,
 };
-use callio_server::Server;
+use callio_server::{Options, Server, Store};
 use callio_transport::ServerIdentity;
+use image::{RgbImage, codecs::jpeg::JpegEncoder};
 use tokio::{
     runtime::Runtime,
     time::{Instant, sleep, timeout},
 };
 
 const WAIT: Duration = Duration::from_secs(10);
+const PASSWORD: &str = "correct horse";
+/// The room every server starts with.
+const HALL: u32 = 1;
+/// The fake microphones play tones, which are not speech.
+const TONE: VoiceSettings = VoiceSettings {
+    quality: Quality::Voice,
+    aec: AecMode::System,
+    noise_suppression: true,
+    automatic_gain: true,
+    limiter: true,
+    talk: Talk::Always,
+    input_volume: 1.0,
+    output_volume: 1.0,
+};
 
 /// A server that can vanish at once, like a crashed process.
 struct TestServer {
     identity: ServerIdentity,
+    store: Arc<Store>,
+    setup_code: String,
     addr: SocketAddr,
     runtime: Option<Runtime>,
 }
@@ -29,6 +48,8 @@ impl TestServer {
     fn start() -> Self {
         let mut server = Self {
             identity: ServerIdentity::generate().unwrap(),
+            store: Arc::new(Store::in_memory().unwrap()),
+            setup_code: String::new(),
             addr: "127.0.0.1:0".parse().unwrap(),
             runtime: None,
         };
@@ -39,7 +60,19 @@ impl TestServer {
     fn resume(&mut self) {
         let runtime = Runtime::new().unwrap();
         let entered = runtime.enter();
-        let server = Server::bind(self.addr, &self.identity).unwrap();
+        let server = Server::bind(
+            self.addr,
+            &self.identity,
+            Arc::clone(&self.store),
+            Options {
+                open: true,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        if let Some(code) = server.setup_code() {
+            code.clone_into(&mut self.setup_code);
+        }
         self.addr = server.local_addr().unwrap();
         runtime.spawn(server.run());
         drop(entered);
@@ -50,16 +83,42 @@ impl TestServer {
         self.runtime.take().unwrap().shutdown_background();
     }
 
-    fn client(&self, name: &str, audio: &Arc<FakeBackend>) -> Client {
-        let config = ClientConfig {
-            server: self.addr.to_string(),
+    fn address(&self) -> ServerAddress {
+        ServerAddress {
+            host: self.addr.to_string(),
             fingerprint: self.identity.fingerprint(),
+        }
+    }
+
+    async fn register(&self, name: &str, code: &str) -> Result<Token, SignInError> {
+        let auth = Auth::Register {
             name: name.to_owned(),
+            password: PASSWORD.to_owned(),
+            code: code.to_owned(),
+        };
+        let answer = sign_in(self.address(), auth).unwrap().await.unwrap();
+        answer.map(|(_, token)| token)
+    }
+
+    /// A client of a new account. The first one owns the server.
+    async fn client(&self, name: &str, audio: &Arc<FakeBackend>) -> Client {
+        let claimed = look_up(self.address()).unwrap().await.unwrap();
+        let code = if claimed.unwrap().claimed {
+            ""
+        } else {
+            &self.setup_code
+        };
+        let token = self.register(name, code).await.unwrap();
+        self.start_client(token, audio)
+    }
+
+    fn start_client(&self, token: Token, audio: &Arc<FakeBackend>) -> Client {
+        let config = ClientConfig {
+            server: self.address(),
+            token,
             audio: AudioSelection::default(),
-            voice: VoiceSettings {
-                voice_threshold: None,
-                ..VoiceSettings::default()
-            },
+            voice: TONE,
+            volumes: HashMap::new(),
         };
         Client::start(config, audio.clone()).unwrap()
     }
@@ -80,6 +139,17 @@ async fn until(client: &Client, what: &str, wanted: impl Fn(&Snapshot) -> bool) 
         Ok(snapshot) => snapshot.unwrap().clone(),
         Err(_) => panic!("not in time: {what}; {:#?}", client.subscribe().borrow()),
     }
+}
+
+fn members(snapshot: &Snapshot) -> impl Iterator<Item = &callio_client::Member> {
+    snapshot
+        .current()
+        .into_iter()
+        .flat_map(|room| &room.members)
+}
+
+fn find<'a>(snapshot: &'a Snapshot, name: &str) -> Option<&'a Room> {
+    snapshot.rooms.iter().find(|r| r.settings.name == name)
 }
 
 fn level(audio: &FakeBackend) -> f32 {
@@ -106,34 +176,41 @@ async fn two_clients_hear_each_other_and_mute_works() {
         Arc::new(FakeBackend::new(440.0)),
         Arc::new(FakeBackend::new(0.0)),
     );
-    let alice = server.client("alice", &alice_audio);
-    let bob = server.client("bob", &bob_audio);
+    let alice = server.client("alice", &alice_audio).await;
+    let bob = server.client("bob", &bob_audio).await;
     until(&bob, "online", |s| s.me.is_some()).await;
     assert!(
         bob_audio.opened().is_empty(),
         "the microphone waits for a room"
     );
-    alice.command(Command::Join(1));
-    bob.command(Command::Join(1));
+    alice.command(Command::Join(HALL));
+    bob.command(Command::Join(HALL));
 
     let snapshot = until(&bob, "both links measured", |s| {
-        s.members.len() == 2 && s.members.values().all(|m| m.link.is_some())
+        s.joined && s.links.len() == 2
     })
     .await;
     let alice_id = until(&alice, "online", |s| s.me.is_some())
         .await
         .me
         .unwrap();
-    assert_eq!(snapshot.members[&alice_id].name, "alice");
+    let names: Vec<_> = members(&snapshot)
+        .map(|m| m.account.name.as_str())
+        .collect();
+    assert_eq!(names, ["alice", "bob"]);
     until_level(&bob_audio, "bob hears alice", LOUD).await;
-    until(&bob, "alice speaks", |s| s.members[&alice_id].speaking).await;
+    until(&bob, "alice speaks", |s| s.speaking.contains(&alice_id)).await;
 
     alice.command(Command::SetMuted(true));
-    until(&bob, "alice is quiet", |s| !s.members[&alice_id].speaking).await;
+    until(&bob, "alice is quiet", |s| !s.speaking.contains(&alice_id)).await;
     until_level(&bob_audio, "bob hears nothing", SILENT).await;
+    until(&bob, "alice shows as muted", |s| {
+        members(s).any(|m| m.sender == alice_id && m.presence.muted)
+    })
+    .await;
 
     alice.shutdown();
-    until(&bob, "alice left", |s| s.members.len() == 1).await;
+    until(&bob, "alice left", |s| members(s).count() == 1).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -143,10 +220,10 @@ async fn voice_returns_within_two_seconds_of_the_server() {
         Arc::new(FakeBackend::new(440.0)),
         Arc::new(FakeBackend::new(0.0)),
     );
-    let alice = server.client("alice", &alice_audio);
-    let bob = server.client("bob", &bob_audio);
-    alice.command(Command::Join(7));
-    bob.command(Command::Join(7));
+    let alice = server.client("alice", &alice_audio).await;
+    let bob = server.client("bob", &bob_audio).await;
+    alice.command(Command::Join(HALL));
+    bob.command(Command::Join(HALL));
     until_level(&bob_audio, "bob hears alice", LOUD).await;
 
     server.crash();
@@ -166,7 +243,7 @@ async fn voice_returns_within_two_seconds_of_the_server() {
         "{:?}",
         back.elapsed()
     );
-    assert_eq!(bob.subscribe().borrow().room, Some(7));
+    assert_eq!(bob.subscribe().borrow().room, Some(HALL));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -176,10 +253,10 @@ async fn devices_can_vanish_return_and_change_during_a_call() {
         Arc::new(FakeBackend::new(440.0)),
         Arc::new(FakeBackend::new(0.0)),
     );
-    let alice = server.client("alice", &alice_audio);
-    let bob = server.client("bob", &bob_audio);
-    alice.command(Command::Join(1));
-    bob.command(Command::Join(1));
+    let alice = server.client("alice", &alice_audio).await;
+    let bob = server.client("bob", &bob_audio).await;
+    alice.command(Command::Join(HALL));
+    bob.command(Command::Join(HALL));
     until_level(&bob_audio, "bob hears alice", LOUD).await;
 
     let mut devices = DeviceList {
@@ -224,10 +301,10 @@ async fn a_client_without_a_microphone_still_listens() {
         default_output: Some("speakers".into()),
         ..DeviceList::default()
     });
-    let alice = server.client("alice", &alice_audio);
-    let bob = server.client("bob", &bob_audio);
-    alice.command(Command::Join(1));
-    bob.command(Command::Join(1));
+    let alice = server.client("alice", &alice_audio).await;
+    let bob = server.client("bob", &bob_audio).await;
+    alice.command(Command::Join(HALL));
+    bob.command(Command::Join(HALL));
     until_level(&bob_audio, "bob hears alice", LOUD).await;
     assert_eq!(bob.subscribe().borrow().audio.aec, None);
 }
@@ -236,16 +313,222 @@ async fn a_client_without_a_microphone_still_listens() {
 async fn permanent_failures_stop_the_client() {
     let server = TestServer::start();
     let audio = Arc::new(FakeBackend::new(0.0));
-    let nameless = server.client(" ", &audio);
-    let failed = |failure| move |s: &Snapshot| s.connection == ConnectionState::Failed(failure);
-    let refused = Failure::Refused(ErrorCode::InvalidName);
-    until(&nameless, "refused", failed(refused)).await;
+    let failed = |error| move |s: &Snapshot| s.connection == ConnectionState::Failed(error);
+    let token = server.register("alice", &server.setup_code).await.unwrap();
+    let alice = server.start_client(token, &audio);
+    until(&alice, "online", |s| s.account.is_some()).await;
+    alice.command(Command::SignOut);
+    alice.shutdown();
+    let alice = server.start_client(token, &audio);
+    let signed_out = SignInError::Refused(ErrorCode::SignedOut);
+    until(&alice, "signed out", failed(signed_out)).await;
 
     let mut impostor = TestServer::start();
     impostor.identity = ServerIdentity::generate().unwrap();
-    let deceived = impostor.client("bob", &audio);
-    let mismatch = Failure::FingerprintMismatch;
+    let deceived = impostor.start_client(Token([7; 32]), &audio);
+    let mismatch = SignInError::FingerprintMismatch;
     until(&deceived, "mismatch", failed(mismatch)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_in_tells_what_is_wrong() {
+    let server = TestServer::start();
+    let refused = |code| Err(SignInError::Refused(code));
+    let taken = server.register("alice", "wrong").await;
+    assert_eq!(taken, refused(ErrorCode::InvalidCode));
+    server.register("alice", &server.setup_code).await.unwrap();
+    let taken = server.register("Alice", "").await;
+    assert_eq!(taken, refused(ErrorCode::NameTaken));
+
+    let auth = |password: &str| Auth::Password {
+        name: "alice".to_owned(),
+        password: password.to_owned(),
+        code: String::new(),
+    };
+    let try_password = async |password| {
+        let answer = sign_in(server.address(), auth(password)).unwrap().await;
+        answer.unwrap().map(|(account, _)| account.role)
+    };
+    assert_eq!(try_password(PASSWORD).await, Ok(Role::Owner));
+    let wrong = try_password("wrong horse").await;
+    assert_eq!(
+        wrong,
+        Err(SignInError::Refused(ErrorCode::WrongCredentials))
+    );
+
+    let nowhere = ServerAddress {
+        host: "127.0.0.1:9".to_owned(),
+        ..server.address()
+    };
+    let answer = look_up(nowhere).unwrap().await.unwrap();
+    assert_eq!(answer, Err(SignInError::Unreachable));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rooms_can_be_made_filled_and_removed() {
+    let server = TestServer::start();
+    let audio = || Arc::new(FakeBackend::new(0.0));
+    let owner = server.client("owner", &audio()).await;
+    let bob = server.client("bob", &audio()).await;
+    let small = RoomSettings {
+        name: "small".to_owned(),
+        capacity: 2,
+        private: false,
+    };
+    owner.command(Command::Join(HALL));
+    until(&owner, "in the hall", |s| s.joined).await;
+    owner.command(Command::CreateRoom(small.clone()));
+    let seen = until(&bob, "the new room", |s| find(s, "small").is_some()).await;
+    let id = find(&seen, "small").unwrap().id;
+    owner.command(Command::Join(id));
+    until(&owner, "moved", |s| s.joined && s.room == Some(id)).await;
+    let dave = server.client("dave", &audio()).await;
+    dave.command(Command::Join(id));
+    until(&dave, "the last place", |s| s.joined).await;
+
+    bob.command(Command::Join(HALL));
+    until(&bob, "in the hall", |s| s.joined).await;
+    bob.command(Command::Join(id));
+    let full = Problem::Refused(ErrorCode::RoomFull);
+    let back = until(&bob, "full", |s| {
+        s.problem.as_ref().is_some_and(|p| p.value == full)
+    })
+    .await;
+    assert_eq!((back.room, back.joined), (Some(HALL), true));
+    bob.command(Command::DeleteRoom(id));
+    let denied = Problem::Refused(ErrorCode::NotAllowed);
+    until(&bob, "not allowed", |s| {
+        s.problem.as_ref().is_some_and(|p| p.value == denied)
+    })
+    .await;
+
+    owner.command(Command::DeleteRoom(id));
+    until(&owner, "out", |s| {
+        s.room.is_none() && find(s, "small").is_none()
+    })
+    .await;
+
+    let user = until(&bob, "signed in", |s| s.account.is_some()).await;
+    let user = user.account.unwrap().user;
+    owner.command(Command::SetRole(user, Role::Admin));
+    until(&bob, "promoted", |s| {
+        s.account.as_ref().is_some_and(|a| a.role == Role::Admin)
+    })
+    .await;
+    bob.command(Command::CreateRoom(RoomSettings {
+        name: "den".to_owned(),
+        capacity: 5,
+        private: true,
+    }));
+    let den = until(&bob, "the den", |s| find(s, "den").is_some()).await;
+    let den = find(&den, "den").unwrap().id;
+    bob.command(Command::CreateInvite(Some(den)));
+    let invite = until(&bob, "an invite", |s| s.invite.is_some()).await;
+    let invite = invite.invite.unwrap().value;
+    assert_eq!(invite.server, server.addr.to_string());
+
+    let carol = server.client("carol", &audio()).await;
+    let first = until(&carol, "rooms", |s| !s.rooms.is_empty()).await;
+    assert!(find(&first, "den").is_none(), "private rooms stay hidden");
+    carol.command(Command::UseInvite(invite.code));
+    until(&carol, "the den", |s| find(s, "den").is_some()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn avatars_reach_the_others() {
+    let server = TestServer::start();
+    let audio = Arc::new(FakeBackend::new(0.0));
+    let alice = server.client("alice", &audio).await;
+    let bob = server.client("bob", &audio).await;
+    until(&alice, "online", |s| s.account.is_some()).await;
+    alice.command(Command::Join(HALL));
+    let mut image = Vec::new();
+    JpegEncoder::new(&mut image)
+        .encode_image(&RgbImage::new(64, 64))
+        .unwrap();
+    alice.command(Command::SetAvatar(Some(image.clone())));
+    let avatar = |s: &Snapshot| {
+        let mut members = s.rooms.iter().flat_map(|room| &room.members);
+        members.find_map(|m| m.account.avatar)
+    };
+    let seen = until(&bob, "the avatar is known", |s| avatar(s).is_some()).await;
+    let id = avatar(&seen).unwrap();
+    let mut avatars = bob.avatars();
+    let avatars = timeout(WAIT, avatars.wait_for(|a| a.contains_key(&id))).await;
+    assert_eq!(avatars.unwrap().unwrap()[&id], image);
+
+    alice.command(Command::SetAvatar(None));
+    until(&bob, "no avatar", |s| avatar(s).is_none()).await;
+    alice.command(Command::SetAvatar(Some(b"not an image".to_vec())));
+    let refused = Problem::Refused(ErrorCode::InvalidImage);
+    until(&alice, "refused", |s| {
+        s.problem.as_ref().is_some_and(|p| p.value == refused)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sound_settings_apply_during_a_call() {
+    let server = TestServer::start();
+    let (alice_audio, bob_audio) = (
+        Arc::new(FakeBackend::new(440.0)),
+        Arc::new(FakeBackend::new(0.0)),
+    );
+    let alice = server.client("alice", &alice_audio).await;
+    let bob = server.client("bob", &bob_audio).await;
+    alice.command(Command::Join(HALL));
+    bob.command(Command::Join(HALL));
+    until_level(&bob_audio, "bob hears alice", LOUD).await;
+    let user = until(&alice, "online", |s| s.account.is_some()).await;
+    let user = user.account.unwrap().user;
+
+    for (volume, wanted) in [(0.0, SILENT), (1.0, LOUD)] {
+        bob.command(Command::SetVolume { user, volume });
+        until_level(&bob_audio, "alice's volume", wanted).await;
+    }
+    for (deafened, wanted) in [(true, SILENT), (false, LOUD)] {
+        bob.command(Command::SetDeafened(deafened));
+        until_level(&bob_audio, "deafened", wanted).await;
+    }
+    for (output_volume, wanted) in [(0.0, SILENT), (1.0, LOUD)] {
+        bob.command(Command::SetVoice(VoiceSettings {
+            output_volume,
+            ..TONE
+        }));
+        until_level(&bob_audio, "master volume", wanted).await;
+    }
+
+    let opened = alice_audio.opened().len();
+    let push = VoiceSettings {
+        talk: Talk::Push,
+        ..TONE
+    };
+    alice.command(Command::SetVoice(push));
+    until_level(&bob_audio, "key up", SILENT).await;
+    alice.command(Command::SetPushed(true));
+    until_level(&bob_audio, "key down", LOUD).await;
+    alice.command(Command::SetVoice(VoiceSettings {
+        noise_suppression: false,
+        ..TONE
+    }));
+    sleep(Duration::from_millis(300)).await;
+    until_level(&bob_audio, "processing changed", LOUD).await;
+    assert_eq!(alice_audio.opened().len(), opened, "devices keep running");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_microphone_can_be_tried_outside_a_room() {
+    let server = TestServer::start();
+    let audio = Arc::new(FakeBackend::new(440.0));
+    let alice = server.client("alice", &audio).await;
+    let mut meter = alice.meter();
+    alice.command(Command::SetMonitoring(true));
+    let loud = |meter: &Meter| meter.level > 0.3;
+    timeout(WAIT, meter.wait_for(loud)).await.unwrap().unwrap();
+    alice.command(Command::PlayChime);
+    until_level(&audio, "chime", |level| level > 0.005).await;
+    alice.command(Command::SetMonitoring(false));
+    until(&alice, "stopped", |s| s.audio.aec.is_none()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -255,15 +538,15 @@ async fn a_held_call_releases_the_devices_and_comes_back() {
         Arc::new(FakeBackend::new(440.0)),
         Arc::new(FakeBackend::new(0.0)),
     );
-    let alice = server.client("alice", &alice_audio);
-    let bob = server.client("bob", &bob_audio);
-    alice.command(Command::Join(1));
-    bob.command(Command::Join(1));
+    let alice = server.client("alice", &alice_audio).await;
+    let bob = server.client("bob", &bob_audio).await;
+    alice.command(Command::Join(HALL));
+    bob.command(Command::Join(HALL));
     until_level(&bob_audio, "bob hears alice", LOUD).await;
 
     alice.command(Command::SetHeld(true));
     let held = until(&alice, "held", |s| s.held && s.audio.aec.is_none()).await;
-    assert_eq!(held.room, Some(1));
+    assert_eq!(held.room, Some(HALL));
     until_level(&bob_audio, "silence while held", SILENT).await;
     let opened = alice_audio.opened().len();
     sleep(Duration::from_millis(1_500)).await;

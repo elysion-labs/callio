@@ -17,18 +17,23 @@ callio-server = { path = "crates/callio-server" }
 callio-transport = { path = "crates/callio-transport" }
 callio-voice = { path = "crates/callio-voice" }
 anyhow = "1"
+argon2 = { version = "0.5", features = ["std"] }
 bitflags = "2"
 earshot = "2"
 fastrand = "2"
 bytes = "1"
+getrandom = "0.3"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 neteq = { version = "1", default-features = false, features = ["ropus"] }
 opus = "0.4"
 postcard = { version = "1", features = ["use-std"] }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 rtrb = "0.3"
+rusqlite = { version = "0.37", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
 serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
 sha2 = "0.10"
 sonora = "0.3"
 thiserror = "2"

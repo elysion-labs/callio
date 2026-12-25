@@ -1,10 +1,94 @@
 //! Control messages, sent on one long-lived bidirectional stream.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
 /// Largest encoded control message in bytes.
 pub const MAX_FRAME: usize = 65_536;
+
+/// Longest account name in characters.
+pub const MAX_NAME: usize = 32;
+/// Longest room name in characters.
+pub const MAX_ROOM_NAME: usize = 24;
+/// Shortest password in characters.
+pub const MIN_PASSWORD: usize = 8;
+/// Largest avatar in bytes. It fits in one frame.
+pub const MAX_AVATAR: usize = 48 * 1024;
+/// Longest side of an avatar in pixels.
+pub const MAX_AVATAR_SIDE: u32 = 512;
+
+/// Identifies an avatar by its content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct AvatarId(pub [u8; 16]);
+
+/// Proves that a client was signed in. Whoever has it is signed in.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Token(pub [u8; 32]);
+
+impl fmt::Debug for Token {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Token(..)")
+    }
+}
+
+/// What an account may do.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum Role {
+    /// Talks in the rooms they can see.
+    #[default]
+    Member,
+    /// Also manages rooms and invites.
+    Admin,
+    /// Also appoints admins.
+    Owner,
+}
+
+impl Role {
+    /// Whether the role manages rooms and invites.
+    #[must_use]
+    pub fn manages(self) -> bool {
+        self >= Self::Admin
+    }
+}
+
+/// How a client signs in.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Auth {
+    /// Creates an account.
+    Register {
+        /// The new account's name.
+        name: String,
+        /// Its password.
+        password: String,
+        /// An invite, or the server's setup code for the first account.
+        code: String,
+    },
+    /// Signs in to an account.
+    Password {
+        /// The account's name.
+        name: String,
+        /// Its password.
+        password: String,
+        /// An invite to use at the same time. May be empty.
+        code: String,
+    },
+    /// Signs in again.
+    Token(Token),
+}
+
+impl fmt::Debug for Auth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Register { .. } => "Register(..)",
+            Self::Password { .. } => "Password(..)",
+            Self::Token(_) => "Token(..)",
+        })
+    }
+}
 
 /// A message from a client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -13,9 +97,9 @@ pub enum ClientMessage {
     Hello {
         /// The client's [`PROTOCOL_VERSION`](crate::PROTOCOL_VERSION).
         version: u16,
-        /// Display name.
-        name: String,
     },
+    /// The second message.
+    Auth(Auth),
     /// Enters a room, leaving the current one.
     Join {
         /// Room to enter.
@@ -23,35 +107,73 @@ pub enum ClientMessage {
     },
     /// Leaves the current room.
     Leave,
+    /// Tells the others whether this client talks and listens.
+    SetPresence(Presence),
+    /// Creates a room.
+    CreateRoom(RoomSettings),
+    /// Changes a room.
+    EditRoom {
+        /// Which room.
+        room: u32,
+        /// All its settings.
+        settings: RoomSettings,
+    },
+    /// Deletes a room. Everyone in it leaves.
+    DeleteRoom {
+        /// Which room.
+        room: u32,
+    },
+    /// Appoints or dismisses an admin.
+    SetRole {
+        /// Whose role.
+        user: u32,
+        /// The new role.
+        role: Role,
+    },
+    /// Asks for an invite, answered by [`ServerMessage::Invite`].
+    CreateInvite {
+        /// A private room that the invite opens.
+        room: Option<u32>,
+    },
+    /// Uses an invite to a private room.
+    UseInvite {
+        /// The invite's code.
+        code: String,
+    },
+    /// Makes this connection's token useless and disconnects.
+    SignOut,
 }
 
 /// A message from the server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ServerMessage {
-    /// Accepts a [`ClientMessage::Hello`].
+    /// Answers a [`ClientMessage::Hello`].
+    Greeting(ServerInfo),
+    /// Accepts a [`ClientMessage::Auth`].
     Welcome {
-        /// The server's protocol version.
-        version: u16,
         /// Identifier for this client's voice packets.
         sender: u32,
+        /// The account signed in to.
+        account: Account,
+        /// Signs in again later. Only for a new sign-in.
+        token: Option<Token>,
     },
-    /// Confirms a join.
-    Joined {
-        /// Room that was entered.
-        room: u32,
-        /// Everyone in the room, including this client.
-        members: Vec<Member>,
-    },
-    /// Someone entered the room.
-    MemberJoined(Member),
-    /// Someone left the room.
-    MemberLeft {
-        /// Who left.
-        sender: u32,
-    },
+    /// The account changed.
+    Account(Account),
+    /// Every room this client can see, with everyone in it. Sent after any change.
+    Rooms(Vec<Room>),
+    /// Who speaks now in the rooms this client can see.
+    Speaking(Vec<u32>),
     /// Link quality of the room's members, or nothing outside a room. Sent every two
     /// seconds, so its absence means that the link is dead.
     Stats(Vec<LinkStats>),
+    /// A new invite.
+    Invite {
+        /// Its code.
+        code: String,
+        /// The private room it opens.
+        room: Option<u32>,
+    },
     /// The request was refused.
     Error {
         /// Why it was refused.
@@ -59,17 +181,102 @@ pub enum ServerMessage {
     },
 }
 
+/// A request on a stream of its own, answered by one [`FileReply`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FileRequest {
+    /// Uses a JPEG as the account's avatar.
+    PutAvatar(#[serde(with = "serde_bytes")] Vec<u8>),
+    /// Removes the account's avatar.
+    RemoveAvatar,
+    /// Asks for an avatar.
+    GetAvatar(AvatarId),
+}
+
+/// The answer to a [`FileRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FileReply {
+    /// The avatar was stored or removed.
+    Done,
+    /// The JPEG asked for.
+    Avatar(#[serde(with = "serde_bytes")] Vec<u8>),
+    /// The request was refused.
+    Refused(ErrorCode),
+}
+
 /// Why the server refused a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ErrorCode {
     /// The protocol versions are not compatible.
     UnsupportedVersion,
-    /// The name is empty or too long.
-    InvalidName,
     /// The message is not allowed now.
     UnexpectedMessage,
+    /// The account name is empty, too long or has control characters.
+    InvalidName,
+    /// Another account has the name.
+    NameTaken,
+    /// The password is too short or too long.
+    InvalidPassword,
+    /// The name or the password is wrong.
+    WrongCredentials,
+    /// The invite or setup code is wrong, used up or expired.
+    InvalidCode,
+    /// The token is not valid any more.
+    SignedOut,
+    /// Too many wrong attempts. Try again in a minute.
+    TooManyAttempts,
+    /// The server is at its limit of clients.
+    ServerFull,
+    /// The account's role does not allow it.
+    NotAllowed,
+    /// The room does not exist or is not visible to this account.
+    NoSuchRoom,
     /// The room is at its limit.
     RoomFull,
+    /// The room's name or limit is not valid.
+    InvalidRoom,
+    /// Another room has the name.
+    RoomNameTaken,
+    /// The server is at its limit of rooms.
+    TooManyRooms,
+    /// The image is not a JPEG within the limits, or does not exist.
+    InvalidImage,
+    /// The server could not store it.
+    Internal,
+}
+
+/// What a server tells before signing in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerInfo {
+    /// The server's protocol version.
+    pub version: u16,
+    /// The server's name.
+    pub name: String,
+    /// Whether it has an owner. If not, the setup code creates one.
+    pub claimed: bool,
+    /// Whether registering takes no invite.
+    pub open: bool,
+}
+
+/// An account as others see it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    /// Identifier.
+    pub user: u32,
+    /// Display name.
+    pub name: String,
+    /// What it may do.
+    pub role: Role,
+    /// Its picture.
+    pub avatar: Option<AvatarId>,
+}
+
+/// What the others see of a client's microphone and sound.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Presence {
+    /// The microphone is off.
+    pub muted: bool,
+    /// The sound is off.
+    pub deafened: bool,
 }
 
 /// A participant in a room.
@@ -77,8 +284,32 @@ pub enum ErrorCode {
 pub struct Member {
     /// Identifier in voice packets.
     pub sender: u32,
+    /// Who it is.
+    pub account: Account,
+    /// Whether they talk and listen.
+    pub presence: Presence,
+}
+
+/// What a manager chooses about a room.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomSettings {
     /// Display name.
     pub name: String,
+    /// Most members at once.
+    pub capacity: u8,
+    /// Only invited accounts and managers see it.
+    pub private: bool,
+}
+
+/// A room and everyone in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Room {
+    /// Identifier.
+    pub id: u32,
+    /// Its settings.
+    pub settings: RoomSettings,
+    /// Everyone in the room by sender.
+    pub members: Vec<Member>,
 }
 
 /// Quality of the link between one member and the server.
@@ -139,25 +370,36 @@ pub fn decode_frame<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, FrameError> 
 mod tests {
     use super::*;
 
-    fn joined() -> ServerMessage {
-        ServerMessage::Joined {
-            room: 7,
+    fn rooms() -> ServerMessage {
+        ServerMessage::Rooms(vec![Room {
+            id: 7,
+            settings: RoomSettings {
+                name: "闲聊".into(),
+                capacity: 16,
+                private: true,
+            },
             members: vec![Member {
                 sender: 1,
-                name: "小明".into(),
+                account: Account {
+                    user: 3,
+                    name: "小明".into(),
+                    role: Role::Owner,
+                    avatar: Some(AvatarId([9; 16])),
+                },
+                presence: Presence::default(),
             }],
-        }
+        }])
     }
 
     #[test]
     fn round_trips() {
-        let bytes = encode_frame(&joined()).unwrap();
-        assert_eq!(decode_frame::<ServerMessage>(&bytes).unwrap(), joined());
+        let bytes = encode_frame(&rooms()).unwrap();
+        assert_eq!(decode_frame::<ServerMessage>(&bytes).unwrap(), rooms());
     }
 
     #[test]
     fn rejects_truncated_and_trailing_bytes() {
-        let mut bytes = encode_frame(&joined()).unwrap();
+        let mut bytes = encode_frame(&rooms()).unwrap();
         for len in 0..bytes.len() {
             assert!(decode_frame::<ServerMessage>(&bytes[..len]).is_err());
         }
@@ -170,9 +412,8 @@ mod tests {
 
     #[test]
     fn rejects_oversized_messages() {
-        let hello = ClientMessage::Hello {
-            version: 1,
-            name: "x".repeat(MAX_FRAME),
+        let hello = ClientMessage::UseInvite {
+            code: "x".repeat(MAX_FRAME),
         };
         assert!(matches!(encode_frame(&hello), Err(FrameError::TooLarge(_))));
         assert!(matches!(
@@ -183,8 +424,24 @@ mod tests {
 
     #[test]
     fn a_huge_claimed_length_does_not_allocate() {
-        // Joined, room 0, then a member count near u32::MAX with no members.
-        let bytes = [1, 0, 0xff, 0xff, 0xff, 0xff, 0x0f];
+        // Rooms, then a count near u32::MAX with no rooms.
+        let bytes = [3, 0xff, 0xff, 0xff, 0xff, 0x0f];
         assert!(decode_frame::<ServerMessage>(&bytes).is_err());
+    }
+
+    #[test]
+    fn the_largest_avatar_fits_in_a_frame() {
+        assert!(encode_frame(&FileRequest::PutAvatar(vec![0; MAX_AVATAR])).is_ok());
+    }
+
+    #[test]
+    fn secrets_do_not_show_in_debug_output() {
+        let auth = Auth::Password {
+            name: "a".into(),
+            password: "hunter22".into(),
+            code: String::new(),
+        };
+        let shown = format!("{:?} {:?}", ClientMessage::Auth(auth), Token([7; 32]));
+        assert_eq!(shown, "Auth(Password(..)) Token(..)");
     }
 }

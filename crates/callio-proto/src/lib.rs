@@ -4,8 +4,10 @@ mod control;
 mod voice;
 
 pub use control::{
-    ClientMessage, ErrorCode, FrameError, LinkStats, MAX_FRAME, Member, ServerMessage,
-    decode_frame, encode_frame,
+    Account, Auth, AvatarId, ClientMessage, ErrorCode, FileReply, FileRequest, FrameError,
+    LinkStats, MAX_AVATAR, MAX_AVATAR_SIDE, MAX_FRAME, MAX_NAME, MAX_ROOM_NAME, MIN_PASSWORD,
+    Member, Presence, Role, Room, RoomSettings, ServerInfo, ServerMessage, Token, decode_frame,
+    encode_frame,
 };
 pub use voice::{
     MAX_VOICE_PAYLOAD, VOICE_HEADER_LEN, VoiceDecodeError, VoiceEncodeError, VoiceFlags,
@@ -13,4 +15,4 @@ pub use voice::{
 };
 
 /// Version of the protocol, exchanged in the first control message.
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;

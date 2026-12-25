@@ -1,19 +1,30 @@
 //! One client connection, from handshake to disconnect.
 
-use std::{sync::Arc, time::Duration};
+use std::{io::Cursor, sync::Arc, time::Duration};
 
 use anyhow::{Context, bail};
-use callio_proto::{ClientMessage, ErrorCode, PROTOCOL_VERSION, ServerMessage};
+use callio_proto::{
+    ClientMessage, ErrorCode, FileReply, FileRequest, MAX_AVATAR, MAX_AVATAR_SIDE,
+    PROTOCOL_VERSION, ServerMessage,
+};
 use callio_transport::{ControlReceiver, ControlSender};
+use image::{ImageFormat, ImageReader, Limits};
 use quinn::{Connection, Incoming};
 use tokio::{sync::mpsc, time::timeout};
 use tracing::{debug, info};
 
-use crate::state::{OUTBOX, State};
+use crate::{
+    Shared,
+    accounts::SignedIn,
+    state::{OUTBOX, State},
+    store::Outcome,
+};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+/// Enough to type a password: the app keeps the connection only while it signs in.
+const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
+const FILE_TIMEOUT: Duration = Duration::from_secs(30);
 const REFUSAL_GRACE: Duration = Duration::from_secs(1);
-const MAX_NAME_CHARS: usize = 32;
 
 /// Removes the client when its session ends in any way, including a panic.
 struct Registration<'a> {
@@ -27,34 +38,85 @@ impl Drop for Registration<'_> {
     }
 }
 
-pub(crate) async fn serve(incoming: Incoming, state: Arc<State>) {
-    if let Err(error) = run(incoming, &state).await {
+pub(crate) async fn serve(incoming: Incoming, shared: Arc<Shared>) {
+    if let Err(error) = run(incoming, &shared).await {
         debug!("session ended: {error:#}");
     }
 }
 
-async fn run(incoming: Incoming, state: &State) -> anyhow::Result<()> {
+async fn run(incoming: Incoming, shared: &Shared) -> anyhow::Result<()> {
     let connection = incoming.await.context("handshake")?;
-    let (mut control_out, mut control_in, name) = timeout(HELLO_TIMEOUT, greet(&connection))
+    let state = &shared.state;
+    let (mut control_out, mut control_in) = timeout(HELLO_TIMEOUT, greet(&connection, shared))
         .await
         .context("no hello in time")??;
-
+    let auth = timeout(AUTH_TIMEOUT, control_in.recv())
+        .await
+        .context("no sign-in in time")??;
+    let signed_in = match auth {
+        // The client only looked at the greeting.
+        None => return Ok(()),
+        Some(ClientMessage::Auth(auth)) => {
+            let address = connection.remote_address().ip();
+            shared.accounts.sign_in(address, auth).await
+        }
+        Some(_) => Err(ErrorCode::UnexpectedMessage),
+    };
     let (outbox, mut messages) = mpsc::channel(OUTBOX);
-    let sender = state.add(name, connection.clone(), outbox);
+    let registered = signed_in.and_then(|signed_in| {
+        let SignedIn {
+            account,
+            token,
+            new,
+            opened,
+        } = signed_in;
+        state.admit(account.user, opened);
+        let sender = state.add(account.clone(), connection.clone(), outbox)?;
+        Ok((sender, account, token, new))
+    });
+    let (sender, account, token, new) = match registered {
+        Ok(registered) => registered,
+        Err(code) => return refuse(&connection, &mut control_out, code).await,
+    };
     let _registration = Registration { state, sender };
-    info!(sender, "client connected");
+    let user = account.user;
+    info!(sender, user, "client connected");
     let welcome = ServerMessage::Welcome {
-        version: PROTOCOL_VERSION,
         sender,
+        account,
+        token: new.then_some(token),
     };
     control_out.send(&welcome).await?;
+    state.announce();
 
     let requests = async {
         while let Some(message) = control_in.recv().await? {
-            match message {
+            let outcome = match message {
                 ClientMessage::Join { room } => state.join(sender, room),
-                ClientMessage::Leave => state.leave(sender),
-                ClientMessage::Hello { .. } => bail!("a second hello"),
+                ClientMessage::Leave => {
+                    state.leave(sender);
+                    Ok(())
+                }
+                ClientMessage::SetPresence(presence) => {
+                    state.set_presence(sender, presence);
+                    Ok(())
+                }
+                ClientMessage::CreateRoom(settings) => state.create_room(sender, settings),
+                ClientMessage::EditRoom { room, settings } => {
+                    state.edit_room(sender, room, settings)
+                }
+                ClientMessage::DeleteRoom { room } => state.delete_room(sender, room),
+                ClientMessage::SetRole { user, role } => state.set_role(sender, user, role),
+                ClientMessage::CreateInvite { room } => state.create_invite(sender, room),
+                ClientMessage::UseInvite { code } => shared.use_invite(&connection, user, &code),
+                ClientMessage::SignOut => {
+                    let _ = shared.store.remove_token(&token);
+                    return Ok(());
+                }
+                ClientMessage::Hello { .. } | ClientMessage::Auth(_) => bail!("a second greeting"),
+            };
+            if let Err(code) = outcome {
+                state.refuse(sender, code);
             }
         }
         Ok(())
@@ -62,6 +124,18 @@ async fn run(incoming: Incoming, state: &State) -> anyhow::Result<()> {
     let voice = async {
         loop {
             state.relay(sender, &connection.read_datagram().await?);
+        }
+    };
+    let files = async {
+        loop {
+            // One at a time, so a client cannot make the server hold many images.
+            let (send, recv) = connection.accept_bi().await?;
+            let streams = (ControlSender::new(send), ControlReceiver::new(recv));
+            match timeout(FILE_TIMEOUT, serve_file(streams, user, shared)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => debug!("a file request failed: {error:#}"),
+                Err(_) => debug!("a file request took too long"),
+            }
         }
     };
     let replies = async {
@@ -73,6 +147,7 @@ async fn run(incoming: Incoming, state: &State) -> anyhow::Result<()> {
     let result = tokio::select! {
         result = requests => result,
         result = voice => result,
+        result = files => result,
         result = replies => result,
     };
     info!(sender, "client disconnected");
@@ -81,26 +156,81 @@ async fn run(incoming: Incoming, state: &State) -> anyhow::Result<()> {
 
 async fn greet(
     connection: &Connection,
-) -> anyhow::Result<(ControlSender, ControlReceiver, String)> {
+    shared: &Shared,
+) -> anyhow::Result<(ControlSender, ControlReceiver)> {
     let (send, recv) = connection.accept_bi().await?;
     let mut control_out = ControlSender::new(send);
     let mut control_in = ControlReceiver::new(recv);
-    let code = match control_in.recv().await? {
-        Some(ClientMessage::Hello { version, .. }) if version != PROTOCOL_VERSION => {
-            ErrorCode::UnsupportedVersion
+    let info = match control_in.recv().await? {
+        Some(ClientMessage::Hello { version }) if version == PROTOCOL_VERSION => {
+            shared.accounts.info()
         }
-        Some(ClientMessage::Hello { name, .. }) => {
-            let name = name.trim();
-            let printable = !name.chars().any(char::is_control);
-            if !name.is_empty() && name.chars().count() <= MAX_NAME_CHARS && printable {
-                return Ok((control_out, control_in, name.to_owned()));
-            }
-            ErrorCode::InvalidName
-        }
-        _ => ErrorCode::UnexpectedMessage,
+        Some(ClientMessage::Hello { .. }) => Err(ErrorCode::UnsupportedVersion),
+        _ => Err(ErrorCode::UnexpectedMessage),
     };
+    match info {
+        Ok(info) => {
+            control_out.send(&ServerMessage::Greeting(info)).await?;
+            Ok((control_out, control_in))
+        }
+        Err(code) => {
+            refuse(connection, &mut control_out, code).await?;
+            bail!("refused: {code:?}")
+        }
+    }
+}
+
+async fn refuse(
+    connection: &Connection,
+    control_out: &mut ControlSender,
+    code: ErrorCode,
+) -> anyhow::Result<()> {
     control_out.send(&ServerMessage::Error { code }).await?;
     // Closing at once could discard the reason before it is delivered.
     let _ = timeout(REFUSAL_GRACE, connection.closed()).await;
-    bail!("refused: {code:?}")
+    Ok(())
+}
+
+async fn serve_file(
+    (mut reply, mut request): (ControlSender, ControlReceiver),
+    user: u32,
+    shared: &Shared,
+) -> anyhow::Result<()> {
+    let outcome = match request.recv().await?.context("an empty file request")? {
+        FileRequest::PutAvatar(image) => check_avatar(image)
+            .await
+            .and_then(|image| shared.state.set_avatar(user, Some(&image)))
+            .map(|()| FileReply::Done),
+        FileRequest::RemoveAvatar => shared
+            .state
+            .set_avatar(user, None)
+            .map(|()| FileReply::Done),
+        FileRequest::GetAvatar(id) => shared
+            .store
+            .avatar(id)
+            .and_then(|image| image.ok_or(ErrorCode::InvalidImage))
+            .map(FileReply::Avatar),
+    };
+    reply
+        .send(&outcome.unwrap_or_else(FileReply::Refused))
+        .await?;
+    reply.finish();
+    Ok(())
+}
+
+/// Decodes the image, so that others get only pictures their systems can show.
+async fn check_avatar(image: Vec<u8>) -> Outcome<Vec<u8>> {
+    if image.len() > MAX_AVATAR {
+        return Err(ErrorCode::InvalidImage);
+    }
+    let decoded = tokio::task::spawn_blocking(move || {
+        let mut limits = Limits::default();
+        limits.max_image_width = Some(MAX_AVATAR_SIDE);
+        limits.max_image_height = Some(MAX_AVATAR_SIDE);
+        let mut reader = ImageReader::with_format(Cursor::new(&image), ImageFormat::Jpeg);
+        reader.limits(limits);
+        reader.decode().is_ok().then_some(image)
+    });
+    let decoded = decoded.await.map_err(|_| ErrorCode::Internal)?;
+    decoded.ok_or(ErrorCode::InvalidImage)
 }

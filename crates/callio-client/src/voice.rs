@@ -2,6 +2,7 @@
 
 use std::{
     collections::HashMap,
+    f32::consts::TAU,
     sync::{
         Arc,
         mpsc::{Receiver, RecvTimeoutError, Sender},
@@ -16,12 +17,14 @@ use callio_audio_device::{
 };
 use callio_proto::{VoiceFlags, VoiceHeader, VoicePacket};
 use callio_voice::{
-    CaptureConfig, CapturePipeline, Channels, FRAME_SAMPLES, Mixer, PLAYBACK_FRAME, Quality,
+    CaptureConfig, CapturePipeline, Channels, FRAME_SAMPLES, Meter, Mixer, PLAYBACK_FRAME, Quality,
+    SAMPLE_RATE,
 };
 use quinn::Connection;
+use tokio::sync::watch;
 use tracing::warn;
 
-use crate::{AecKind, AudioState, Shared, VoiceSettings, update};
+use crate::{AecKind, AecMode, AudioState, ClientConfig, Shared, Talk, VoiceSettings, update};
 
 /// Well under the 20 ms of a frame, so audio never waits long.
 const POLL: Duration = Duration::from_millis(4);
@@ -45,12 +48,20 @@ pub(crate) enum Command {
     Active(bool),
     /// Gives the devices up for a while, such as during a phone call.
     Hold(bool),
-    AddSpeaker(u32),
+    /// Runs the devices outside a room too and measures the microphone.
+    Monitor(bool),
+    Chime,
+    AddSpeaker {
+        sender: u32,
+        user: u32,
+    },
     RemoveSpeaker(u32),
     Packet(Bytes),
     Muted(bool),
+    Deafened(bool),
+    Pushed(bool),
     Volume {
-        sender: u32,
+        user: u32,
         volume: f32,
     },
     Select(AudioSelection),
@@ -84,7 +95,16 @@ pub(crate) struct Worker {
     link: Option<VoiceLink>,
     active: bool,
     held: bool,
+    monitoring: bool,
     muted: bool,
+    deafened: bool,
+    pushed: bool,
+    /// Accounts by sender, for the volumes.
+    speakers: HashMap<u32, u32>,
+    volumes: HashMap<u32, f32>,
+    meter: watch::Sender<Meter>,
+    /// Samples of the chime played so far.
+    chime: Option<usize>,
     seq: u32,
     /// Samples captured so far. It never goes back, also when the device changes.
     timeline: u32,
@@ -94,22 +114,31 @@ pub(crate) struct Worker {
 impl Worker {
     pub(crate) fn new(
         backend: Arc<dyn AudioBackend>,
-        selection: AudioSelection,
-        settings: VoiceSettings,
+        config: &ClientConfig,
         shared: Shared,
+        meter: watch::Sender<Meter>,
     ) -> Self {
+        let mut mixer = Mixer::default();
+        mixer.set_master(config.voice.output_volume);
         Self {
             backend,
-            selection,
-            settings,
+            selection: config.audio.clone(),
+            settings: config.voice,
             shared,
             session: None,
             microphone: None,
-            mixer: Mixer::default(),
+            mixer,
             link: None,
             active: false,
             held: false,
+            monitoring: false,
             muted: false,
+            deafened: false,
+            pushed: false,
+            speakers: HashMap::new(),
+            volumes: config.volumes.clone(),
+            meter,
+            chime: None,
             seq: 0,
             timeline: 0,
             speaking: HashMap::new(),
@@ -133,7 +162,8 @@ impl Worker {
         match command {
             Command::Link(link) => {
                 self.link = link;
-                self.mixer = Mixer::default();
+                self.mixer.clear();
+                self.speakers.clear();
                 self.speaking.clear();
             }
             Command::Active(active) => {
@@ -149,9 +179,26 @@ impl Worker {
                     self.open();
                 }
             }
-            Command::AddSpeaker(sender) => self.mixer.add(sender),
+            Command::Monitor(monitoring) => {
+                if self.monitoring != monitoring {
+                    let ran = self.runs();
+                    self.monitoring = monitoring;
+                    if ran != self.runs() {
+                        self.open();
+                    }
+                }
+            }
+            Command::Chime => self.chime = Some(0),
+            Command::AddSpeaker { sender, user } => {
+                self.mixer.add(sender);
+                self.speakers.insert(sender, user);
+                if let Some(volume) = self.volumes.get(&user) {
+                    self.mixer.set_volume(sender, *volume);
+                }
+            }
             Command::RemoveSpeaker(sender) => {
                 self.mixer.remove(sender);
+                self.speakers.remove(&sender);
                 self.speaking.remove(&sender);
             }
             Command::Packet(datagram) => self.receive(&datagram),
@@ -159,15 +206,22 @@ impl Worker {
                 self.muted = muted;
                 update(&self.shared, |s| s.muted = muted);
             }
-            Command::Volume { sender, volume } => self.mixer.set_volume(sender, volume),
+            Command::Deafened(deafened) => {
+                self.deafened = deafened;
+                update(&self.shared, |s| s.deafened = deafened);
+            }
+            Command::Pushed(pushed) => self.pushed = pushed,
+            Command::Volume { user, volume } => {
+                self.volumes.insert(user, volume);
+                for (sender, _) in self.speakers.iter().filter(|(_, u)| **u == user) {
+                    self.mixer.set_volume(*sender, volume);
+                }
+            }
             Command::Select(selection) => {
                 self.selection = selection;
                 self.open();
             }
-            Command::Settings(settings) => {
-                self.settings = settings;
-                self.open();
-            }
+            Command::Settings(settings) => self.change(settings),
             Command::Devices(Ok(devices)) => {
                 let mut changed = false;
                 update(&self.shared, |s| {
@@ -181,6 +235,31 @@ impl Worker {
             }
             Command::Devices(Err(error)) => warn!("could not list audio devices: {error}"),
             Command::Stop => {}
+        }
+    }
+
+    /// Applies settings, interrupting the audio only for those that need it.
+    fn change(&mut self, settings: VoiceSettings) {
+        let before = std::mem::replace(&mut self.settings, settings);
+        self.mixer.set_master(settings.output_volume);
+        if (before.quality, before.aec) != (settings.quality, settings.aec) {
+            self.open();
+            return;
+        }
+        let steps = |s: &VoiceSettings| (s.noise_suppression, s.automatic_gain, s.limiter);
+        if steps(&before) == steps(&settings) {
+            if let Some(microphone) = &mut self.microphone {
+                let threshold = voice_threshold(&settings);
+                microphone.pipeline.adjust(threshold, settings.input_volume);
+            }
+        } else if let Some(microphone) = self.microphone.take() {
+            match self.microphone(microphone.capture) {
+                Ok(microphone) => self.microphone = Some(microphone),
+                Err(error) => {
+                    let error = AudioError(error.to_string());
+                    update(&self.shared, |s| s.audio.input_error = Some(error));
+                }
+            }
         }
     }
 
@@ -199,7 +278,7 @@ impl Worker {
     }
 
     fn runs(&self) -> bool {
-        self.active && !self.held
+        (self.active || self.monitoring) && !self.held
     }
 
     /// Opens the devices for the current selection, replacing the streams in use.
@@ -213,7 +292,7 @@ impl Worker {
         let request = OpenRequest {
             route: route.clone(),
             stereo: self.settings.quality == Quality::HighFidelity,
-            system_aec: self.settings.prefer_system_aec,
+            system_aec: self.settings.aec == AecMode::System,
         };
         audio.input = route.input;
         audio.output = route.output;
@@ -225,11 +304,11 @@ impl Worker {
         match session.capture.take() {
             Some(Ok(capture)) => match self.microphone(capture) {
                 Ok(microphone) => {
-                    audio.aec = Some(if microphone.capture.system_aec {
-                        AecKind::System
-                    } else {
-                        AecKind::Software
-                    });
+                    audio.aec = match self.settings.aec {
+                        AecMode::Off => None,
+                        _ if microphone.capture.system_aec => Some(AecKind::System),
+                        _ => Some(AecKind::Software),
+                    };
                     self.microphone = Some(microphone);
                 }
                 Err(error) => audio.input_error = Some(AudioError(error.to_string())),
@@ -251,8 +330,12 @@ impl Worker {
             Channels::Mono
         };
         let pipeline = CapturePipeline::new(CaptureConfig {
-            echo_cancellation: !capture.system_aec,
-            voice_threshold: self.settings.voice_threshold,
+            echo_cancellation: !capture.system_aec && self.settings.aec != AecMode::Off,
+            noise_suppression: self.settings.noise_suppression,
+            automatic_gain: self.settings.automatic_gain,
+            limiter: self.settings.limiter,
+            gain: self.settings.input_volume,
+            voice_threshold: voice_threshold(&self.settings),
             ..CaptureConfig::new(self.settings.quality, channels)
         })?;
         Ok(Microphone {
@@ -280,7 +363,12 @@ impl Worker {
                     continue;
                 }
             };
-            let Some(link) = self.link.as_ref().filter(|_| !self.muted) else {
+            if self.monitoring {
+                self.meter.send_replace(microphone.pipeline.meter());
+            }
+            let released = self.settings.talk == Talk::Push && !self.pushed;
+            let silent = self.muted || released;
+            let Some(link) = self.link.as_ref().filter(|_| !silent) else {
                 continue;
             };
             for frame in encoded {
@@ -313,6 +401,12 @@ impl Worker {
         while capacity - playback.slots() < PLAYBACK_AHEAD {
             let mut frame = [0.0; PLAYBACK_FRAME];
             self.mixer.mix(&mut frame);
+            if self.deafened {
+                frame.fill(0.0);
+            }
+            if let Some(position) = self.chime {
+                self.chime = add_chime(&mut frame, position, self.settings.output_volume);
+            }
             if let Some(microphone) = &mut self.microphone
                 && let Err(error) = microphone.pipeline.push_render(&frame)
             {
@@ -326,18 +420,45 @@ impl Worker {
 
     fn show_speakers(&mut self) {
         self.speaking.retain(|_, last| last.elapsed() < SPEAKING);
-        let stale = self
-            .shared
-            .borrow()
-            .members
-            .iter()
-            .any(|(sender, member)| member.speaking != self.speaking.contains_key(sender));
+        let Some(link) = &self.link else { return };
+        // The server tells who speaks in the other rooms.
+        let here = |sender: &u32| *sender == link.me || self.speakers.contains_key(sender);
+        let shown = &self.shared.borrow().speaking.clone();
+        let stale = shown.iter().filter(|s| here(s)).count() != self.speaking.len()
+            || self.speaking.keys().any(|sender| !shown.contains(sender));
         if stale {
             update(&self.shared, |s| {
-                for (sender, member) in &mut s.members {
-                    member.speaking = self.speaking.contains_key(sender);
-                }
+                s.speaking.retain(|sender| !here(sender));
+                s.speaking.extend(self.speaking.keys());
             });
         }
     }
+}
+
+fn voice_threshold(settings: &VoiceSettings) -> Option<f32> {
+    match settings.talk {
+        Talk::Voice(threshold) => Some(threshold),
+        Talk::Push | Talk::Always => None,
+    }
+}
+
+/// Adds the next part of two rising notes to a stereo frame. Returns the position after
+/// it, or `None` at the end.
+#[expect(clippy::cast_precision_loss, reason = "positions stay under a second")]
+fn add_chime(frame: &mut [f32], position: usize, volume: f32) -> Option<usize> {
+    const NOTES: [f32; 2] = [523.25, 783.99];
+    let note_length = SAMPLE_RATE as usize * 3 / 10;
+    let pairs = frame.as_chunks_mut::<2>().0;
+    let end = position + pairs.len();
+    for (pair, at) in pairs.iter_mut().zip(position..) {
+        let pitch = NOTES.get(at / note_length)?;
+        let time = (at % note_length) as f32 / SAMPLE_RATE as f32;
+        // Starts within 5 ms and fades out, so nothing clicks.
+        let envelope = (time / 0.005).min(1.0) * (-12.0 * time).exp();
+        let sample = 0.25 * volume.clamp(0.0, 2.0) * envelope * (time * pitch * TAU).sin();
+        for channel in pair {
+            *channel = (*channel + sample).clamp(-1.0, 1.0);
+        }
+    }
+    Some(end)
 }

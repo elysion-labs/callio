@@ -12,13 +12,36 @@ struct Speaker {
 }
 
 /// Decodes and mixes the speakers of a room.
-#[derive(Default)]
 pub struct Mixer {
     speakers: HashMap<u32, Speaker>,
+    master: f32,
     limiter: Limiter,
 }
 
+impl Default for Mixer {
+    fn default() -> Self {
+        Self {
+            speakers: HashMap::new(),
+            master: 1.0,
+            limiter: Limiter::default(),
+        }
+    }
+}
+
 impl Mixer {
+    /// Removes all speakers.
+    pub fn clear(&mut self) {
+        self.speakers.clear();
+    }
+
+    /// Sets the volume of everything, from 0 to 2. Values that are not finite are
+    /// ignored.
+    pub fn set_master(&mut self, volume: f32) {
+        if volume.is_finite() {
+            self.master = volume.clamp(0.0, MAX_VOLUME);
+        }
+    }
+
     /// Starts playing a sender at normal volume. Does nothing when it is known.
     pub fn add(&mut self, sender: u32) {
         self.speakers.entry(sender).or_insert_with(|| Speaker {
@@ -61,7 +84,7 @@ impl Mixer {
         for speaker in self.speakers.values_mut() {
             speaker.playout.pull(&mut one);
             for (out, sample) in out.iter_mut().zip(&one) {
-                *out += sample * speaker.volume;
+                *out += sample * speaker.volume * self.master;
             }
         }
         self.limiter.process(out, 2);

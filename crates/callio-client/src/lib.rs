@@ -2,39 +2,86 @@
 //! automatic reconnection.
 
 mod connection;
+mod greeting;
 mod voice;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet, HashMap},
     io,
     sync::{Arc, mpsc as std_mpsc},
     thread::{self, JoinHandle},
 };
 
+use bytes::Bytes;
 use callio_audio_device::Route;
 pub use callio_audio_device::{AudioBackend, AudioError, AudioSelection, DeviceInfo, DeviceList};
-pub use callio_proto::ErrorCode;
-pub use callio_transport::Fingerprint;
-pub use callio_voice::Quality;
+use callio_proto::ClientMessage;
+pub use callio_proto::{
+    Account, Auth, AvatarId, ErrorCode, MAX_AVATAR, MAX_NAME, MAX_ROOM_NAME, MIN_PASSWORD, Member,
+    Presence, Role, Room, RoomSettings, ServerInfo, Token,
+};
+pub use callio_transport::{Fingerprint, Link as Invite, ParseLinkError as ParseInviteError};
+pub use callio_voice::{Meter, Quality};
+pub use greeting::{ServerAddress, SignInError, look_up, sign_in};
 use tokio::sync::{mpsc, watch};
 
-/// How the microphone is processed and sent.
+use crate::connection::Request;
+
+/// Who removes the echo of the speakers from the microphone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AecMode {
+    /// The system. Callio takes over where it cannot.
+    #[default]
+    System,
+    /// Callio.
+    Software,
+    /// Nobody. For headphones.
+    Off,
+}
+
+/// When the microphone is sent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Talk {
+    /// While the speech probability is at least this, from 0 to 1.
+    Voice(f32),
+    /// While a key is held, see [`Command::SetPushed`].
+    Push,
+    /// Always.
+    Always,
+}
+
+/// How sound is processed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VoiceSettings {
     /// Codec quality.
     pub quality: Quality,
-    /// Lowest speech probability that sends audio, or `None` to send always.
-    pub voice_threshold: Option<f32>,
-    /// Prefer the system's echo cancellation. Software takes over where it is missing.
-    pub prefer_system_aec: bool,
+    /// Echo cancellation.
+    pub aec: AecMode,
+    /// Suppress steady background noise.
+    pub noise_suppression: bool,
+    /// Even out the speaker's level.
+    pub automatic_gain: bool,
+    /// Hold down sudden loud sounds.
+    pub limiter: bool,
+    /// When the microphone is sent.
+    pub talk: Talk,
+    /// The microphone's volume, from 0 to 2.
+    pub input_volume: f32,
+    /// The volume of everyone together, from 0 to 2.
+    pub output_volume: f32,
 }
 
 impl Default for VoiceSettings {
     fn default() -> Self {
         Self {
             quality: Quality::Voice,
-            voice_threshold: Some(0.5),
-            prefer_system_aec: true,
+            aec: AecMode::System,
+            noise_suppression: true,
+            automatic_gain: true,
+            limiter: true,
+            talk: Talk::Voice(0.5),
+            input_volume: 1.0,
+            output_volume: 1.0,
         }
     }
 }
@@ -42,16 +89,16 @@ impl Default for VoiceSettings {
 /// How to reach a server and start.
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
-    /// Host and port, such as `voice.example.com:7340`.
-    pub server: String,
-    /// The certificate to trust.
-    pub fingerprint: Fingerprint,
-    /// Display name.
-    pub name: String,
+    /// The server.
+    pub server: ServerAddress,
+    /// The token that [`sign_in`] gave.
+    pub token: Token,
     /// Devices to use.
     pub audio: AudioSelection,
-    /// Microphone settings.
+    /// Sound settings.
     pub voice: VoiceSettings,
+    /// Volumes by account, from 0 to 2. Others are at 1.
+    pub volumes: HashMap<u32, f32>,
 }
 
 /// Something the user asks for.
@@ -63,19 +110,45 @@ pub enum Command {
     Leave,
     /// Stop or resume sending the microphone.
     SetMuted(bool),
+    /// Stop or resume playing the others.
+    SetDeafened(bool),
+    /// Hold or release the key of [`Talk::Push`].
+    SetPushed(bool),
     /// Release or take back the audio devices while staying in the room.
     SetHeld(bool),
-    /// Set a member's volume, from 0 to 2.
+    /// Run the devices outside a room too and measure the microphone, see
+    /// [`Client::meter`].
+    SetMonitoring(bool),
+    /// Play a short sound to try the output. It needs running devices.
+    PlayChime,
+    /// Set someone's volume, from 0 to 2.
     SetVolume {
-        /// Whose volume.
-        sender: u32,
+        /// Whose account.
+        user: u32,
         /// 1 is normal.
         volume: f32,
     },
     /// Use other devices.
     SelectAudio(AudioSelection),
-    /// Change the microphone settings.
+    /// Change the sound settings.
     SetVoice(VoiceSettings),
+    /// Create a room.
+    CreateRoom(RoomSettings),
+    /// Change a room.
+    EditRoom(u32, RoomSettings),
+    /// Delete a room.
+    DeleteRoom(u32),
+    /// Appoint or dismiss an admin.
+    SetRole(u32, Role),
+    /// Ask for an invite, which shows in [`Snapshot::invite`]. A private room's invite
+    /// opens it.
+    CreateInvite(Option<u32>),
+    /// Use an invite to a private room.
+    UseInvite(String),
+    /// Use a JPEG as the avatar, or none.
+    SetAvatar(Option<Vec<u8>>),
+    /// Forget this device's token on the server. Drop the client next.
+    SignOut,
 }
 
 /// Whether the server is reachable.
@@ -92,16 +165,7 @@ pub enum ConnectionState {
         attempt: u32,
     },
     /// Stopped for good. A new client is needed.
-    Failed(Failure),
-}
-
-/// Why the client gave up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Failure {
-    /// The server's certificate is not the trusted one.
-    FingerprintMismatch,
-    /// The server refused the client.
-    Refused(ErrorCode),
+    Failed(SignInError),
 }
 
 /// Quality of a member's link to the server.
@@ -111,17 +175,6 @@ pub struct Link {
     pub rtt_ms: u32,
     /// Lost packets per thousand.
     pub loss_permille: u16,
-}
-
-/// Someone in the room.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MemberState {
-    /// Display name.
-    pub name: String,
-    /// Link quality, once measured.
-    pub link: Option<Link>,
-    /// Voice was sent within the last moments.
-    pub speaking: bool,
 }
 
 /// Which echo canceller runs.
@@ -142,7 +195,7 @@ pub struct AudioState {
     pub input: Option<String>,
     /// Identifier of the output in use, or that a call would use.
     pub output: Option<String>,
-    /// The echo canceller, `None` while no microphone runs.
+    /// The echo canceller, `None` while no microphone runs or it is off.
     pub aec: Option<AecKind>,
     /// Why the microphone does not work.
     pub input_error: Option<AudioError>,
@@ -159,26 +212,67 @@ impl AudioState {
     }
 }
 
+/// Why a request did not work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Problem {
+    /// The server refused it.
+    Refused(ErrorCode),
+    /// There is no connection.
+    Offline,
+}
+
+/// Something that happened. Its number tells it from an equal one before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event<T> {
+    /// Counts up with each event.
+    pub number: u64,
+    /// What happened.
+    pub value: T,
+}
+
 /// Everything a user interface shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Snapshot {
     /// Reachability of the server.
     pub connection: ConnectionState,
-    /// This client's identifier in [`members`](Self::members).
+    /// The account signed in to, once connected.
+    pub account: Option<Account>,
+    /// This client's sender among the members.
     pub me: Option<u32>,
-    /// The room this client is in.
+    /// Every room this account can see. Kept while the connection is lost.
+    pub rooms: Vec<Room>,
+    /// The room the user wants to be in.
     pub room: Option<u32>,
-    /// The room's members by identifier.
-    pub members: BTreeMap<u32, MemberState>,
-    /// The last request the server refused. Cleared by the next join.
-    pub refused: Option<ErrorCode>,
+    /// Whether the server put this client into [`room`](Self::room).
+    pub joined: bool,
+    /// Links of the members of this client's room, once measured.
+    pub links: BTreeMap<u32, Link>,
+    /// The senders that speak, in any room.
+    pub speaking: BTreeSet<u32>,
+    /// The last request that did not work.
+    pub problem: Option<Event<Problem>>,
+    /// The last invite this client asked for.
+    pub invite: Option<Event<Invite>>,
     /// The microphone is not sent.
     pub muted: bool,
+    /// The others are not played.
+    pub deafened: bool,
     /// The audio devices are released, such as during a phone call.
     pub held: bool,
     /// Devices.
     pub audio: AudioState,
 }
+
+impl Snapshot {
+    /// The room the user is in.
+    #[must_use]
+    pub fn current(&self) -> Option<&Room> {
+        self.rooms.iter().find(|room| Some(room.id) == self.room)
+    }
+}
+
+/// Avatars by identifier, as JPEGs.
+pub type Avatars = Arc<HashMap<AvatarId, Bytes>>;
 
 type Shared = Arc<watch::Sender<Snapshot>>;
 
@@ -194,7 +288,9 @@ fn update(shared: &Shared, change: impl FnOnce(&mut Snapshot)) {
 /// A running client. Dropping it disconnects.
 pub struct Client {
     snapshot: watch::Receiver<Snapshot>,
-    rooms: mpsc::UnboundedSender<Option<u32>>,
+    avatars: watch::Receiver<Avatars>,
+    meter: watch::Receiver<Meter>,
+    requests: mpsc::UnboundedSender<Request>,
     voice: std_mpsc::Sender<voice::Command>,
     threads: Vec<JoinHandle<()>>,
 }
@@ -208,18 +304,15 @@ impl Client {
     pub fn start(config: ClientConfig, audio: Arc<dyn AudioBackend>) -> io::Result<Self> {
         let (shared, snapshot) = watch::channel(Snapshot::default());
         let shared = Arc::new(shared);
-        let (rooms, wanted_rooms) = mpsc::unbounded_channel();
+        let (avatars, seen_avatars) = watch::channel(Avatars::default());
+        let (measured, meter) = watch::channel(Meter::default());
+        let (requests, wanted) = mpsc::unbounded_channel();
         let (voice, voice_commands) = std_mpsc::channel();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
 
-        let worker = voice::Worker::new(
-            Arc::clone(&audio),
-            config.audio.clone(),
-            config.voice,
-            Arc::clone(&shared),
-        );
+        let worker = voice::Worker::new(Arc::clone(&audio), &config, Arc::clone(&shared), measured);
         let monitor = voice.clone();
         let mut threads = vec![
             thread::Builder::new()
@@ -229,15 +322,17 @@ impl Client {
         thread::Builder::new()
             .name("callio-devices".to_owned())
             .spawn(move || voice::watch_devices(&*audio, &monitor))?;
-        let connection = connection::Connector::new(config, shared, voice.clone());
+        let connection = connection::Connector::new(config, shared, avatars, voice.clone());
         threads.push(
             thread::Builder::new()
                 .name("callio-net".to_owned())
-                .spawn(move || runtime.block_on(connection.run(wanted_rooms)))?,
+                .spawn(move || runtime.block_on(connection.run(wanted)))?,
         );
         Ok(Self {
             snapshot,
-            rooms,
+            avatars: seen_avatars,
+            meter,
+            requests,
             voice,
             threads,
         })
@@ -245,18 +340,47 @@ impl Client {
 
     /// Carries out a request. The result shows in the snapshot.
     pub fn command(&self, command: Command) {
-        // Sending fails only after the client failed for good, when nothing is left to do.
         match command {
-            Command::Join(room) => drop(self.rooms.send(Some(room))),
-            Command::Leave => drop(self.rooms.send(None)),
-            Command::SetMuted(muted) => self.tell(voice::Command::Muted(muted)),
+            // The server shows the others whether this client talks and listens.
+            Command::SetMuted(muted) => {
+                self.tell(voice::Command::Muted(muted));
+                self.ask(Request::Muted(muted));
+            }
+            Command::SetDeafened(deafened) => {
+                self.tell(voice::Command::Deafened(deafened));
+                self.ask(Request::Deafened(deafened));
+            }
+            Command::SetPushed(pushed) => self.tell(voice::Command::Pushed(pushed)),
             Command::SetHeld(held) => self.tell(voice::Command::Hold(held)),
-            Command::SetVolume { sender, volume } => {
-                self.tell(voice::Command::Volume { sender, volume });
+            Command::SetMonitoring(on) => self.tell(voice::Command::Monitor(on)),
+            Command::PlayChime => self.tell(voice::Command::Chime),
+            Command::SetVolume { user, volume } => {
+                self.tell(voice::Command::Volume { user, volume });
             }
             Command::SelectAudio(selection) => self.tell(voice::Command::Select(selection)),
             Command::SetVoice(settings) => self.tell(voice::Command::Settings(settings)),
+            Command::Join(room) => self.ask(Request::Join(room)),
+            Command::Leave => self.ask(Request::Leave),
+            Command::SetAvatar(image) => self.ask(Request::SetAvatar(image)),
+            Command::CreateRoom(settings) => self.send(ClientMessage::CreateRoom(settings)),
+            Command::EditRoom(room, settings) => {
+                self.send(ClientMessage::EditRoom { room, settings });
+            }
+            Command::DeleteRoom(room) => self.send(ClientMessage::DeleteRoom { room }),
+            Command::SetRole(user, role) => self.send(ClientMessage::SetRole { user, role }),
+            Command::CreateInvite(room) => self.send(ClientMessage::CreateInvite { room }),
+            Command::UseInvite(code) => self.send(ClientMessage::UseInvite { code }),
+            Command::SignOut => self.send(ClientMessage::SignOut),
         }
+    }
+
+    fn send(&self, message: ClientMessage) {
+        self.ask(Request::Send(message));
+    }
+
+    fn ask(&self, request: Request) {
+        // Sending fails only after the client failed for good, when nothing is left to do.
+        let _ = self.requests.send(request);
     }
 
     fn tell(&self, command: voice::Command) {
@@ -267,6 +391,18 @@ impl Client {
     #[must_use]
     pub fn subscribe(&self) -> watch::Receiver<Snapshot> {
         self.snapshot.clone()
+    }
+
+    /// The avatars of everyone in sight, as they arrive.
+    #[must_use]
+    pub fn avatars(&self) -> watch::Receiver<Avatars> {
+        self.avatars.clone()
+    }
+
+    /// What the microphone hears, while [`Command::SetMonitoring`] is on.
+    #[must_use]
+    pub fn meter(&self) -> watch::Receiver<Meter> {
+        self.meter.clone()
     }
 
     /// Disconnects and waits until the server was told, for up to a second.
@@ -281,7 +417,7 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        // The connection ends because its room channel closes with the client.
+        // The connection ends because its request channel closes with the client.
         self.tell(voice::Command::Stop);
     }
 }

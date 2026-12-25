@@ -14,7 +14,7 @@ const HANG_OVER: usize = 15;
 const DECIMATION: usize = 3;
 const FILTER_TAPS: usize = 48;
 
-/// Tells whether a 20 ms frame holds speech.
+/// Tells how likely a 20 ms frame holds speech.
 pub(crate) struct SpeechDetector {
     detector: Box<Detector>,
     filter: [f32; FILTER_TAPS],
@@ -22,24 +22,22 @@ pub(crate) struct SpeechDetector {
     input: Vec<f32>,
     /// 16 kHz audio waiting for a whole detector frame.
     pending: Vec<f32>,
-    threshold: f32,
     score: f32,
 }
 
 impl SpeechDetector {
-    /// `threshold` is the lowest speech probability that counts, from 0 to 1.
-    pub(crate) fn new(threshold: f32) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             detector: Detector::default_boxed(),
             filter: low_pass(),
             input: vec![0.0; FILTER_TAPS - 1],
             pending: Vec::new(),
-            threshold,
             score: 0.0,
         }
     }
 
-    pub(crate) fn is_speech(&mut self, frame: &[f32], channels: Channels) -> bool {
+    /// The speech probability from 0 to 1.
+    pub(crate) fn score(&mut self, frame: &[f32], channels: Channels) -> f32 {
         match channels {
             Channels::Mono => self.input.extend_from_slice(frame),
             Channels::Stereo => self.input.extend(
@@ -68,7 +66,7 @@ impl SpeechDetector {
             self.pending.drain(..FRAME_SIZE);
         }
         self.score = best.unwrap_or(self.score);
-        self.score >= self.threshold
+        self.score
     }
 }
 
@@ -144,8 +142,8 @@ mod tests {
 
     #[test]
     fn silence_is_not_speech() {
-        let mut detector = SpeechDetector::new(0.5);
-        let spoke = (0..100).any(|_| detector.is_speech(&[0.0; 1920], Channels::Stereo));
+        let mut detector = SpeechDetector::new();
+        let spoke = (0..100).any(|_| detector.score(&[0.0; 1920], Channels::Stereo) >= 0.5);
         assert!(!spoke);
     }
 

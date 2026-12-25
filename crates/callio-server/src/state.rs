@@ -1,36 +1,63 @@
 //! Who is connected and in which room.
 
 use std::{
-    collections::HashMap,
-    sync::{Mutex, MutexGuard, PoisonError},
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 
 use bytes::Bytes;
-use callio_proto::{ErrorCode, LinkStats, Member, ServerMessage, VoicePacket};
+use callio_proto::{
+    Account, ErrorCode, LinkStats, MAX_ROOM_NAME, Member, Presence, Role, Room, RoomSettings,
+    ServerMessage, VoicePacket,
+};
 use quinn::Connection;
 use tokio::sync::mpsc;
 
-use crate::MAX_ROOM_MEMBERS;
+use crate::{
+    MAX_CLIENTS, MAX_ROOM_MEMBERS, MAX_ROOMS, accounts,
+    store::{Outcome, Store, StoreError},
+};
 
 /// Messages waiting for one client. A client that falls this far behind is dropped.
 pub(crate) const OUTBOX: usize = 256;
+/// How long someone counts as speaking after their last packet.
+const SPEAKING: Duration = Duration::from_millis(300);
 
-#[derive(Default)]
-pub(crate) struct State(Mutex<Inner>);
+pub(crate) struct State {
+    store: Arc<Store>,
+    inner: Mutex<Inner>,
+}
 
-#[derive(Default)]
 struct Inner {
     last_sender: u32,
-    peers: HashMap<u32, Peer>,
+    peers: BTreeMap<u32, Peer>,
+    rooms: BTreeMap<u32, Entry>,
+}
+
+struct Entry {
+    settings: RoomSettings,
+    /// Accounts that a private room lets in.
+    guests: HashSet<u32>,
+}
+
+impl Entry {
+    fn admits(&self, account: &Account) -> bool {
+        !self.settings.private || account.role.manages() || self.guests.contains(&account.user)
+    }
 }
 
 struct Peer {
-    name: String,
+    account: Account,
+    presence: Presence,
     room: Option<u32>,
     connection: Connection,
     outbox: mpsc::Sender<ServerMessage>,
     sent: u64,
     lost: u64,
+    last_voice: Option<Instant>,
+    /// The speakers this client was told last.
+    told: Vec<u32>,
 }
 
 impl Peer {
@@ -63,93 +90,265 @@ impl Inner {
             .filter(move |(_, peer)| peer.room == Some(room))
     }
 
-    fn leave(&mut self, sender: u32) {
-        let Some(room) = self.peers.get_mut(&sender).and_then(|p| p.room.take()) else {
-            return;
-        };
-        for (_, peer) in self.members(room) {
-            peer.push(ServerMessage::MemberLeft { sender });
+    fn manager(&self, sender: u32) -> Outcome<()> {
+        let role = self.peers.get(&sender).map(|peer| peer.account.role);
+        if role.is_some_and(Role::manages) {
+            Ok(())
+        } else {
+            Err(ErrorCode::NotAllowed)
         }
+    }
+
+    /// Takes everyone out of rooms they may no longer be in, then tells every client
+    /// about every room it can see.
+    fn sync(&mut self) {
+        for peer in self.peers.values_mut() {
+            let room = peer.room.and_then(|room| self.rooms.get(&room));
+            if !room.is_some_and(|room| room.admits(&peer.account)) {
+                peer.room = None;
+            }
+        }
+        for peer in self.peers.values() {
+            peer.push(ServerMessage::Rooms(self.visible(&peer.account)));
+        }
+    }
+
+    fn visible(&self, account: &Account) -> Vec<Room> {
+        let rooms = self.rooms.iter().filter(|(_, room)| room.admits(account));
+        rooms
+            .map(|(id, room)| Room {
+                id: *id,
+                settings: room.settings.clone(),
+                members: self
+                    .members(*id)
+                    .map(|(sender, peer)| Member {
+                        sender: *sender,
+                        account: peer.account.clone(),
+                        presence: peer.presence,
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// Changes an account in all its connections.
+    fn change_account(&mut self, user: u32, change: impl Fn(&mut Account)) {
+        for peer in self.peers.values_mut() {
+            if peer.account.user == user {
+                change(&mut peer.account);
+                peer.push(ServerMessage::Account(peer.account.clone()));
+            }
+        }
+        self.sync();
     }
 }
 
 impl State {
-    fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    pub(crate) fn new(store: Arc<Store>) -> Result<Self, StoreError> {
+        let rooms = store.rooms()?.into_iter().map(|room| {
+            let entry = Entry {
+                settings: room.settings,
+                guests: room.guests.into_iter().collect(),
+            };
+            (room.id, entry)
+        });
+        let inner = Inner {
+            last_sender: 0,
+            peers: BTreeMap::new(),
+            rooms: rooms.collect(),
+        };
+        Ok(Self {
+            store,
+            inner: Mutex::new(inner),
+        })
     }
 
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Adds a client. [`announce`](Self::announce) then sends it the rooms.
     pub(crate) fn add(
         &self,
-        name: String,
+        account: Account,
         connection: Connection,
         outbox: mpsc::Sender<ServerMessage>,
-    ) -> u32 {
+    ) -> Outcome<u32> {
         let mut inner = self.lock();
+        if inner.peers.len() >= MAX_CLIENTS {
+            return Err(ErrorCode::ServerFull);
+        }
         loop {
             inner.last_sender = inner.last_sender.wrapping_add(1);
             let sender = inner.last_sender;
             if sender != 0 && !inner.peers.contains_key(&sender) {
                 let peer = Peer {
-                    name,
+                    account,
+                    presence: Presence::default(),
                     room: None,
                     connection,
                     outbox,
                     sent: 0,
                     lost: 0,
+                    last_voice: None,
+                    told: Vec::new(),
                 };
                 inner.peers.insert(sender, peer);
-                return sender;
+                return Ok(sender);
             }
         }
+    }
+
+    pub(crate) fn announce(&self) {
+        self.lock().sync();
     }
 
     pub(crate) fn remove(&self, sender: u32) {
         let mut inner = self.lock();
-        inner.leave(sender);
         inner.peers.remove(&sender);
+        inner.sync();
     }
 
-    pub(crate) fn join(&self, sender: u32, room: u32) {
+    pub(crate) fn refuse(&self, sender: u32, code: ErrorCode) {
+        self.send(sender, ServerMessage::Error { code });
+    }
+
+    pub(crate) fn send(&self, sender: u32, message: ServerMessage) {
+        if let Some(peer) = self.lock().peers.get(&sender) {
+            peer.push(message);
+        }
+    }
+
+    pub(crate) fn join(&self, sender: u32, room: u32) -> Outcome<()> {
         let mut inner = self.lock();
-        let current = inner.peers.get(&sender).and_then(|peer| peer.room);
-        if current != Some(room) {
-            if inner.members(room).count() >= MAX_ROOM_MEMBERS {
-                if let Some(peer) = inner.peers.get(&sender) {
-                    let code = ErrorCode::RoomFull;
-                    peer.push(ServerMessage::Error { code });
-                }
-                return;
-            }
-            inner.leave(sender);
-            let Some(peer) = inner.peers.get_mut(&sender) else {
-                return;
-            };
+        let Some(peer) = inner.peers.get(&sender) else {
+            return Ok(());
+        };
+        let entry = inner.rooms.get(&room);
+        let entry = entry.filter(|entry| entry.admits(&peer.account));
+        let capacity = usize::from(entry.ok_or(ErrorCode::NoSuchRoom)?.settings.capacity);
+        if peer.room != Some(room) && inner.members(room).count() >= capacity {
+            return Err(ErrorCode::RoomFull);
+        }
+        if let Some(peer) = inner.peers.get_mut(&sender) {
             peer.room = Some(room);
-            let joined = Member {
-                sender,
-                name: peer.name.clone(),
-            };
-            for (id, peer) in inner.members(room) {
-                if *id != sender {
-                    peer.push(ServerMessage::MemberJoined(joined.clone()));
-                }
-            }
         }
-        let mut members: Vec<_> = inner
-            .members(room)
-            .map(|(id, peer)| Member {
-                sender: *id,
-                name: peer.name.clone(),
-            })
-            .collect();
-        members.sort_by_key(|member| member.sender);
-        if let Some(peer) = inner.peers.get(&sender) {
-            peer.push(ServerMessage::Joined { room, members });
-        }
+        inner.sync();
+        Ok(())
     }
 
     pub(crate) fn leave(&self, sender: u32) {
-        self.lock().leave(sender);
+        let mut inner = self.lock();
+        if let Some(peer) = inner.peers.get_mut(&sender) {
+            peer.room = None;
+        }
+        inner.sync();
+    }
+
+    pub(crate) fn set_presence(&self, sender: u32, presence: Presence) {
+        let mut inner = self.lock();
+        if let Some(peer) = inner.peers.get_mut(&sender)
+            && peer.presence != presence
+        {
+            peer.presence = presence;
+            inner.sync();
+        }
+    }
+
+    // The database is written before the lock is taken, so that it never delays voice.
+
+    pub(crate) fn create_room(&self, sender: u32, settings: RoomSettings) -> Outcome<()> {
+        let settings = valid(settings)?;
+        {
+            let inner = self.lock();
+            inner.manager(sender)?;
+            if inner.rooms.len() >= MAX_ROOMS {
+                return Err(ErrorCode::TooManyRooms);
+            }
+        }
+        let id = self.store.create_room(&settings)?;
+        let mut inner = self.lock();
+        let guests = HashSet::new();
+        inner.rooms.insert(id, Entry { settings, guests });
+        inner.sync();
+        Ok(())
+    }
+
+    pub(crate) fn edit_room(&self, sender: u32, room: u32, settings: RoomSettings) -> Outcome<()> {
+        let settings = valid(settings)?;
+        let inside: Vec<_> = {
+            let inner = self.lock();
+            inner.manager(sender)?;
+            let entry = inner.rooms.get(&room).ok_or(ErrorCode::NoSuchRoom)?;
+            // Making a room private does not throw out those who are in it.
+            let closes = settings.private && !entry.settings.private;
+            let members = inner.members(room).filter(|_| closes);
+            members.map(|(_, peer)| peer.account.user).collect()
+        };
+        self.store.edit_room(room, &settings, &inside)?;
+        let mut inner = self.lock();
+        if let Some(entry) = inner.rooms.get_mut(&room) {
+            entry.settings = settings;
+            entry.guests.extend(inside);
+        }
+        inner.sync();
+        Ok(())
+    }
+
+    pub(crate) fn delete_room(&self, sender: u32, room: u32) -> Outcome<()> {
+        self.lock().manager(sender)?;
+        self.store.delete_room(room)?;
+        let mut inner = self.lock();
+        inner.rooms.remove(&room);
+        inner.sync();
+        Ok(())
+    }
+
+    pub(crate) fn set_role(&self, sender: u32, user: u32, role: Role) -> Outcome<()> {
+        let mine = self.lock().peers.get(&sender).map(|p| p.account.role);
+        if mine != Some(Role::Owner) || role == Role::Owner {
+            return Err(ErrorCode::NotAllowed);
+        }
+        self.store.set_role(user, role)?;
+        self.lock()
+            .change_account(user, |account| account.role = role);
+        Ok(())
+    }
+
+    pub(crate) fn create_invite(&self, sender: u32, room: Option<u32>) -> Outcome<()> {
+        {
+            let inner = self.lock();
+            inner.manager(sender)?;
+            if room.is_some_and(|room| !inner.rooms.contains_key(&room)) {
+                return Err(ErrorCode::NoSuchRoom);
+            }
+        }
+        let code = accounts::code()?;
+        self.store.add_invite(&accounts::normal(&code), room)?;
+        self.send(sender, ServerMessage::Invite { code, room });
+        Ok(())
+    }
+
+    pub(crate) fn use_invite(&self, user: u32, code: &str) -> Outcome<()> {
+        let room = self.store.use_invite(user, &accounts::normal(code))?;
+        self.admit(user, room);
+        Ok(())
+    }
+
+    /// Lets an account into a room after the database did.
+    pub(crate) fn admit(&self, user: u32, room: Option<u32>) {
+        let mut inner = self.lock();
+        if let Some(entry) = room.and_then(|room| inner.rooms.get_mut(&room)) {
+            entry.guests.insert(user);
+            inner.sync();
+        }
+    }
+
+    pub(crate) fn set_avatar(&self, user: u32, image: Option<&[u8]>) -> Outcome<()> {
+        let avatar = self.store.set_avatar(user, image)?;
+        self.lock()
+            .change_account(user, |account| account.avatar = avatar);
+        Ok(())
     }
 
     /// Forwards a voice datagram to the rest of the sender's room. Invalid packets,
@@ -159,15 +358,43 @@ impl State {
             return;
         };
         let room = packet.header.room;
-        let inner = self.lock();
-        let in_room = inner.peers.get(&sender).and_then(|p| p.room) == Some(room);
-        if packet.header.sender != sender || !in_room {
+        let mut inner = self.lock();
+        let Some(peer) = inner.peers.get_mut(&sender) else {
+            return;
+        };
+        if packet.header.sender != sender || peer.room != Some(room) {
             return;
         }
+        peer.last_voice = Some(Instant::now());
         for (id, peer) in inner.members(room) {
-            if *id != sender {
+            if *id != sender && !peer.presence.deafened {
                 // Voice is best effort: a peer that cannot take the packet misses it.
                 let _ = peer.connection.send_datagram(datagram.clone());
+            }
+        }
+    }
+
+    /// Tells every client who speaks in the rooms it can see, when that changed.
+    pub(crate) fn broadcast_speakers(&self) {
+        let mut inner = self.lock();
+        let speaking: Vec<(u32, u32)> = inner
+            .peers
+            .iter()
+            .filter(|(_, peer)| peer.last_voice.is_some_and(|t| t.elapsed() < SPEAKING))
+            .filter_map(|(sender, peer)| Some((*sender, peer.room?)))
+            .collect();
+        let Inner { peers, rooms, .. } = &mut *inner;
+        for peer in peers.values_mut() {
+            let admits = |room| {
+                rooms
+                    .get(room)
+                    .is_some_and(|entry| entry.admits(&peer.account))
+            };
+            let heard = speaking.iter().filter(|(_, room)| admits(room));
+            let heard: Vec<_> = heard.map(|(sender, _)| *sender).collect();
+            if peer.told != heard {
+                peer.told.clone_from(&heard);
+                peer.push(ServerMessage::Speaking(heard));
             }
         }
     }
@@ -190,5 +417,18 @@ impl State {
                 peer.push(ServerMessage::Stats(stats.clone()));
             }
         }
+    }
+}
+
+fn valid(mut settings: RoomSettings) -> Outcome<RoomSettings> {
+    settings.name = settings.name.trim().to_owned();
+    let name = &settings.name;
+    let length = name.chars().count();
+    let named = (1..=MAX_ROOM_NAME).contains(&length) && !name.chars().any(char::is_control);
+    let sized = (2..=MAX_ROOM_MEMBERS).contains(&usize::from(settings.capacity));
+    if named && sized {
+        Ok(settings)
+    } else {
+        Err(ErrorCode::InvalidRoom)
     }
 }

@@ -10,6 +10,7 @@ publish.workspace = true
 bitflags.workspace = true
 postcard.workspace = true
 serde.workspace = true
+serde_bytes.workspace = true
 thiserror.workspace = true
 
 [lints]

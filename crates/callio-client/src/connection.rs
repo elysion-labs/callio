@@ -1,113 +1,175 @@
-//! Connecting, reconnecting, and the control stream.
+//! Reconnecting, and the control stream.
 
-use std::{cell::Cell, sync::mpsc as std_mpsc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::{Arc, mpsc as std_mpsc},
+    time::Duration,
+};
 
-use callio_proto::{ClientMessage, ErrorCode, PROTOCOL_VERSION, ServerMessage};
-use callio_transport::{ConnectError, ControlReceiver, ControlSender, client_endpoint, connect};
-use quinn::{Connection, Endpoint};
+use bytes::Bytes;
+use callio_proto::{
+    Account, Auth, AvatarId, ClientMessage, ErrorCode, FileReply, FileRequest, LinkStats, Presence,
+    Room, ServerMessage,
+};
+use callio_transport::{ControlError, ControlReceiver, ControlSender};
+use quinn::Connection;
 use tokio::{
-    net::lookup_host,
-    sync::mpsc::UnboundedReceiver,
+    sync::{Notify, mpsc::UnboundedReceiver, watch},
+    task::JoinSet,
     time::{sleep, timeout},
 };
 use tracing::debug;
 
 use crate::{
-    ClientConfig, ConnectionState, Failure, Link, MemberState, Shared, update,
+    Avatars, ClientConfig, ConnectionState, Event, Invite, Link, Problem, ServerAddress, Shared,
+    SignInError, Snapshot, Token,
+    greeting::{Greeted, Welcome, greet},
+    update,
     voice::{self, VoiceLink},
 };
 
-/// Limit for one attempt, including the greeting.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// The server sends something every two seconds. Waiting for QUIC's own timeout of 15
 /// seconds would make every interruption that long.
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(5);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 const FIRST_DELAY: Duration = Duration::from_millis(250);
 const MAX_DELAY: Duration = Duration::from_secs(10);
+/// Avatars kept beyond those in sight.
+const SPARE_AVATARS: usize = 100;
 
-type Rooms = UnboundedReceiver<Option<u32>>;
+/// What the user asks the server for.
+pub(crate) enum Request {
+    Join(u32),
+    Leave,
+    Muted(bool),
+    Deafened(bool),
+    SetAvatar(Option<Vec<u8>>),
+    Send(ClientMessage),
+}
+
+type Requests = UnboundedReceiver<Request>;
 
 enum End {
     /// The user closed the client.
     Closed,
     /// The connection broke. Trying again may help.
     Lost,
-    /// Trying again cannot help.
-    Failed(Failure),
 }
 
+/// The result of a transfer on its own stream.
+enum Transfer {
+    Fetched(AvatarId, Bytes),
+    NotFetched(AvatarId),
+    Stored(Result<(), Problem>),
+}
+
+/// What is true for one connection only.
 struct Session {
-    endpoint: Endpoint,
     connection: Connection,
-    control_out: ControlSender,
-    control_in: ControlReceiver,
     me: u32,
+    /// The room the server put this client into.
+    confirmed: Cell<Option<u32>>,
+    /// The others in that room: accounts by sender.
+    speakers: RefCell<BTreeMap<u32, u32>>,
+    transfers: RefCell<JoinSet<Transfer>>,
+    /// Tells that `transfers` is no longer empty.
+    started: Notify,
+    /// Avatars asked for on this connection.
+    asked: RefCell<HashSet<AvatarId>>,
 }
 
 pub(crate) struct Connector {
-    config: ClientConfig,
+    server: ServerAddress,
+    token: Token,
     shared: Shared,
+    avatars: watch::Sender<Avatars>,
     voice: std_mpsc::Sender<voice::Command>,
     /// The room to be in, kept across connections.
     wanted: Cell<Option<u32>>,
+    presence: Cell<Presence>,
+    events: Cell<u64>,
+}
+
+impl Session {
+    fn start(&self, transfer: impl Future<Output = Transfer> + Send + 'static) {
+        self.transfers.borrow_mut().spawn(transfer);
+        self.started.notify_one();
+    }
 }
 
 impl Connector {
     pub(crate) fn new(
         config: ClientConfig,
         shared: Shared,
+        avatars: watch::Sender<Avatars>,
         voice: std_mpsc::Sender<voice::Command>,
     ) -> Self {
         Self {
-            config,
+            server: config.server,
+            token: config.token,
             shared,
+            avatars,
             voice,
             wanted: Cell::new(None),
+            presence: Cell::default(),
+            events: Cell::new(0),
         }
     }
 
-    pub(crate) async fn run(self, mut rooms: Rooms) {
+    pub(crate) async fn run(self, mut requests: Requests) {
         let mut attempt = 0;
         loop {
-            let end = match self.while_open(&mut rooms, self.connect(attempt)).await {
-                Some(Ok(session)) => {
-                    attempt = 0;
-                    self.serve(session, &mut rooms).await
-                }
-                Some(Err(end)) => end,
+            let connected = self.while_open(&mut requests, self.connect(attempt)).await;
+            let end = match connected {
                 None => End::Closed,
-            };
-            self.tell(voice::Command::Link(None));
-            match end {
-                End::Closed => return,
-                End::Failed(failure) => {
+                Some(Ok((greeted, welcome))) => {
+                    attempt = 0;
+                    self.serve(greeted, welcome, &mut requests).await
+                }
+                Some(Err(SignInError::Unreachable)) => End::Lost,
+                Some(Err(error @ SignInError::Refused(code))) if passes(code) => {
+                    debug!("refused for now: {error:?}");
+                    End::Lost
+                }
+                Some(Err(error)) => {
+                    self.tell(voice::Command::Link(None));
                     self.tell(voice::Command::Active(false));
                     update(&self.shared, |s| {
-                        s.connection = ConnectionState::Failed(failure);
-                        s.me = None;
-                        s.room = None;
-                        s.members.clear();
+                        let audio = std::mem::take(&mut s.audio);
+                        *s = Snapshot {
+                            connection: ConnectionState::Failed(error),
+                            audio,
+                            ..Snapshot::default()
+                        };
                     });
                     return;
                 }
-                End::Lost => {}
+            };
+            self.tell(voice::Command::Link(None));
+            if matches!(end, End::Closed) {
+                return;
             }
             attempt += 1;
             update(&self.shared, |s| {
                 if s.connection != ConnectionState::Connecting {
                     s.connection = ConnectionState::Reconnecting { attempt };
                 }
-                for member in s.members.values_mut() {
-                    member.link = None;
-                    member.speaking = false;
-                }
+                s.joined = false;
+                s.links.clear();
+                s.speaking.clear();
             });
             let delay = sleep(retry_delay(attempt, fastrand::f32()));
-            if self.while_open(&mut rooms, delay).await.is_none() {
+            if self.while_open(&mut requests, delay).await.is_none() {
                 return;
             }
         }
+    }
+
+    async fn connect(&self, attempt: u32) -> Result<(Greeted, Welcome), SignInError> {
+        let mut greeted = greet(&self.server, attempt).await?;
+        let welcome = greeted.sign_in(Auth::Token(self.token)).await?;
+        Ok((greeted, welcome))
     }
 
     fn tell(&self, command: voice::Command) {
@@ -115,109 +177,104 @@ impl Connector {
         let _ = self.voice.send(command);
     }
 
-    /// Remembers room changes while `work` runs. `None` means that the client closed.
-    async fn while_open<T>(&self, rooms: &mut Rooms, work: impl Future<Output = T>) -> Option<T> {
+    fn event<T>(&self, value: T) -> Event<T> {
+        let number = self.events.get() + 1;
+        self.events.set(number);
+        Event { number, value }
+    }
+
+    fn report(&self, problem: Problem) {
+        let event = self.event(problem);
+        update(&self.shared, |s| s.problem = Some(event));
+    }
+
+    /// Remembers what the user wants while `work` runs. `None` means that the client
+    /// closed.
+    async fn while_open<T>(
+        &self,
+        requests: &mut Requests,
+        work: impl Future<Output = T>,
+    ) -> Option<T> {
         tokio::pin!(work);
         loop {
-            tokio::select! {
+            let request = tokio::select! {
                 result = &mut work => return Some(result),
-                room = rooms.recv() => self.wanted.set(room?),
+                request = requests.recv() => request?,
+            };
+            match request {
+                Request::Join(room) => self.want(room),
+                Request::Leave => self.left(),
+                Request::Muted(_) | Request::Deafened(_) => self.remember(&request),
+                Request::SetAvatar(_) | Request::Send(_) => self.report(Problem::Offline),
             }
         }
     }
 
-    async fn connect(&self, attempt: u32) -> Result<Session, End> {
-        match timeout(CONNECT_TIMEOUT, self.greet(attempt)).await {
-            Ok(result) => result,
-            Err(_) => Err(End::Lost),
+    fn remember(&self, request: &Request) {
+        let mut presence = self.presence.get();
+        match *request {
+            Request::Muted(muted) => presence.muted = muted,
+            Request::Deafened(deafened) => presence.deafened = deafened,
+            _ => {}
         }
+        self.presence.set(presence);
     }
 
-    async fn greet(&self, attempt: u32) -> Result<Session, End> {
-        let lost = |error: &dyn std::fmt::Display| {
-            debug!("connection attempt failed: {error}");
-            End::Lost
-        };
-        let addresses: Vec<_> = lookup_host(&self.config.server)
-            .await
-            .map_err(|e| lost(&e))?
-            .collect();
-        // A host may have addresses that do not work here, so attempts take turns.
-        let address = *addresses
-            .get(attempt as usize % addresses.len().max(1))
-            .ok_or(End::Lost)?;
-        let endpoint = client_endpoint(address).map_err(|e| lost(&e))?;
-        let connection = connect(&endpoint, address, self.config.fingerprint)
-            .await
-            .map_err(|error| match error {
-                ConnectError::FingerprintMismatch => End::Failed(Failure::FingerprintMismatch),
-                error => lost(&error),
-            })?;
-        let (send, recv) = connection.open_bi().await.map_err(|e| lost(&e))?;
-        let mut control_out = ControlSender::new(send);
-        let mut control_in = ControlReceiver::new(recv);
-        let hello = ClientMessage::Hello {
-            version: PROTOCOL_VERSION,
-            name: self.config.name.clone(),
-        };
-        control_out.send(&hello).await.map_err(|e| lost(&e))?;
-        match control_in.recv().await.map_err(|e| lost(&e))? {
-            Some(ServerMessage::Welcome { sender, .. }) => Ok(Session {
-                endpoint,
-                connection,
-                control_out,
-                control_in,
-                me: sender,
-            }),
-            Some(ServerMessage::Error { code }) => Err(End::Failed(Failure::Refused(code))),
-            _ => Err(End::Lost),
-        }
+    fn want(&self, room: u32) {
+        self.wanted.set(Some(room));
+        update(&self.shared, |s| {
+            if s.room != Some(room) {
+                s.room = Some(room);
+                s.joined = false;
+                s.links.clear();
+            }
+        });
     }
 
-    async fn serve(&self, session: Session, rooms: &mut Rooms) -> End {
-        let Session {
+    fn left(&self) {
+        self.wanted.set(None);
+        self.tell(voice::Command::Active(false));
+        self.tell(voice::Command::Link(None));
+        update(&self.shared, |s| {
+            s.room = None;
+            s.joined = false;
+            s.links.clear();
+        });
+    }
+
+    async fn serve(&self, greeted: Greeted, welcome: Welcome, requests: &mut Requests) -> End {
+        let Greeted {
             endpoint,
             connection,
             mut control_out,
             mut control_in,
-            me,
-        } = session;
+            ..
+        } = greeted;
+        let session = Session {
+            connection: connection.clone(),
+            me: welcome.sender,
+            confirmed: Cell::new(None),
+            speakers: RefCell::default(),
+            transfers: RefCell::default(),
+            started: Notify::new(),
+            asked: RefCell::default(),
+        };
         update(&self.shared, |s| {
             s.connection = ConnectionState::Online;
-            s.me = Some(me);
-            s.room = None;
-            s.members.clear();
+            s.me = Some(session.me);
+            s.account = Some(welcome.account);
         });
 
         let requests = async {
-            if let Some(room) = self.wanted.get()
-                && control_out
-                    .send(&ClientMessage::Join { room })
-                    .await
-                    .is_err()
-            {
-                return End::Lost;
+            match self.ask_all(&session, requests, &mut control_out).await {
+                Ok(()) => End::Closed,
+                Err(_) => End::Lost,
             }
-            while let Some(room) = rooms.recv().await {
-                self.wanted.set(room);
-                let message = match room {
-                    Some(room) => ClientMessage::Join { room },
-                    None => {
-                        self.left();
-                        ClientMessage::Leave
-                    }
-                };
-                update(&self.shared, |s| s.refused = None);
-                if control_out.send(&message).await.is_err() {
-                    return End::Lost;
-                }
-            }
-            End::Closed
         };
         let replies = async {
             loop {
                 match timeout(SILENCE_TIMEOUT, control_in.recv()).await {
-                    Ok(Ok(Some(message))) => self.handle(message, &connection, me),
+                    Ok(Ok(Some(message))) => self.handle(message, &session),
                     _ => return End::Lost,
                 }
             }
@@ -228,10 +285,23 @@ impl Connector {
             }
             End::Lost
         };
+        let transfers = async {
+            loop {
+                let done = std::future::poll_fn(|context| {
+                    session.transfers.borrow_mut().poll_join_next(context)
+                });
+                match done.await {
+                    Some(Ok(transfer)) => self.transferred(transfer, &session),
+                    Some(Err(error)) => debug!("a transfer failed: {error}"),
+                    None => session.started.notified().await,
+                }
+            }
+        };
         let end = tokio::select! {
             end = requests => end,
             end = replies => end,
             end = voice => end,
+            end = transfers => end,
         };
         connection.close(0_u32.into(), b"");
         if matches!(end, End::Closed) {
@@ -240,73 +310,241 @@ impl Connector {
         end
     }
 
-    fn left(&self) {
-        self.tell(voice::Command::Active(false));
-        self.tell(voice::Command::Link(None));
+    /// Passes requests on until the client closes.
+    async fn ask_all(
+        &self,
+        session: &Session,
+        requests: &mut Requests,
+        control_out: &mut ControlSender,
+    ) -> Result<(), ControlError> {
+        let presence = self.presence.get();
+        if presence != Presence::default() {
+            control_out
+                .send(&ClientMessage::SetPresence(presence))
+                .await?;
+        }
+        if let Some(room) = self.wanted.get() {
+            control_out.send(&ClientMessage::Join { room }).await?;
+        }
+        while let Some(request) = requests.recv().await {
+            let message = match request {
+                Request::Join(room) => {
+                    self.want(room);
+                    ClientMessage::Join { room }
+                }
+                Request::Leave => {
+                    self.left();
+                    session.confirmed.set(None);
+                    session.speakers.take();
+                    ClientMessage::Leave
+                }
+                Request::Muted(_) | Request::Deafened(_) => {
+                    self.remember(&request);
+                    ClientMessage::SetPresence(self.presence.get())
+                }
+                Request::SetAvatar(image) => {
+                    let request = image.map_or(FileRequest::RemoveAvatar, FileRequest::PutAvatar);
+                    let connection = session.connection.clone();
+                    session.start(async move {
+                        Transfer::Stored(match transfer(&connection, &request).await {
+                            Ok(FileReply::Refused(code)) => Err(Problem::Refused(code)),
+                            Ok(_) => Ok(()),
+                            Err(_) => Err(Problem::Offline),
+                        })
+                    });
+                    continue;
+                }
+                Request::Send(message) => message,
+            };
+            control_out.send(&message).await?;
+            if message == ClientMessage::SignOut {
+                // The server closes the connection once the token is gone.
+                let _ = timeout(CLOSE_TIMEOUT, session.connection.closed()).await;
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    fn handle(&self, message: ServerMessage, session: &Session) {
+        match message {
+            ServerMessage::Account(account) => {
+                self.fetch(session, [&account]);
+                update(&self.shared, |s| s.account = Some(account));
+            }
+            ServerMessage::Rooms(rooms) => self.show(rooms, session),
+            ServerMessage::Speaking(speaking) => {
+                update(&self.shared, |s| {
+                    // The voice that arrives tells more precisely who speaks here.
+                    let here = session.speakers.borrow();
+                    let nearby = |sender: &u32| here.contains_key(sender) || *sender == session.me;
+                    s.speaking.retain(nearby);
+                    s.speaking
+                        .extend(speaking.into_iter().filter(|sender| !nearby(sender)));
+                });
+            }
+            ServerMessage::Stats(stats) => update(&self.shared, |s| {
+                s.links = if s.joined {
+                    stats.iter().map(link).collect()
+                } else {
+                    BTreeMap::new()
+                };
+            }),
+            ServerMessage::Invite { code, .. } => {
+                let event = self.event(Invite {
+                    server: self.server.host.clone(),
+                    fingerprint: self.server.fingerprint,
+                    code,
+                });
+                update(&self.shared, |s| s.invite = Some(event));
+            }
+            ServerMessage::Error { code } => {
+                let entering = self.wanted.get() != session.confirmed.get();
+                if entering && matches!(code, ErrorCode::RoomFull | ErrorCode::NoSuchRoom) {
+                    // The server kept this client where it was.
+                    match session.confirmed.get() {
+                        Some(room) => {
+                            self.wanted.set(Some(room));
+                            update(&self.shared, |s| {
+                                s.room = Some(room);
+                                s.joined = true;
+                            });
+                        }
+                        None => self.left(),
+                    }
+                }
+                self.report(Problem::Refused(code));
+            }
+            ServerMessage::Greeting(_) | ServerMessage::Welcome { .. } => {}
+        }
+    }
+
+    /// Takes over the rooms, and starts or ends the voice with them.
+    fn show(&self, rooms: Vec<Room>, session: &Session) {
+        self.fetch(
+            session,
+            rooms
+                .iter()
+                .flat_map(|room| &room.members)
+                .map(|member| &member.account),
+        );
+        let inside = rooms
+            .iter()
+            .find(|room| room.members.iter().any(|m| m.sender == session.me));
+        let wanted = self.wanted.get();
+        match inside {
+            Some(room) if Some(room.id) == wanted => {
+                if session.confirmed.replace(wanted) != wanted {
+                    session.speakers.take();
+                    self.tell(voice::Command::Active(true));
+                    self.tell(voice::Command::Link(Some(VoiceLink {
+                        connection: session.connection.clone(),
+                        room: room.id,
+                        me: session.me,
+                    })));
+                }
+                self.hear(room, session);
+            }
+            // Still in the last room, on the way to another.
+            Some(room) => session.confirmed.set(Some(room.id)),
+            None => {
+                let gone = wanted.is_some_and(|id| rooms.iter().all(|room| room.id != id));
+                let removed = wanted.is_some() && session.confirmed.take() == wanted;
+                if gone || removed {
+                    session.speakers.take();
+                    self.left();
+                }
+            }
+        }
+        let joined = wanted.is_some() && inside.map(|room| room.id) == wanted;
         update(&self.shared, |s| {
-            s.room = None;
-            s.members.clear();
+            s.joined = joined;
+            s.rooms = rooms;
         });
     }
 
-    fn handle(&self, message: ServerMessage, connection: &Connection, me: u32) {
-        let new = |name| MemberState {
-            name,
-            link: None,
-            speaking: false,
-        };
-        match message {
-            // An answer to a join that the user has since replaced is out of date.
-            ServerMessage::Joined { room, members } if self.wanted.get() == Some(room) => {
-                self.tell(voice::Command::Active(true));
-                self.tell(voice::Command::Link(Some(VoiceLink {
-                    connection: connection.clone(),
-                    room,
-                    me,
-                })));
-                for member in members.iter().filter(|member| member.sender != me) {
-                    self.tell(voice::Command::AddSpeaker(member.sender));
-                }
-                update(&self.shared, |s| {
-                    s.room = Some(room);
-                    s.members = members
-                        .into_iter()
-                        .map(|member| (member.sender, new(member.name)))
-                        .collect();
-                });
+    /// Plays exactly the others in `room`.
+    fn hear(&self, room: &Room, session: &Session) {
+        let others = room.members.iter().filter(|m| m.sender != session.me);
+        let others: BTreeMap<_, _> = others.map(|m| (m.sender, m.account.user)).collect();
+        let before = session.speakers.replace(others.clone());
+        for sender in before.keys().filter(|sender| !others.contains_key(sender)) {
+            self.tell(voice::Command::RemoveSpeaker(*sender));
+        }
+        for (sender, user) in others {
+            if !before.contains_key(&sender) {
+                self.tell(voice::Command::AddSpeaker { sender, user });
             }
-            ServerMessage::MemberJoined(member) => {
-                update(&self.shared, |s| {
-                    if s.room.is_some() {
-                        self.tell(voice::Command::AddSpeaker(member.sender));
-                        s.members.insert(member.sender, new(member.name));
-                    }
-                });
-            }
-            ServerMessage::MemberLeft { sender } => {
-                self.tell(voice::Command::RemoveSpeaker(sender));
-                update(&self.shared, |s| drop(s.members.remove(&sender)));
-            }
-            ServerMessage::Stats(stats) => update(&self.shared, |s| {
-                for entry in stats {
-                    if let Some(member) = s.members.get_mut(&entry.sender) {
-                        member.link = Some(Link {
-                            rtt_ms: entry.rtt_ms,
-                            loss_permille: entry.loss_permille,
-                        });
-                    }
-                }
-            }),
-            ServerMessage::Error { code } => update(&self.shared, |s| {
-                if code == ErrorCode::RoomFull {
-                    // The server kept this client where it was.
-                    self.wanted.set(s.room);
-                }
-                s.refused = Some(code);
-            }),
-            ServerMessage::Joined { .. } | ServerMessage::Welcome { .. } => {}
         }
     }
+
+    /// Asks for the avatars that are not known yet.
+    fn fetch<'a>(&self, session: &Session, accounts: impl IntoIterator<Item = &'a Account>) {
+        let known = self.avatars.borrow().clone();
+        for id in accounts.into_iter().filter_map(|account| account.avatar) {
+            if known.contains_key(&id) || !session.asked.borrow_mut().insert(id) {
+                continue;
+            }
+            let connection = session.connection.clone();
+            session.start(async move {
+                match transfer(&connection, &FileRequest::GetAvatar(id)).await {
+                    Ok(FileReply::Avatar(image)) => Transfer::Fetched(id, image.into()),
+                    _ => Transfer::NotFetched(id),
+                }
+            });
+        }
+    }
+
+    fn transferred(&self, transfer: Transfer, session: &Session) {
+        match transfer {
+            Transfer::Fetched(id, image) => {
+                let in_sight: HashSet<_> = {
+                    let shown = self.shared.borrow();
+                    let members = shown.rooms.iter().flat_map(|room| &room.members);
+                    let others = members.filter_map(|member| member.account.avatar);
+                    let mine = shown.account.iter().filter_map(|account| account.avatar);
+                    others.chain(mine).collect()
+                };
+                self.avatars.send_modify(|avatars| {
+                    let avatars: &mut HashMap<_, _> = Arc::make_mut(avatars);
+                    avatars.insert(id, image);
+                    if avatars.len() > in_sight.len() + SPARE_AVATARS {
+                        avatars.retain(|known, _| *known == id || in_sight.contains(known));
+                    }
+                });
+                session.asked.borrow_mut().remove(&id);
+            }
+            // It is asked for again on the next connection.
+            Transfer::NotFetched(id) => debug!("no avatar {id:?}"),
+            Transfer::Stored(Ok(())) => {}
+            Transfer::Stored(Err(problem)) => self.report(problem),
+        }
+    }
+}
+
+/// Whether a refusal may pass by itself.
+fn passes(code: ErrorCode) -> bool {
+    matches!(
+        code,
+        ErrorCode::ServerFull | ErrorCode::TooManyAttempts | ErrorCode::Internal
+    )
+}
+
+fn link(stats: &LinkStats) -> (u32, Link) {
+    let link = Link {
+        rtt_ms: stats.rtt_ms,
+        loss_permille: stats.loss_permille,
+    };
+    (stats.sender, link)
+}
+
+async fn transfer(connection: &Connection, request: &FileRequest) -> anyhow::Result<FileReply> {
+    let (send, recv) = connection.open_bi().await?;
+    let mut control_out = ControlSender::new(send);
+    control_out.send(request).await?;
+    control_out.finish();
+    let reply = ControlReceiver::new(recv).recv().await?;
+    reply.ok_or_else(|| anyhow::anyhow!("no reply"))
 }
 
 /// Doubles from 250 ms to 10 s. `random`, from 0 to 1, shortens the delay by up to half

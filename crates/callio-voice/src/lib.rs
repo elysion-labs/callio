@@ -12,7 +12,7 @@ mod vad;
 
 use thiserror::Error;
 
-pub use capture::{CaptureConfig, CapturePipeline, EncodedFrame};
+pub use capture::{CaptureConfig, CapturePipeline, EncodedFrame, Meter};
 pub use codec::{Channels, Quality};
 pub use limiter::Limiter;
 pub use mixer::Mixer;

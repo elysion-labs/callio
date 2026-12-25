@@ -8,10 +8,16 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+argon2.workspace = true
 bytes.workspace = true
 callio-proto.workspace = true
 callio-transport.workspace = true
+getrandom.workspace = true
+image.workspace = true
 quinn.workspace = true
+rusqlite.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

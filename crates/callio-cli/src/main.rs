@@ -1,43 +1,71 @@
-//! A client for the terminal: `callio-cli SERVER FINGERPRINT NAME ROOM [--fake]`.
+//! A client for the terminal: `callio-cli LINK NAME ROOM [--new] [--fake]`.
+//!
+//! `LINK` is an invite, or `callio://HOST:PORT/#FINGERPRINT`. The password comes from
+//! `CALLIO_PASSWORD`. `--new` creates the account.
 //!
 //! Type `m` to mute or unmute, `d` to list the devices, `i ID` or `o ID` to choose
 //! one, and `q` to quit.
 
-use std::{env, io, sync::Arc, thread};
+use std::{collections::HashMap, env, io, sync::Arc, thread};
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use callio_audio_device::fake::FakeBackend;
 use callio_client::{
-    AudioBackend, AudioSelection, Client, ClientConfig, Command, ConnectionState, Snapshot,
-    VoiceSettings,
+    AudioBackend, AudioSelection, Auth, Client, ClientConfig, Command, ConnectionState, Invite,
+    ServerAddress, Snapshot, Talk, VoiceSettings, sign_in,
 };
 use tokio::sync::mpsc;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let (fake, args): (Vec<_>, Vec<_>) = args.into_iter().partition(|arg| arg == "--fake");
-    let [server, fingerprint, name, room] = args.as_slice() else {
-        bail!("usage: callio-cli SERVER FINGERPRINT NAME ROOM [--fake]");
+    let (flags, args): (Vec<_>, Vec<_>) = args.into_iter().partition(|a| a.starts_with("--"));
+    let [link, name, room] = args.as_slice() else {
+        bail!("usage: callio-cli LINK NAME ROOM [--new] [--fake]");
     };
+    let fake = flags.iter().any(|flag| flag == "--fake");
     let room = room.parse().context("ROOM must be a number")?;
-    let backend: Arc<dyn AudioBackend> = if fake.is_empty() {
-        system_audio()?
+    let password = env::var("CALLIO_PASSWORD").context("CALLIO_PASSWORD is not set")?;
+    let Invite {
+        server: host,
+        fingerprint,
+        code,
+    } = link.parse()?;
+    let server = ServerAddress { host, fingerprint };
+    let name = name.clone();
+    let auth = if flags.iter().any(|flag| flag == "--new") {
+        Auth::Register {
+            name,
+            password,
+            code,
+        }
     } else {
+        Auth::Password {
+            name,
+            password,
+            code,
+        }
+    };
+    let (_, token) = sign_in(server.clone(), auth)?
+        .await?
+        .map_err(|error| anyhow!("cannot sign in: {error:?}"))?;
+    let backend: Arc<dyn AudioBackend> = if fake {
         Arc::new(FakeBackend::new(440.0))
+    } else {
+        system_audio()?
     };
     let mut selection = AudioSelection::default();
     let client = Client::start(
         ClientConfig {
-            server: server.clone(),
-            fingerprint: fingerprint.parse()?,
-            name: name.clone(),
+            server,
+            token,
             audio: selection.clone(),
             voice: VoiceSettings {
                 // The fake microphone's tone is not speech.
-                voice_threshold: fake.is_empty().then_some(0.5),
+                talk: if fake { Talk::Always } else { Talk::Voice(0.5) },
                 ..VoiceSettings::default()
             },
+            volumes: HashMap::new(),
         },
         backend,
     )?;
@@ -94,16 +122,17 @@ fn system_audio() -> anyhow::Result<Arc<dyn AudioBackend>> {
 }
 
 fn describe(snapshot: &Snapshot) -> String {
-    let members: Vec<_> = snapshot
-        .members
-        .values()
+    let members = snapshot.current().map_or(&[][..], |room| &room.members);
+    let members: Vec<_> = members
+        .iter()
         .map(|member| {
-            let link = member.link.map_or_else(
+            let link = snapshot.links.get(&member.sender).map_or_else(
                 || "-".to_owned(),
                 |link| format!("{} ms, {}‰ loss", link.rtt_ms, link.loss_permille),
             );
-            let mark = if member.speaking { "*" } else { "" };
-            format!("{}{mark} ({link})", member.name)
+            let speaks = snapshot.speaking.contains(&member.sender);
+            let mark = if speaks { "*" } else { "" };
+            format!("{}{mark} ({link})", member.account.name)
         })
         .collect();
     let audio = &snapshot.audio;
@@ -113,8 +142,9 @@ fn describe(snapshot: &Snapshot) -> String {
         .map(ToString::to_string)
         .collect();
     format!(
-        "{:?} | room {:?} | muted {} | echo canceller {:?} | {} {}",
+        "{:?} | {:?} | room {:?} | muted {} | echo canceller {:?} | {} {}",
         snapshot.connection,
+        snapshot.problem.as_ref().map(|problem| problem.value),
         snapshot.room,
         snapshot.muted,
         audio.aec,

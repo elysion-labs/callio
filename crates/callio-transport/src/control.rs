@@ -43,6 +43,12 @@ impl ControlSender {
         self.0.write_all(&framed).await?;
         Ok(())
     }
+
+    /// Tells the peer that nothing more follows.
+    pub fn finish(&mut self) {
+        // It fails only when the stream is closed already.
+        let _ = self.0.finish();
+    }
 }
 
 /// The receiving half of the control stream.

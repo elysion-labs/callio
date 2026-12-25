@@ -1,10 +1,17 @@
-//! Runs a Callio server: `callio-server [ADDRESS] [DATA_DIRECTORY]`.
+//! Runs a Callio server:
+//! `callio-server [ADDRESS] [DATA_DIRECTORY] [--name NAME] [--host HOST] [--open]`.
 
-use std::{env, fs, io::Write, net::SocketAddr, path::Path};
+use std::{
+    env, fs,
+    io::Write,
+    net::{SocketAddr, UdpSocket},
+    path::Path,
+    sync::Arc,
+};
 
 use anyhow::{Context, bail};
-use callio_server::Server;
-use callio_transport::ServerIdentity;
+use callio_server::{Options, Server, Store};
+use callio_transport::{Link, ServerIdentity};
 
 const DEFAULT_ADDRESS: &str = "0.0.0.0:7340";
 const DEFAULT_DATA: &str = "callio-data";
@@ -12,24 +19,63 @@ const DEFAULT_DATA: &str = "callio-data";
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
+    let mut options = Options::default();
+    let mut host = None;
+    let mut positional = Vec::new();
     let mut args = env::args().skip(1);
-    let address: SocketAddr = args
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--open" => options.open = true,
+            "--name" => options.name = args.next().context("--name needs a name")?,
+            "--host" => host = Some(args.next().context("--host needs a host name")?),
+            flag if flag.starts_with("--") => bail!("unknown option {flag}"),
+            _ => positional.push(arg),
+        }
+    }
+    let mut positional = positional.into_iter();
+    let address: SocketAddr = positional
         .next()
         .as_deref()
         .unwrap_or(DEFAULT_ADDRESS)
         .parse()
         .context("the address must look like 0.0.0.0:7340")?;
-    let data = args.next().unwrap_or_else(|| DEFAULT_DATA.to_owned());
+    let data = positional.next().unwrap_or_else(|| DEFAULT_DATA.to_owned());
+    let data = Path::new(&data);
 
-    let identity = load_identity(Path::new(&data))?;
-    let server = Server::bind(address, &identity).context("could not bind the address")?;
+    let identity = load_identity(data)?;
+    let store = Arc::new(Store::open(&data.join("callio.db"))?);
+    let server =
+        Server::bind(address, &identity, store, options).context("could not bind the address")?;
+    let port = server.local_addr()?.port();
+    let host = host.unwrap_or_else(local_host);
     println!("Listening on {} (UDP)", server.local_addr()?);
     println!("Fingerprint {}", identity.fingerprint());
+    if let Some(code) = server.setup_code() {
+        let link = Link {
+            server: format!("{host}:{port}"),
+            fingerprint: identity.fingerprint(),
+            code: code.to_owned(),
+        };
+        println!(
+            "\nThis server has no owner yet. Open this link in Callio to become it:\n{link}\n"
+        );
+    }
     tokio::select! {
         () = server.run() => {}
         result = tokio::signal::ctrl_c() => result?,
     }
     Ok(())
+}
+
+/// The address other computers on the network most likely reach.
+fn local_host() -> String {
+    // Connecting a UDP socket only chooses the route. It sends nothing.
+    let route = || {
+        let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+        socket.connect("192.0.2.1:9").ok()?;
+        Some(socket.local_addr().ok()?.ip().to_string())
+    };
+    route().unwrap_or_else(|| "localhost".to_owned())
 }
 
 /// Loads the server's identity, creating it on the first run. An incomplete identity
