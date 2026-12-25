@@ -1,4 +1,6 @@
-# 用 Docker 部署
+<p align="center"><img width="160" src="../docs/assets/mascot.webp" alt="Callio 的角色" /></p>
+
+<h1 align="center">用 Docker 部署</h1>
 
 需要一台装有 Docker（含 Compose）的 Linux 服务器。第一次构建大约需要 2 GB 内存。
 

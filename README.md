@@ -1,41 +1,138 @@
-# Callio
+<picture>
+  <source srcset="./docs/assets/banner-dark.webp" media="(prefers-color-scheme: dark)" />
+  <img width="100%" src="./docs/assets/banner-light.webp" alt="Callio：和朋友开口就聊" />
+</picture>
 
-自建服务器的轻量语音聊天。使用 Rust、QUIC 和 Opus。
+<h1 align="center">Callio</h1>
 
-有账号、房间、私有房间、邀请、管理员和头像；每个人的音量可以单独调，延迟和丢包直接显示在卡片上。房间里可以放掌声、军鼓等 16 种音效，大家都能听到。有人进出、开关麦克风和断线时有提示音，手机还有震动反馈，可以在“设置 › 提示”里关闭。支持 Windows 和 Android。文字聊天还没有做。
+<p align="center">自建服务器的轻量语音聊天。打开、进房间、开口就聊。</p>
 
-## 试用
+<p align="center">
+  [<a href="#快速开始">快速开始</a>] [<a href="./deploy/README.md">Docker 部署</a>] [<a href="#从源码构建">从源码构建</a>] [<a href="./docs/superpowers/specs/2026-12-25-callio-design.md">设计文档</a>]
+</p>
 
-启动服务器：
+<p align="center">
+  <a href="./LICENSE"><img src="https://img.shields.io/github/license/elysion-labs/callio.svg?style=flat&colorA=080f12&colorB=1fa669" alt="许可证" /></a>
+  <img src="https://img.shields.io/badge/Rust-2024-1fa669?style=flat&logo=rust&labelColor=080f12" alt="Rust 2024" />
+  <img src="https://img.shields.io/badge/平台-Windows%20%7C%20Android-1fa669?style=flat&labelColor=080f12" alt="平台：Windows 和 Android" />
+  <img src="https://img.shields.io/badge/QUIC%20%2B%20Opus-1fa669?style=flat&labelColor=080f12" alt="QUIC 和 Opus" />
+</p>
+
+<table>
+  <tr>
+    <td width="50%"><img src="./docs/assets/screen-rooms.webp" alt="房间列表，能看到谁在里面、谁在说话" /></td>
+    <td width="50%"><img src="./docs/assets/screen-sound.webp" alt="声音设置：音质、回声消除、降噪" /></td>
+  </tr>
+</table>
+
+> [!NOTE]
+> Callio 还在早期开发，没有发布安装包，需要自己构建。文字聊天和图片还没有做。
+
+## 能做什么
+
+**听得清**
+
+- [x] Opus 语音，可选省流量的语音模式或立体声高音质
+- [x] 回声消除：优先用设备自带的，没有时由 Callio 处理
+- [x] 降噪、自动调节音量、防爆音
+- [x] 说话时发送、按键说话（桌面）、一直开启
+
+**连得稳**
+
+- [x] QUIC 传输，断线后自动重连并回到原来的房间
+- [x] 每个人的延迟和丢包直接显示在卡片上
+- [x] 手机锁屏或切到后台继续通话，并出现在系统的媒体控制中心
+- [x] 来电时自动暂停，挂断后恢复
+
+**一起玩**
+
+- [x] 掌声、军鼓、喇叭等 16 种音效，房间里大家都能听到
+- [x] 单独调节每个人的音量，或只对自己静音
+- [x] 头像、进出提示音、手机震动反馈
+
+**自己管**
+
+- [x] 所有者、管理员和成员，私有房间和邀请链接
+- [x] 一个程序加一个数据目录，也可以用 Docker
+- [ ] 文字聊天、图片和表情
+- [ ] 端到端加密
+
+## 快速开始
+
+**1. 启动服务器**，推荐[用 Docker](./deploy/README.md)，也可以直接运行：
 
 ```sh
 cargo run --release -p callio-server -- --host 其他设备能访问的地址
 ```
 
-服务器默认使用 UDP 7340 端口，需要放行。也可以[用 Docker 部署](deploy/README.md)。第一次启动会显示一个 `callio://` 链接，把它粘贴到 Callio 里就能创建所有者账号，之后在应用里邀请别人。`--name` 设置服务器的名字，`--open` 允许没有邀请的人注册。证书、密钥和账号都在 `callio-data` 目录，请备份并妥善保管。
+**2. 粘贴链接。** 第一次启动会显示一个 `callio://` 链接，粘贴到 Callio 里就能创建所有者账号。
 
-运行应用（Windows）：
+**3. 邀请朋友。** 在应用里点“邀请朋友”，把链接发出去。
+
+> [!TIP]
+> `--name` 设置服务器的名字，`--open` 允许没有邀请的人注册。
+
+> [!IMPORTANT]
+> 服务器默认使用 **UDP 7340** 端口，防火墙和云服务器的安全组都要放行。
+>
+> 证书、密钥和账号都在 `callio-data` 目录，请备份并妥善保管。
+
+> [!WARNING]
+> 语音目前只有传输加密（TLS 1.3），服务器能够读取。请只使用你信任的服务器。
+
+## 从源码构建
+
+需要 [Rust](https://rustup.rs)。Windows 应用：
 
 ```sh
-cd apps/callio && cargo run --release
+cd apps/callio
+cargo run --release
 ```
 
-Android 的构建方法见 [应用说明](apps/callio/README.md)。
+Android 需要 [NSH](https://nsh.dev) 和 Android SDK、NDK，步骤见[应用说明](./apps/callio/README.md)。
 
-命令行客户端可以用来测试，`--fake` 不用声卡，改为发送测试音：
+<details>
+<summary>用命令行客户端测试</summary>
+
+`--fake` 不用声卡，改为发送测试音；`--new` 注册新账号：
 
 ```sh
 CALLIO_PASSWORD=密码 cargo run --release -p callio-cli -- 链接 名字 房间号 --new --fake
 ```
 
-语音目前只有传输加密（TLS 1.3），服务器能够读取。端到端加密在计划中。
+</details>
 
 ## 开发
+
+```text
+apps/callio ── callio-client ─┬─ callio-voice
+   (NSH)                      ├─ callio-audio-device
+                              └─ callio-transport ⇄ callio-server
+```
+
+| 位置 | 内容 |
+|---|---|
+| [`apps/callio`](./apps/callio) | 桌面和 Android 共用的界面 |
+| [`callio-client`](./crates/callio-client) | 连接、语音和自动重连，不含界面 |
+| [`callio-voice`](./crates/callio-voice) | 语音处理：降噪、编码、抖动缓冲 |
+| [`callio-audio-device`](./crates/callio-audio-device) | 声卡的选择、采集和播放 |
+| [`callio-transport`](./crates/callio-transport) | QUIC 连接 |
+| [`callio-proto`](./crates/callio-proto) | 客户端和服务器共用的消息 |
+| [`callio-server`](./crates/callio-server) | 账号、房间和语音转发，不解码语音 |
 
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
+cd apps/callio && cargo test    # 界面测试，带真实服务器
 ```
 
-- [设计文档](docs/superpowers/specs/2026-12-25-callio-design.md)
-- [语音原型计划](docs/superpowers/plans/2026-12-25-voice-prototype.md)
+## 致谢
+
+- [Native Shell](https://nsh.dev)：界面
+- [quinn](https://github.com/quinn-rs/quinn)、[Opus](https://opus-codec.org)：传输和编码
+- [Kubai Icons](./apps/callio/assets/icons/kubai/LICENSE)、[Lucide](./apps/callio/assets/icons/lucide/LICENSE)：图标
+- README 的样式参考了 [Project AIRI](https://github.com/moeru-ai/airi)
+
+## 许可证
+
+[MIT](./LICENSE)

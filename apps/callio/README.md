@@ -15,3 +15,5 @@ Android 构建需要 `ANDROID_HOME`、`ANDROID_NDK_HOME`、`JAVA_HOME`，
 修改 `android/java` 后运行 `sh android/build-java.sh`，并提交新的 `android/callio.jar`。
 彩色图标来自 Kubai Icons（MIT，`assets/icons/kubai/LICENSE`），名称和颜色写在 `assets/icons/kubai/import.sh`，改完运行它重新下载。
 控件里的单色符号来自 Lucide（`assets/icons/lucide/LICENSE`）。
+
+应用图标在 `icon`，媒体控制中心的封面在 `android/res`。它们和 README 的头图都由 `docs/assets/source/art.py` 从角色原图生成，不要单独修改。
