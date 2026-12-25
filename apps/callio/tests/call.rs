@@ -556,6 +556,44 @@ fn the_link_that_made_the_owner_signs_in_again() {
 }
 
 #[test]
+fn how_people_sound_is_kept_after_signing_out() {
+    let server = TestServer::start();
+    let token = server.register("小明", &server.setup_code);
+    let friend = server.friend("小红", "", 440.0);
+    friend.command(Command::Join(1));
+    let mut app = server.app(token);
+    app.press("text:大厅").unwrap();
+    app.wait_for_within("text:小红", WAIT).unwrap();
+    app.press("text:小红").unwrap();
+    app.press("role:button[只对我静音]").unwrap();
+    app.wait_for("text:恢复声音").unwrap();
+    app.press("label:关闭").unwrap();
+    app.press("label:离开房间").unwrap();
+
+    app.wait_for_within("label:设置", WAIT).unwrap();
+    app.press("label:设置").unwrap();
+    app.press("text:账号").unwrap();
+    app.press("role:button[退出登录]").unwrap();
+    app.wait_for("text:退出登录？").unwrap();
+    app.press("role:button[退出登录]").unwrap();
+    app.wait_for_within("text:和朋友开口就聊", WAIT).unwrap();
+    app.press("role:button[连接服务器]").unwrap();
+    app.press("role:button[下一步]").unwrap();
+    app.wait_for_within("text:/已连接到“小屋”/", WAIT).unwrap();
+    app.type_text("label:名字", "小明").unwrap();
+    app.type_text("label:密码", PASSWORD).unwrap();
+    app.press("role:button[登录]").unwrap();
+    app.wait_for_within("text:选个头像", WAIT).unwrap();
+    app.press("role:button[跳过]").unwrap();
+    app.wait_for_within("role:button[进入房间列表]", WAIT)
+        .unwrap();
+    app.press("role:button[进入房间列表]").unwrap();
+    app.wait_for_within("text:大厅", WAIT).unwrap();
+    app.press("text:大厅").unwrap();
+    app.wait_for_within("label:/小红.*你听不到/", WAIT).unwrap();
+}
+
+#[test]
 fn shows_reconnecting_when_the_server_vanishes() {
     let server = TestServer::start();
     let mut app = server.app(server.register("小明", &server.setup_code));

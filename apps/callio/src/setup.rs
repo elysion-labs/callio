@@ -36,7 +36,7 @@ impl Saved {
         Some(Self {
             server: ServerAddress {
                 host: Storage::get_item("server")?,
-                fingerprint: Storage::get_item("fingerprint")?.parse().ok()?,
+                fingerprint: Self::last_server()?,
             },
             name: Storage::get_item("server-name")?,
             token: Token(from_hex(&Storage::get_item("token")?)?),
@@ -53,6 +53,11 @@ impl Saved {
             // Losing it costs only signing in again.
             let _ = Storage::set_item(key, value.as_str());
         }
+    }
+
+    /// The server of the last sign-in, also after signing out.
+    pub(crate) fn last_server() -> Option<Fingerprint> {
+        Storage::get_item("fingerprint")?.parse().ok()
     }
 
     /// Forgets the account but not the server.

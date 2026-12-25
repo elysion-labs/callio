@@ -497,7 +497,7 @@ impl Session {
             return;
         }
         session.run(async move {
-            let last = Saved::load().map(|saved| saved.server.fingerprint);
+            let last = Saved::last_server();
             let Some((saved, account)) = session.setup.enter().await else {
                 return;
             };
