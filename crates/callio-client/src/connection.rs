@@ -70,8 +70,15 @@ enum Transfer {
 struct Session {
     connection: Connection,
     me: u32,
-    /// The room the server put this client into.
-    confirmed: Cell<Option<u32>>,
+    /// The room where the server last showed this client.
+    placed: Cell<Option<u32>>,
+    /// Where this client asked to be, until the server answers. There is one request at a
+    /// time, because rooms that were sent before an answer look the same as the answer.
+    moving: Cell<Option<Option<u32>>>,
+    /// Tells that `moving` ended.
+    moved: Notify,
+    /// The room whose voice runs.
+    linked: Cell<Option<u32>>,
     /// The others in that room: accounts by sender.
     speakers: RefCell<BTreeMap<u32, u32>>,
     transfers: RefCell<JoinSet<Transfer>>,
@@ -96,6 +103,18 @@ pub(crate) struct Connector {
 }
 
 impl Session {
+    /// The server answered the last request to enter or leave.
+    fn arrived(&self) {
+        self.moving.set(None);
+        self.moved.notify_one();
+    }
+
+    /// Forgets the room whose voice ran.
+    fn unlink(&self) {
+        self.linked.set(None);
+        self.speakers.take();
+    }
+
     fn start(&self, transfer: impl Future<Output = Transfer> + Send + 'static) {
         self.transfers.borrow_mut().spawn(transfer);
         self.started.notify_one();
@@ -269,7 +288,10 @@ impl Connector {
         let session = Session {
             connection: connection.clone(),
             me: welcome.sender,
-            confirmed: Cell::new(None),
+            placed: Cell::new(None),
+            moving: Cell::new(None),
+            moved: Notify::new(),
+            linked: Cell::new(None),
             speakers: RefCell::default(),
             transfers: RefCell::default(),
             started: Notify::new(),
@@ -352,20 +374,26 @@ impl Connector {
                 .send(&ClientMessage::SetPresence(presence))
                 .await?;
         }
-        if let Some(room) = self.wanted.get() {
-            control_out.send(&ClientMessage::Join { room }).await?;
-        }
-        while let Some(request) = requests.recv().await {
+        loop {
+            if let Some(message) = self.next_move(session) {
+                control_out.send(&message).await?;
+            }
+            let request = tokio::select! {
+                request = requests.recv() => request,
+                () = session.moved.notified() => continue,
+            };
+            let Some(request) = request else {
+                return Ok(());
+            };
             let message = match request {
                 Request::Join(room) => {
                     self.want(room);
-                    ClientMessage::Join { room }
+                    continue;
                 }
                 Request::Leave => {
                     self.left();
-                    session.confirmed.set(None);
-                    session.speakers.take();
-                    ClientMessage::Leave
+                    session.unlink();
+                    continue;
                 }
                 Request::Muted(_) | Request::Deafened(_) => {
                     self.remember(&request);
@@ -392,7 +420,16 @@ impl Connector {
                 return Ok(());
             }
         }
-        Ok(())
+    }
+
+    /// What to ask so that this client gets where the user wants it.
+    fn next_move(&self, session: &Session) -> Option<ClientMessage> {
+        let wanted = self.wanted.get();
+        if session.moving.get().is_some() || session.placed.get() == wanted {
+            return None;
+        }
+        session.moving.set(Some(wanted));
+        Some(wanted.map_or(ClientMessage::Leave, |room| ClientMessage::Join { room }))
     }
 
     fn handle(&self, message: ServerMessage, session: &Session) {
@@ -462,19 +499,20 @@ impl Connector {
                 }
             }
             ServerMessage::Error { code } => {
-                let entering = self.wanted.get() != session.confirmed.get();
-                if entering && matches!(code, ErrorCode::RoomFull | ErrorCode::NoSuchRoom) {
-                    // The server kept this client where it was.
-                    match session.confirmed.get() {
-                        Some(room) => {
-                            self.wanted.set(Some(room));
-                            update(&self.shared, |s| {
-                                s.room = Some(room);
-                                s.joined = true;
-                            });
+                if let Some(Some(target)) = session.moving.get()
+                    && matches!(code, ErrorCode::RoomFull | ErrorCode::NoSuchRoom)
+                {
+                    session.arrived();
+                    // Otherwise the user already wants something else.
+                    if self.wanted.get() == Some(target) {
+                        // The server kept this client where it was.
+                        match session.linked.get() {
+                            Some(room) => self.want(room),
+                            None => self.left(),
                         }
-                        None => self.left(),
                     }
+                    let rooms = self.shared.borrow().rooms.clone();
+                    self.show(rooms, session);
                 }
                 self.report(Problem::Refused(code));
             }
@@ -494,12 +532,20 @@ impl Connector {
         let inside = rooms
             .iter()
             .find(|room| room.members.iter().any(|m| m.sender == session.me));
+        let placed = inside.map(|room| room.id);
+        session.placed.set(placed);
+        if session.moving.get() == Some(placed) {
+            session.arrived();
+        }
         let wanted = self.wanted.get();
+        let settled = session.moving.get().is_none();
+        let joined = settled && placed.is_some() && placed == wanted;
         match inside {
-            Some(room) if Some(room.id) == wanted => {
-                let new = session.confirmed.replace(wanted) != wanted;
+            Some(room) if joined => {
+                let new = session.linked.get() != placed;
                 if new {
-                    session.speakers.take();
+                    session.unlink();
+                    session.linked.set(placed);
                     self.tell(voice::Command::Active(true));
                     self.tell(voice::Command::Link(Some(VoiceLink {
                         connection: session.connection.clone(),
@@ -524,18 +570,23 @@ impl Connector {
                     }
                 }
             }
-            // Still in the last room, on the way to another.
-            Some(room) => session.confirmed.set(Some(room.id)),
-            None => {
+            // Still in the last room, on the way to another, which may be full.
+            Some(room) if session.linked.get() == placed => {
+                self.hear(room, session);
+            }
+            _ => {
                 let gone = wanted.is_some_and(|id| rooms.iter().all(|room| room.id != id));
-                let removed = wanted.is_some() && session.confirmed.take() == wanted;
+                let linked = session.linked.get();
+                let removed = settled && linked.is_some() && linked == wanted;
+                if linked.is_some() {
+                    session.unlink();
+                    self.tell(voice::Command::Link(None));
+                }
                 if gone || removed {
-                    session.speakers.take();
                     self.left();
                 }
             }
         }
-        let joined = wanted.is_some() && inside.map(|room| room.id) == wanted;
         update(&self.shared, |s| {
             s.joined = joined;
             s.rooms = rooms;

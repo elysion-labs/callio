@@ -173,6 +173,20 @@ async fn until_level(audio: &FakeBackend, what: &str, wanted: impl Fn(f32) -> bo
     }
 }
 
+/// Like [`until_level`], but ignores what was played before the devices closed.
+async fn until_playing(audio: &FakeBackend, what: &str, wanted: bool) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let before = audio.played();
+        // Longer than what `level` looks at.
+        sleep(Duration::from_millis(200)).await;
+        if (audio.played() != before && LOUD(level(audio))) == wanted {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what}");
+    }
+}
+
 const LOUD: fn(f32) -> bool = |level| level > 0.02;
 const SILENT: fn(f32) -> bool = |level| level < 0.001;
 
@@ -218,6 +232,49 @@ async fn two_clients_hear_each_other_and_mute_works() {
 
     alice.shutdown();
     until(&bob, "alice left", |s| members(s).count() == 1).await;
+}
+
+/// Commands that follow each other before the server answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn entering_and_leaving_at_once_ends_where_the_user_wants() {
+    let server = TestServer::start();
+    let audio = [440.0, 0.0].map(|tone| Arc::new(FakeBackend::new(tone)));
+    let alice = server.client("alice", &audio[0]).await;
+    let bob = server.client("bob", &audio[1]).await;
+    alice.command(Command::Join(HALL));
+    let alice_id = until(&alice, "in", |s| s.joined).await.me.unwrap();
+    let bob_id = until(&bob, "online", |s| s.me.is_some()).await.me.unwrap();
+
+    for _ in 0..3 {
+        // Out in the end, and able to enter again.
+        bob.command(Command::Join(HALL));
+        bob.command(Command::Leave);
+        sleep(Duration::from_millis(300)).await;
+        until(&alice, "bob is out", |s| members(s).count() == 1).await;
+        assert_eq!(bob.subscribe().borrow().room, None);
+
+        // In in the end.
+        for command in [Command::Join(HALL), Command::Leave, Command::Join(HALL)] {
+            bob.command(command);
+        }
+        until_playing(&audio[1], "bob hears alice", true).await;
+        // From inside the room too.
+        for command in [Command::Leave, Command::Join(HALL)] {
+            bob.command(command);
+        }
+        sleep(Duration::from_millis(300)).await;
+        until(&bob, "still in", |s| {
+            s.joined && members(s).any(|m| m.sender == alice_id)
+        })
+        .await;
+        until(&alice, "bob is in", |s| {
+            members(s).any(|m| m.sender == bob_id)
+        })
+        .await;
+        until_playing(&audio[1], "bob still hears alice", true).await;
+        bob.command(Command::Leave);
+        until_playing(&audio[1], "silence outside", false).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -433,6 +490,15 @@ async fn rooms_can_be_made_filled_and_removed() {
     })
     .await;
     assert_eq!((back.room, back.joined), (Some(HALL), true));
+    // Refused, but the user already turned back.
+    for command in [Command::Join(id), Command::Leave, Command::Join(HALL)] {
+        bob.command(command);
+    }
+    sleep(Duration::from_millis(300)).await;
+    until(&bob, "back in the hall", |s| {
+        s.joined && s.room == Some(HALL) && members(s).any(|m| Some(m.sender) == s.me)
+    })
+    .await;
     bob.command(Command::DeleteRoom(id));
     let denied = Problem::Refused(ErrorCode::NotAllowed);
     until(&bob, "not allowed", |s| {
