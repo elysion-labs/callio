@@ -4,7 +4,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{Arc, mpsc as std_mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use bytes::Bytes;
@@ -23,10 +23,11 @@ use tracing::debug;
 
 use crate::{
     Avatars, ClientConfig, ConnectionState, Event, Invite, Link, NewPassword, Played, Problem,
-    ServerAddress, Shared, Shown, SignInError, Snapshot, Token,
+    Sent, ServerAddress, Shared, SignInError, Snapshot, Token,
     effect::Effect,
-    emoji::Emoji,
+    emoji::{Applause, Emoji},
     greeting::{Greeted, Welcome, greet},
+    impact,
     sound::Sound,
     update,
     voice::{self, VoiceLink},
@@ -35,6 +36,8 @@ use crate::{
 /// The server sends something every two seconds. Waiting for QUIC's own timeout of 15
 /// seconds would make every interruption that long.
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Emoji that are kept for the interface, which may miss some snapshots.
+const RECENT_EMOJIS: usize = 16;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 const FIRST_DELAY: Duration = Duration::from_millis(250);
 const MAX_DELAY: Duration = Duration::from_secs(10);
@@ -82,6 +85,7 @@ struct Session {
     linked: Cell<Option<u32>>,
     /// The others in that room: accounts by sender.
     speakers: RefCell<BTreeMap<u32, u32>>,
+    applause: RefCell<Applause>,
     transfers: RefCell<JoinSet<Transfer>>,
     /// Tells that `transfers` is no longer empty.
     started: Notify,
@@ -294,12 +298,14 @@ impl Connector {
             moved: Notify::new(),
             linked: Cell::new(None),
             speakers: RefCell::default(),
+            applause: RefCell::default(),
             transfers: RefCell::default(),
             started: Notify::new(),
             asked: RefCell::default(),
         };
         update(&self.shared, |s| {
             s.connection = ConnectionState::Online;
+            s.throws = false;
             s.me = Some(session.me);
             s.account = Some(welcome.account);
         });
@@ -329,6 +335,15 @@ impl Connector {
                 match timeout(SILENCE_TIMEOUT, ControlReceiver::new(stream).recv()).await {
                     Ok(Ok(Some(Notice::Version(version)))) => {
                         update(&self.shared, |s| s.server_version = Some(version));
+                    }
+                    Ok(Ok(Some(Notice::PassesThrows))) => {
+                        update(&self.shared, |s| s.throws = true);
+                    }
+                    Ok(Ok(Some(Notice::Thrown { from, to, emoji }))) => {
+                        // A newer client may throw what this one does not have.
+                        if let Some(emoji) = Emoji::numbered(emoji) {
+                            self.thrown((from, to), emoji, &session);
+                        }
                     }
                     // Perhaps a newer server says something new.
                     _ => debug!("a notice is not understood"),
@@ -498,8 +513,12 @@ impl Connector {
                     let event = self.event(Played { sender, effect });
                     update(&self.shared, |s| s.effect = Some(event));
                 } else if let Some(emoji) = Emoji::numbered(effect) {
-                    let event = self.event(Shown { sender, emoji });
-                    update(&self.shared, |s| s.emoji = Some(event));
+                    self.sent(Sent {
+                        from: sender,
+                        to: None,
+                        emoji,
+                        high_five: false,
+                    });
                 }
             }
             ServerMessage::Error { code } => {
@@ -522,6 +541,44 @@ impl Connector {
             }
             ServerMessage::Greeting(_) | ServerMessage::Welcome { .. } => {}
         }
+    }
+
+    /// Something flies from one to the other.
+    fn thrown(&self, (from, to): (u32, u32), emoji: Emoji, session: &Session) {
+        let high_five = emoji == Emoji::Clap
+            && session
+                .applause
+                .borrow_mut()
+                .answers(from, to, Instant::now());
+        self.sent(Sent {
+            from,
+            to: Some(to),
+            emoji,
+            high_five,
+        });
+        if emoji.hits() {
+            let voice = self.voice.clone();
+            // Making the sound takes too long for the threads of a call.
+            spawn_blocking(move || {
+                let samples = if high_five {
+                    impact::high_five()
+                } else {
+                    impact::samples(emoji)
+                };
+                let sender = from;
+                let _ = voice.send(voice::Command::Effect { sender, samples });
+            });
+        }
+    }
+
+    fn sent(&self, sent: Sent) {
+        let event = self.event(sent);
+        update(&self.shared, |s| {
+            if s.emojis.len() == RECENT_EMOJIS {
+                s.emojis.remove(0);
+            }
+            s.emojis.push(event);
+        });
     }
 
     /// Takes over the rooms, and starts or ends the voice with them.

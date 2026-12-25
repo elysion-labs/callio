@@ -3,7 +3,8 @@
 //! `LINK` is an invite, or `callio://HOST:PORT/#FINGERPRINT`. The password comes from
 //! `CALLIO_PASSWORD`. `--new` creates the account.
 //!
-//! Type `m` to mute or unmute, `e NUMBER` to show an emoji, `d` to list the devices,
+//! Type `m` to mute or unmute, `e NUMBER` to show an emoji, `t NUMBER` to
+//! throw one at who threw last or at someone in the room, `d` to list the devices,
 //! `i ID` or `o ID` to choose one, and `q` to quit.
 
 use std::{collections::HashMap, env, io, sync::Arc, thread};
@@ -107,14 +108,30 @@ async fn main() -> anyhow::Result<()> {
                     "d" => println!("{:#?}", snapshots.borrow().audio.devices),
                     "i" => selection.input = id,
                     "o" => selection.output = id,
-                    "e" => {
+                    "e" | "t" => {
                         let number = id.and_then(|id| id.parse().ok()).unwrap_or(0);
                         match Emoji::ALL.get::<usize>(number) {
-                            Some(emoji) => client.command(Command::SendEmoji(*emoji)),
+                            Some(emoji) if key == "e" => {
+                                client.command(Command::SendEmoji(*emoji));
+                            }
+                            Some(&emoji) => {
+                                let other = {
+                                    let s = snapshots.borrow();
+                                    let mut members = s.current().into_iter().flat_map(|r| &r.members);
+                                    let first = members.find(|m| Some(m.sender) != s.me);
+                                    // Back at who threw last, for a high five.
+                                    let mut sent = s.emojis.iter().rev().map(|e| e.value);
+                                    let thrower = sent.find(|sent| sent.to == s.me);
+                                    thrower.map(|sent| sent.from).or(first.map(|m| m.sender))
+                                };
+                                if let Some(to) = other {
+                                    client.command(Command::Throw { to, emoji });
+                                }
+                            }
                             None => println!("0 to {}", Emoji::ALL.len() - 1),
                         }
                     }
-                    _ => println!("m, d, e NUMBER, i ID, o ID or q"),
+                    _ => println!("m, d, e NUMBER, t NUMBER, i ID, o ID or q"),
                 }
                 if matches!(key, "i" | "o") {
                     client.command(Command::SelectAudio(selection.clone()));

@@ -26,7 +26,7 @@ const SPEAKING: Duration = Duration::from_millis(300);
 /// A client that sent nothing during this many rounds of link quality is gone. A living
 /// one confirms each round, and gives the connection up itself before this.
 const SILENT_ROUNDS: u8 = 3;
-/// Sound effects of one client that come faster than this are dropped.
+/// Sound effects and emoji of one client that come faster than this are dropped.
 const EFFECT_GAP: Duration = Duration::from_millis(250);
 
 pub(crate) struct State {
@@ -97,6 +97,15 @@ impl Peer {
         if self.silent >= SILENT_ROUNDS {
             self.connection.close(1_u32.into(), b"silent");
         }
+    }
+
+    /// Whether this client may play or show something to its room now.
+    fn may_play(&mut self) -> bool {
+        let may = self.last_effect.is_none_or(|t| t.elapsed() >= EFFECT_GAP);
+        if may {
+            self.last_effect = Some(Instant::now());
+        }
+        may
     }
 
     /// Link quality since the last call. Loss covers packets the server sent.
@@ -484,13 +493,28 @@ impl State {
             return;
         };
         let Some(room) = peer.room else { return };
-        if peer.last_effect.is_some_and(|t| t.elapsed() < EFFECT_GAP) {
+        if !peer.may_play() {
             return;
         }
-        peer.last_effect = Some(Instant::now());
         for (_, peer) in inner.members(room) {
             peer.offer(ServerMessage::Effect { sender, effect });
         }
+    }
+
+    /// Everyone in the sender's room, the sender too, when it may throw something at `to`
+    /// now.
+    pub(crate) fn throw(&self, sender: u32, to: u32) -> Vec<Connection> {
+        let mut inner = self.lock();
+        let target = inner.peers.get(&to).and_then(|peer| peer.room);
+        let thrower = inner.peers.get_mut(&sender);
+        let Some((room, peer)) = target.zip(thrower) else {
+            return Vec::new();
+        };
+        if peer.room != Some(room) || sender == to || !peer.may_play() {
+            return Vec::new();
+        }
+        let members = inner.members(room);
+        members.map(|(_, peer)| peer.connection.clone()).collect()
     }
 
     /// Tells every client who speaks in the rooms it can see, when that changed.

@@ -1,16 +1,35 @@
 //! The running call: who is there and how good their link is.
 
-use callio_client::{ConnectionState, Member};
+use callio_client::{ConnectionState, Emoji, Member};
 use nsh_core::prelude::*;
 
-use super::{effects::face, emojis, grid, header, notices, role_icon, role_name};
+use super::{
+    effects::face,
+    emojis::{self, Dragged},
+    grid, header, notices, role_icon, role_name,
+    stage::stain,
+};
 use crate::{
-    session::{Dialog, OnAvatar, Page, Session},
-    ui::{self, Icon, motion},
+    session::{Dialog, ON_AVATAR_MS, OnAvatar, Page, Session},
+    ui::{self, Art, Icon, motion},
 };
 
 /// Round trips over this many milliseconds make a conversation awkward.
 const SLOW_LINK: u32 = 200;
+/// The side of an avatar in the room.
+const AVATAR: f32 = 58.0;
+
+/// How far what hits an avatar moves it, and how often.
+fn force(emoji: Emoji) -> (f32, u8) {
+    match emoji {
+        Emoji::Bomb | Emoji::Lightning => (11.0, 3),
+        Emoji::Hammer => (9.0, 2),
+        Emoji::Firecracker => (4.0, 4),
+        Emoji::Slipper | Emoji::Pie | Emoji::Splash => (8.0, 1),
+        Emoji::Tomato | Emoji::Egg | Emoji::Poo | Emoji::Snow => (6.0, 1),
+        _ => (2.0, 1),
+    }
+}
 
 pub(crate) fn room(session: Session) -> AnyElement {
     let members = computed(move || {
@@ -90,8 +109,9 @@ fn tile(session: Session, member: ReadSignal<Member>) -> impl IntoElement {
     let silenced = move || session.hearing(user).silenced;
     let role = computed(move || member.with(|m| m.account.role));
     let slow = move || link.get().is_some_and(|link| link.rtt_ms > SLOW_LINK);
+    let me = move || session.snapshot(|s| s.me == Some(sender));
     let name = move || {
-        let me = session.snapshot(|s| s.me == Some(sender));
+        let me = me();
         let name = member.with(|m| m.account.name.clone());
         if me { format!("{name}（我）") } else { name }
     };
@@ -104,6 +124,8 @@ fn tile(session: Session, member: ReadSignal<Member>) -> impl IntoElement {
         None => "测量中".to_owned(),
     };
     let shown = computed(move || session.on_avatar(sender));
+    // What a press throws at them.
+    let aim = move || session.in_hand().filter(|_| !me());
     let label = move || {
         let mut parts = vec![name()];
         if role_icon(role.get()).is_some() {
@@ -126,9 +148,17 @@ fn tile(session: Session, member: ReadSignal<Member>) -> impl IntoElement {
             Some((_, OnAvatar::Emoji(emoji))) => {
                 parts.push(format!("刚发了{}", emojis::name(emoji)));
             }
+            Some((_, OnAvatar::Hit(emoji))) => {
+                let verb = if emoji.hits() { "中了" } else { "收到" };
+                parts.push(format!("{verb}{}", emojis::name(emoji)));
+            }
+            Some((_, OnAvatar::HighFive)) => parts.push("刚击了掌".to_owned()),
             None => {}
         }
         parts.push(quality());
+        if let Some(emoji) = aim() {
+            parts.push(format!("按下扔{}", emojis::name(emoji)));
+        }
         parts.join("，")
     };
     let states = view()
@@ -143,70 +173,111 @@ fn tile(session: Session, member: ReadSignal<Member>) -> impl IntoElement {
             move || speaking.get() && !muted(),
             || motion::pop(view().child(ui::icon(Icon::Speaking, 22.0))),
         ));
-    ui::tile(
+    let dragged_over = signal(false);
+    let tile = ui::tile(
         label,
         move || speaking.get(),
-        move || session.open(Dialog::Person(sender)),
-    )
-    .items_center()
-    .justify_center()
-    .gap_1()
-    .child(
-        view()
-            .mb_1()
-            .child(
-                ui::avatar(
-                    58.0,
-                    move || member.with(|m| m.account.name.clone()),
-                    move || session.picture(member.with(|m| m.account.avatar)),
+        move || match untracked(aim) {
+            Some(emoji) => session.throw(sender, emoji),
+            None => session.open(Dialog::Person(sender)),
+        },
+    );
+    let place = element_ref();
+    session.set_avatar(sender, place);
+    let body = motion();
+    effect(move || match shown.get() {
+        Some((_, OnAvatar::Hit(emoji))) => {
+            let (distance, times) = force(emoji);
+            motion::shake(&body, distance, times);
+        }
+        Some((_, OnAvatar::HighFive)) => motion::shake(&body, 3.0, 1),
+        _ => {}
+    });
+    let tile = ui::aimed(tile, move || dragged_over.get())
+        .items_center()
+        .justify_center()
+        .gap_1()
+        .child(
+            view()
+                .element_ref(&place)
+                .bind_motion(&body)
+                .mb_1()
+                .child(
+                    ui::avatar(
+                        AVATAR,
+                        move || member.with(|m| m.account.name.clone()),
+                        move || session.picture(member.with(|m| m.account.avatar)),
+                    )
+                    .style_when(silenced, |s| s.opacity(0.45)),
                 )
-                .style_when(silenced, |s| s.opacity(0.45)),
-            )
-            .child(dynamic(move || {
-                let badge = view().absolute();
-                shown.get().map(|(_, shown)| match shown {
-                    OnAvatar::Effect(effect) => motion::pop(
-                        badge
-                            .right(px(-14.0))
-                            .bottom(px(-6.0))
-                            .child(ui::icon(face(effect).0, 34.0)),
-                    ),
-                    OnAvatar::Emoji(emoji) => motion::burst(
-                        badge
-                            .right(px(-22.0))
-                            .bottom(px(-8.0))
-                            .child(ui::emoji(emoji, 44.0)),
-                    ),
-                })
-            })),
-    )
-    .child(
-        ui::body(text(name))
-            .max_w(relative(1.0))
-            .font_weight(FontWeight::MEDIUM)
-            .number_of_lines(1),
-    )
-    .child(
-        view()
-            .flex_row()
-            .items_center()
-            .child(ui::icon_of(
-                move || match (offline(), slow()) {
-                    (true, _) => Icon::SignalOff,
-                    (false, true) => Icon::SignalSlow,
-                    (false, false) => Icon::Signal,
-                },
-                20.0,
-            ))
-            .child(
-                text(quality)
-                    .text_xs()
-                    .tabular_nums()
-                    .text_color(move || if slow() { ui::warning() } else { ui::muted() }),
-            ),
-    )
-    .child(view().absolute().top_2().left_2().child(dynamic(move || {
-        role_icon(role.get()).map(|shape| ui::icon(shape, 22.0))
-    })))
-    .child(states)
+                .child(dynamic(move || {
+                    let badge = view().absolute();
+                    // The stage shows what moves. Without it, the emoji stands here.
+                    let still = |drawing| {
+                        let badge = view().absolute().right(px(-22.0)).bottom(px(-8.0));
+                        reduce_motion().then(|| badge.child(ui::art(drawing, 44.0)))
+                    };
+                    shown.get().and_then(|(_, shown)| match shown {
+                        OnAvatar::Effect(effect) => Some(motion::pop(
+                            badge
+                                .right(px(-14.0))
+                                .bottom(px(-6.0))
+                                .child(ui::icon(face(effect).0, 34.0)),
+                        )),
+                        OnAvatar::Emoji(emoji) => still(Art::Emoji(emoji)),
+                        OnAvatar::HighFive => still(Art::Hand),
+                        OnAvatar::Hit(emoji) => match stain(emoji) {
+                            Some((drawing, size)) => {
+                                let inset = px((AVATAR - size) / 2.0);
+                                let stain = badge.left(inset).top(inset);
+                                let stain = stain.child(ui::art(drawing, size));
+                                Some(motion::stick(stain, ON_AVATAR_MS))
+                            }
+                            None => still(Art::Emoji(emoji)),
+                        },
+                    })
+                })),
+        )
+        .child(
+            ui::body(text(name))
+                .max_w(relative(1.0))
+                .font_weight(FontWeight::MEDIUM)
+                .number_of_lines(1),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .child(ui::icon_of(
+                    move || match (offline(), slow()) {
+                        (true, _) => Icon::SignalOff,
+                        (false, true) => Icon::SignalSlow,
+                        (false, false) => Icon::Signal,
+                    },
+                    20.0,
+                ))
+                .child(
+                    text(quality)
+                        .text_xs()
+                        .tabular_nums()
+                        .text_color(move || if slow() { ui::warning() } else { ui::muted() }),
+                ),
+        )
+        .child(view().absolute().top_2().left_2().child(dynamic(move || {
+            role_icon(role.get()).map(|shape| ui::icon(shape, 22.0))
+        })))
+        .child(states);
+    view()
+        .child(tile)
+        .can_drop(move |value: &DragValue| {
+            value.downcast_ref::<Dragged>().is_some() && untracked(aim).is_some()
+        })
+        .on_drag_enter(move |_: &DragEvent| dragged_over.set(true))
+        .on_drag_leave(move |_: &DragEvent| dragged_over.set(false))
+        .on_drop(move |_: &DragEvent| {
+            dragged_over.set(false);
+            if let Some(emoji) = untracked(aim) {
+                session.throw(sender, emoji);
+            }
+        })
 }

@@ -758,10 +758,13 @@ async fn effects_play_to_everyone_in_the_room_who_wants_them() {
 
     // An emoji shows without a sound.
     alice.command(Command::SendEmoji(Emoji::Joy));
-    let shown = until(&bob, "the emoji shows", |s| s.emoji.is_some()).await;
-    let emoji = shown.emoji.as_ref().unwrap().value;
-    assert_eq!((emoji.sender, emoji.emoji), (sender, Emoji::Joy));
-    assert_eq!(eve.subscribe().borrow().emoji, None, "not in the room");
+    let shown = until(&bob, "the emoji shows", |s| !s.emojis.is_empty()).await;
+    let emoji = shown.emojis[0].value;
+    assert_eq!((emoji.from, emoji.emoji), (sender, Emoji::Joy));
+    assert!(
+        eve.subscribe().borrow().emojis.is_empty(),
+        "not in the room"
+    );
     stays_silent(&audio[1]).await;
 
     // Whoever does not want to hear someone does not hear their effects either.
@@ -781,6 +784,54 @@ async fn effects_play_to_everyone_in_the_room_who_wants_them() {
     let last = audio[0].played();
     sleep(Duration::from_millis(200)).await;
     assert_eq!(audio[0].played(), last);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_thrown_hits_with_a_sound_as_loud_as_effects() {
+    const AUDIBLE: fn(f32) -> bool = |level| level > 0.02;
+    let server = TestServer::start();
+    let audio = [(); 2].map(|()| Arc::new(FakeBackend::new(0.0)));
+    let alice = server.client("alice", &audio[0]).await;
+    let bob = server.client("bob", &audio[1]).await;
+    for client in [&alice, &bob] {
+        client.command(Command::Join(HALL));
+    }
+    let both = |s: &Snapshot| s.throws && members(s).count() == 2;
+    let a = until(&alice, "both are in", both).await.me.unwrap();
+    let b = until(&bob, "both are in", both).await.me.unwrap();
+    let last = |s: &Snapshot| s.emojis.last().map(|event| event.value);
+
+    let emoji = Emoji::Bomb;
+    alice.command(Command::Throw { to: b, emoji });
+    for (client, audio) in [(&alice, &audio[0]), (&bob, &audio[1])] {
+        let sent = last(&until(client, "a bomb", |s| last(s).is_some()).await).unwrap();
+        assert_eq!((sent.from, sent.to, sent.emoji), (a, Some(b), emoji));
+        until_level(audio, "it explodes", AUDIBLE).await;
+    }
+    until_level(&audio[1], "it ends", SILENT).await;
+
+    // The volume of the effects is theirs too.
+    let mut quiet = TONE;
+    quiet.sounds.effects = 0.0;
+    bob.command(Command::SetVoice(quiet));
+    alice.command(Command::Throw { to: b, emoji });
+    until_level(&audio[0], "alice hears it", AUDIBLE).await;
+    stays_silent(&audio[1]).await;
+
+    // Applause that is answered.
+    let emoji = Emoji::Clap;
+    alice.command(Command::Throw { to: b, emoji });
+    until(&bob, "applause", |s| {
+        last(s).is_some_and(|sent| sent.emoji == emoji && !sent.high_five)
+    })
+    .await;
+    bob.command(Command::Throw { to: a, emoji });
+    for client in [&alice, &bob] {
+        until(client, "a high five", |s| {
+            last(s).is_some_and(|sent| sent.from == b && sent.high_five)
+        })
+        .await;
+    }
 }
 
 /// Watches for longer than a sound takes to start.

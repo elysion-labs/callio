@@ -5,7 +5,9 @@ mod connection;
 mod effect;
 mod emoji;
 mod greeting;
+mod impact;
 mod sound;
+mod synth;
 mod voice;
 
 use std::{
@@ -155,6 +157,14 @@ pub enum Command {
     PlayEffect(Effect),
     /// Show an emoji to everyone in the room, this client too.
     SendEmoji(Emoji),
+    /// Throw an emoji at someone in the room. Everyone there sees it, and hears it hit
+    /// when it [is special](Emoji::hits). Only when [`Snapshot::throws`].
+    Throw {
+        /// At whom, by sender.
+        to: u32,
+        /// Which one.
+        emoji: Emoji,
+    },
     /// Set someone's volume, from 0 to 2.
     SetVolume {
         /// Whose account.
@@ -295,13 +305,17 @@ pub struct Played {
     pub effect: Effect,
 }
 
-/// An emoji that someone shows.
+/// An emoji that someone sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Shown {
-    /// Who shows it.
-    pub sender: u32,
+pub struct Sent {
+    /// Who sends it.
+    pub from: u32,
+    /// At whom it is thrown.
+    pub to: Option<u32>,
     /// Which one.
     pub emoji: Emoji,
+    /// It answers the applause of the other in time: they give each other a high five.
+    pub high_five: bool,
 }
 
 /// The password that an account got.
@@ -349,8 +363,10 @@ pub struct Snapshot {
     pub password_changed: Option<Event<()>>,
     /// The last sound effect in this client's room.
     pub effect: Option<Event<Played>>,
-    /// The last emoji in this client's room.
-    pub emoji: Option<Event<Shown>>,
+    /// The last few emoji in this client's room, the newest last.
+    pub emojis: Vec<Event<Sent>>,
+    /// The server passes on what people throw at each other.
+    pub throws: bool,
     /// The microphone is not sent.
     pub muted: bool,
     /// The others are not played.
@@ -483,6 +499,12 @@ impl Client {
             Command::SendEmoji(emoji) => self.send(ClientMessage::PlayEffect {
                 effect: emoji.number(),
             }),
+            Command::Throw { to, emoji } => {
+                if self.snapshot.borrow().throws {
+                    let emoji = emoji.number();
+                    self.send(ClientMessage::Throw { to, emoji });
+                }
+            }
             Command::ListPeople => self.send(ClientMessage::ListPeople),
             Command::Kick(sender) => self.send(ClientMessage::Kick { sender }),
             Command::RemoveAccount(user) => self.send(ClientMessage::RemoveAccount { user }),

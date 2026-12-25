@@ -487,6 +487,36 @@ async fn the_server_tells_its_version() {
 }
 
 #[tokio::test]
+async fn what_someone_throws_is_told_to_the_room() {
+    async fn notice(client: &Client) -> Option<Notice> {
+        let stream = timeout(QUIET, client.connection.accept_uni()).await.ok()?;
+        ControlReceiver::new(stream.unwrap()).recv().await.unwrap()
+    }
+    let server = start(true);
+    let owner = Client::owner(&server).await;
+    let mut alice = Client::guest(&server, "alice").await;
+    let bob = Client::guest(&server, "bob").await;
+    for client in [&owner, &alice, &bob] {
+        assert!(matches!(notice(client).await, Some(Notice::Version(_))));
+        assert_eq!(notice(client).await, Some(Notice::PassesThrows));
+    }
+    let (from, to) = (alice.sender, bob.sender);
+    // Nobody else is where the owner is, and nobody hits themselves.
+    for to in [owner.sender, from, u32::MAX] {
+        alice.send(ClientMessage::Throw { to, emoji: 1 }).await;
+    }
+    for emoji in [2, 3] {
+        alice.send(ClientMessage::Throw { to, emoji }).await;
+    }
+    let thrown = Some(Notice::Thrown { from, to, emoji: 2 });
+    for client in [&alice, &bob] {
+        assert_eq!(notice(client).await, thrown);
+        assert_eq!(notice(client).await, None, "the second came too fast");
+    }
+    assert_eq!(notice(&owner).await, None);
+}
+
+#[tokio::test]
 async fn an_old_client_is_told_so() {
     let server = start(true);
     let (_endpoint, connection) = Client::dial(&server).await;

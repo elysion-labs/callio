@@ -26,7 +26,7 @@ use nsh_core::{
     prelude::*,
 };
 use nsh_engine::{EngineConfig, Root};
-use nsh_testing::{Headless, MemoryStorage, Screen};
+use nsh_testing::{DragOptions, Headless, MemoryStorage, Screen};
 use tokio::runtime::Runtime;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -329,22 +329,93 @@ fn an_emoji_shows_on_the_avatar_of_who_sent_it() {
     app.wait_for_within("text:小红", WAIT).unwrap();
 
     app.press("label:表情").unwrap();
-    app.press("text:爱心").unwrap();
+    app.press("label:爱心").unwrap();
     app.wait_for_within("label:/小明（我）.*刚发了爱心/", WAIT)
         .unwrap();
-    app.wait_for_gone("text:爱心", WAIT).unwrap();
     server.until(&friend, "a heart", |s| {
-        s.emoji.as_ref().map(|event| event.value.emoji) == Some(Emoji::Heart)
+        let last = s.emojis.last().map(|event| event.value);
+        last.is_some_and(|sent| sent.emoji == Emoji::Heart && sent.to.is_none())
     });
     friend.command(Command::SendEmoji(Emoji::Party));
     app.wait_for_within("label:/小红.*刚发了庆祝/", WAIT)
         .unwrap();
     app.wait_for_gone("label:/刚发了/", WAIT).unwrap();
 
+    // The board closes with the choice, and belongs to the room.
+    app.wait_for_gone("label:爱心", WAIT).unwrap();
     app.press("label:表情").unwrap();
-    app.wait_for("text:爱心").unwrap();
+    app.wait_for("label:爱心").unwrap();
     friend.command(Command::DeleteRoom(1));
-    app.wait_for_gone("text:爱心", WAIT).unwrap();
+    app.wait_for_gone("label:爱心", WAIT).unwrap();
+}
+
+#[test]
+fn emoji_are_thrown_at_people() {
+    let server = TestServer::start();
+    let friend = server.friend("小红", &server.setup_code, 0.0);
+    friend.command(Command::Join(1));
+    let mut app = server.app(server.register("小明", ""));
+    app.press("text:大厅").unwrap();
+    app.wait_for_within("text:小红", WAIT).unwrap();
+    let me = |s: &Snapshot| {
+        let mut members = s.rooms.iter().flat_map(|room| &room.members);
+        let me = members.find(|member| Some(member.sender) != s.me);
+        me.map(|member| member.sender)
+    };
+    let last = |s: &Snapshot| s.emojis.last().map(|event| event.value);
+
+    // One press chooses what, the next ones at whom.
+    app.press("label:表情").unwrap();
+    app.press("text:互动").unwrap();
+    app.press("text:番茄").unwrap();
+    app.press("label:/小红.*按下扔番茄/").unwrap();
+    app.wait_for_within("label:/小红.*中了番茄/", WAIT).unwrap();
+    server.until(&friend, "a tomato", |s| {
+        last(s).is_some_and(|sent| sent.emoji == Emoji::Tomato && sent.to == s.me)
+    });
+    app.press("label:放下番茄").unwrap();
+    app.wait_for_gone("label:/按下扔/", WAIT).unwrap();
+
+    // Or it is dragged there. Nobody hits themselves.
+    let middle = |app: &Headless, selector: &str| {
+        let id = app.screen().id(selector).unwrap();
+        let nodes = app.screen().layout_nodes();
+        let bounds = nodes.iter().find(|node| node.id == id).unwrap().bounds;
+        (
+            bounds.origin.x + bounds.size.width / 2.0,
+            bounds.origin.y + bounds.size.height / 2.0,
+        )
+    };
+    let drag = |app: &mut Headless, emoji: &str, onto: &str| {
+        let (from, to) = (middle(app, emoji), middle(app, onto));
+        let by = point(to.0 - from.0, to.1 - from.1);
+        let hold = DragOptions::default().hold(Duration::from_millis(700));
+        app.drag(emoji, by, hold).unwrap();
+    };
+    app.press("label:表情").unwrap();
+    app.press("text:鸡蛋").unwrap();
+    app.wait_for_gone("text:鸡蛋", WAIT).unwrap();
+    drag(&mut app, "label:放下鸡蛋", "label:/小明（我）/");
+    app.wait_for_gone("label:/中了/", WAIT).unwrap();
+    drag(&mut app, "label:放下鸡蛋", "label:/小红/");
+    app.wait_for_within("label:/小红.*中了鸡蛋/", WAIT).unwrap();
+    server.until(&friend, "an egg", |s| {
+        last(s).is_some_and(|sent| sent.emoji == Emoji::Egg)
+    });
+
+    // Applause that comes back is a high five.
+    server.until(&friend, "someone else", |s| me(s).is_some());
+    let to = me(&friend.subscribe().borrow()).unwrap();
+    app.press("label:放下鸡蛋").unwrap();
+    app.press("label:表情").unwrap();
+    app.press("text:鼓掌").unwrap();
+    app.press("label:/小红.*按下扔鼓掌/").unwrap();
+    app.wait_for_within("label:/小红.*中了鼓掌/", WAIT).unwrap();
+    let emoji = Emoji::Clap;
+    friend.command(Command::Throw { to, emoji });
+    app.wait_for_within("label:/小明（我）.*刚击了掌/", WAIT)
+        .unwrap();
+    app.wait_for("label:/小红.*刚击了掌/").unwrap();
 }
 
 #[test]

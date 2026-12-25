@@ -8,7 +8,7 @@ use std::{
 
 use callio_client::{
     Account, AudioBackend, Avatars, Client, ClientConfig, Command, ConnectionState, Effect, Emoji,
-    ErrorCode, Invite, Member, Meter, Problem, Role, Room, RoomSettings, Secret, SignInError,
+    ErrorCode, Invite, Member, Meter, Problem, Role, Room, RoomSettings, Secret, Sent, SignInError,
     Snapshot,
 };
 use nsh_core::{
@@ -21,6 +21,7 @@ use nsh_core::{
 use tokio::sync::watch;
 
 use crate::{
+    pages::acts::{Act, Scene},
     picture,
     platform::{self, CallEvent, CallService},
     preferences::{Hearing, People, Preferences, TalkMode, load_people, save_people},
@@ -31,8 +32,8 @@ use crate::{
 const TOAST_TIME: Duration = Duration::from_millis(2_600);
 /// How long it shows who played an effect.
 const EFFECT_TIME: Duration = Duration::from_millis(2_000);
-/// How long an emoji shows.
-const EMOJI_TIME: Duration = Duration::from_millis(3_000);
+/// How long it shows who sent an emoji and whom it hit, in milliseconds.
+pub(crate) const ON_AVATAR_MS: f32 = 3_000.0;
 /// Often enough for the eye.
 const METER_INTERVAL: Duration = Duration::from_millis(50);
 /// A held key opens the microphone this fast.
@@ -65,7 +66,7 @@ pub(crate) enum Dialog {
     SignOut,
     /// The board of sound effects.
     Effects,
-    /// The emoji to send.
+    /// The emoji to send or to throw.
     Emojis,
     /// Takes someone out of the room, by sender.
     Kick(u32),
@@ -78,6 +79,15 @@ pub(crate) enum Dialog {
     /// The first password that was reset with a number over this.
     NewPassword(u64),
     ChangePassword,
+}
+
+/// The parts of [`Dialog::Emojis`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shelf {
+    /// Those that float away from the user's own avatar.
+    Show,
+    /// Those that are thrown at someone.
+    Throw,
 }
 
 /// The parts of the settings.
@@ -101,8 +111,14 @@ pub(crate) struct Toast {
 /// What shows on someone's avatar for a while.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OnAvatar {
+    /// They played it.
     Effect(Effect),
+    /// They sent it.
     Emoji(Emoji),
+    /// Someone threw it at them.
+    Hit(Emoji),
+    /// They gave someone a high five.
+    HighFive,
 }
 
 /// What a running client reports.
@@ -138,6 +154,14 @@ pub(crate) struct Session {
     behind: Stored<Vec<Dialog>>,
     /// What people did just now, by sender, with the numbers of the events.
     on_avatars: Signal<BTreeMap<u32, (u64, OnAvatar)>>,
+    /// Where the avatars in the room are, by sender.
+    avatars: Stored<HashMap<u32, ElementRef>>,
+    stage: Stored<Option<ElementRef>>,
+    /// What moves on the stage.
+    scenes: Signal<Vec<Scene>>,
+    pub(crate) shelf: Signal<Shelf>,
+    /// What the next presses on people throw at them.
+    in_hand: Signal<Option<Emoji>>,
     toast: Signal<Option<Toast>>,
     toast_leaving: Signal<bool>,
     /// Counts the toasts.
@@ -170,6 +194,11 @@ impl Session {
             dialog_open: signal(false),
             behind: stored(Vec::new()),
             on_avatars: signal(BTreeMap::new()),
+            avatars: stored(HashMap::new()),
+            stage: stored(None),
+            scenes: signal(Vec::new()),
+            shelf: signal(Shelf::Show),
+            in_hand: signal(None),
             toast: signal(None),
             toast_leaving: signal(false),
             toasts: stored(0),
@@ -378,6 +407,14 @@ impl Session {
         })
     }
 
+    pub(crate) fn scenes(&self) -> Vec<Scene> {
+        self.scenes.get()
+    }
+
+    pub(crate) fn in_hand(&self) -> Option<Emoji> {
+        self.in_hand.get()
+    }
+
     pub(crate) fn toast(&self) -> Option<Toast> {
         self.toast.get()
     }
@@ -408,10 +445,15 @@ impl Session {
     pub(crate) fn show(&self, page: Page) {
         self.setup.clear_problem();
         self.page.set(page);
+        self.put_down();
     }
 
     /// The Android back button. `false` leaves the app.
     pub(crate) fn go_back(&self) -> bool {
+        if self.in_hand.get_untracked().is_some() {
+            self.put_down();
+            return true;
+        }
         let page = match self.page.get_untracked() {
             Page::FindServer => Page::Welcome,
             Page::SignIn => Page::FindServer,
@@ -676,6 +718,142 @@ impl Session {
         self.close();
     }
 
+    /// Lets the next presses on people throw it.
+    pub(crate) fn take(&self, emoji: Emoji) {
+        self.close();
+        if self.can_throw() {
+            let alone = untracked(|| self.current_room()).is_none_or(|r| r.members.len() < 2);
+            if alone {
+                self.say(Icon::Members, "房间里还没有别人");
+            } else {
+                self.in_hand.set(Some(emoji));
+            }
+        }
+    }
+
+    pub(crate) fn put_down(&self) {
+        self.in_hand.set(None);
+    }
+
+    /// Throws it at someone else in the room.
+    pub(crate) fn throw(&self, to: u32, emoji: Emoji) {
+        if self.can_throw() {
+            self.command(Command::Throw { to, emoji });
+        }
+    }
+
+    /// Whether the server passes on what is thrown. Tells the user when it does not.
+    fn can_throw(&self) -> bool {
+        let (throws, online) = self
+            .snapshot
+            .with_untracked(|s| (s.throws, s.connection == ConnectionState::Online));
+        if !throws {
+            let problem = if online {
+                "服务器版本太旧，请先更新服务器"
+            } else {
+                "没有连接到服务器，请稍后再试"
+            };
+            self.say(Icon::Warning, problem);
+        }
+        throws
+    }
+
+    /// Remembers where the avatar of `sender` is, while the caller's owner lives.
+    pub(crate) fn set_avatar(&self, sender: u32, place: ElementRef) {
+        let avatars = self.avatars;
+        avatars.with(|all| all.insert(sender, place));
+        cleanup(move || {
+            avatars.with(|all| {
+                // The next page may have come before this one went.
+                if all.get(&sender) == Some(&place) {
+                    all.remove(&sender);
+                }
+            });
+        });
+    }
+
+    pub(crate) fn set_stage(&self, place: ElementRef) {
+        self.stage.replace(Some(place));
+    }
+
+    /// Shows what someone sent, and whom it hits when it does.
+    fn perform(&self, number: u64, sent: Sent) {
+        let Sent {
+            from, to, emoji, ..
+        } = sent;
+        let Some(to) = to else {
+            self.play_scene(number, Act::Rise(emoji), from, from);
+            return self.put_on_avatar(from, number, OnAvatar::Emoji(emoji));
+        };
+        let act = if sent.high_five {
+            Act::HighFive
+        } else {
+            Act::Throw(emoji)
+        };
+        self.play_scene(number, act, from, to);
+        let session = *self;
+        self.owner.get().run(|| {
+            set_timeout(Emoji::FLIGHT, move || {
+                let me = session.snapshot.with_untracked(|s| s.me);
+                if sent.high_five {
+                    session.put_on_avatar(from, number, OnAvatar::HighFive);
+                }
+                let hit = if sent.high_five {
+                    OnAvatar::HighFive
+                } else {
+                    OnAvatar::Hit(emoji)
+                };
+                session.put_on_avatar(to, number, hit);
+                if me == Some(to) || (sent.high_five && me == Some(from)) {
+                    feel(Feel::Strong);
+                }
+            });
+        });
+    }
+
+    /// Plays `act` between two avatars, where both show.
+    fn play_scene(&self, number: u64, act: Act, from: u32, to: u32) {
+        if reduce_motion() || self.page.get_untracked() != Page::Room {
+            return;
+        }
+        let places = self.avatars.with(|all| {
+            let place = |sender| all.get(&sender).copied();
+            Some((place(from)?, place(to)?))
+        });
+        let (Some((from, to)), Some(stage)) = (places, self.stage.get()) else {
+            return;
+        };
+        let (session, scenes) = (*self, self.scenes);
+        self.run(async move {
+            let Some(corner) = stage.measure().await else {
+                return;
+            };
+            let middle = async |avatar: ElementRef| {
+                let avatar = avatar.measure().await?;
+                Some((
+                    avatar.page.x.0 - corner.page.x.0 + avatar.frame.size.width.0 / 2.0,
+                    avatar.page.y.0 - corner.page.y.0 + avatar.frame.size.height.0 / 2.0,
+                ))
+            };
+            let (Some(from), Some(to)) = (middle(from).await, middle(to).await) else {
+                return;
+            };
+            let scene = Scene {
+                number,
+                act,
+                from,
+                to,
+            };
+            scenes.update(|all| all.push(scene));
+            let time = Duration::from_secs_f32(scene.time() / 1_000.0);
+            session.owner.get().run(|| {
+                set_timeout(time + Duration::from_millis(100), move || {
+                    scenes.update(|all| all.retain(|scene| scene.number != number));
+                });
+            });
+        });
+    }
+
     /// Shows something on the avatar of `sender` for a while. `number` is its event's.
     fn put_on_avatar(&self, sender: u32, number: u64, shown: OnAvatar) {
         let on_avatars = self.on_avatars;
@@ -684,7 +862,7 @@ impl Session {
         });
         let time = match shown {
             OnAvatar::Effect(_) => EFFECT_TIME,
-            OnAvatar::Emoji(_) => EMOJI_TIME,
+            _ => Duration::from_secs_f32(ON_AVATAR_MS / 1_000.0),
         };
         self.owner.get().run(|| {
             set_timeout(time, move || {
@@ -905,10 +1083,9 @@ impl Session {
             .effect
             .clone()
             .filter(|e| last.effect.as_ref().is_none_or(|l| l.number < e.number));
-        let emoji = next
-            .emoji
-            .clone()
-            .filter(|e| last.emoji.as_ref().is_none_or(|l| l.number < e.number));
+        let seen = last.emojis.last().map_or(0, |event| event.number);
+        let emojis = next.emojis.iter().filter(|event| event.number > seen);
+        let emojis: Vec<_> = emojis.map(|e| (e.number, e.value)).collect();
         let password_changed = next.password_changed.as_ref().is_some_and(|c| {
             last.password_changed
                 .as_ref()
@@ -952,9 +1129,8 @@ impl Session {
             let shown = OnAvatar::Effect(effect.value.effect);
             self.put_on_avatar(effect.value.sender, effect.number, shown);
         }
-        if let Some(emoji) = emoji {
-            let shown = OnAvatar::Emoji(emoji.value.emoji);
-            self.put_on_avatar(emoji.value.sender, emoji.number, shown);
+        for (number, sent) in emojis {
+            self.perform(number, sent);
         }
         if obsolete {
             self.close_all();

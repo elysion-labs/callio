@@ -1,7 +1,6 @@
 //! Colored Kubai icons for things and states, plain Lucide glyphs for the parts of
-//! controls, and the emoji that people send.
+//! controls.
 
-use callio_client::Emoji;
 use nsh_core::{
     element::{Image, ImageSrc},
     prelude::*,
@@ -100,34 +99,6 @@ icons! {
 /// drawing fills three quarters of `size`. The rest is room for its shadow.
 pub(crate) fn icon(icon: Icon, size: f32) -> Image {
     drawing(icon.markup(), size)
-}
-
-/// An emoji, the same on every system.
-pub(crate) fn emoji(emoji: Emoji, size: f32) -> Image {
-    macro_rules! markup {
-        ($file:literal) => {
-            include_str!(concat!("../../assets/icons/fluent-emoji/", $file, ".svg"))
-        };
-    }
-    let markup = match emoji {
-        Emoji::ThumbsUp => markup!("thumbs-up"),
-        Emoji::Heart => markup!("heart"),
-        Emoji::Joy => markup!("joy"),
-        Emoji::Love => markup!("love"),
-        Emoji::Cry => markup!("cry"),
-        Emoji::Wow => markup!("wow"),
-        Emoji::Angry => markup!("angry"),
-        Emoji::Think => markup!("think"),
-        Emoji::Sleep => markup!("sleep"),
-        Emoji::Cool => markup!("cool"),
-        Emoji::Plead => markup!("plead"),
-        Emoji::Eyes => markup!("eyes"),
-        Emoji::Wave => markup!("wave"),
-        Emoji::Clap => markup!("clap"),
-        Emoji::Party => markup!("party"),
-        Emoji::Poo => markup!("poo"),
-    };
-    drawing(markup, size)
 }
 
 fn drawing(markup: &'static str, size: f32) -> Image {

@@ -2650,6 +2650,7 @@ dependencies = [
  "callio-server",
  "callio-transport",
  "env_logger",
+ "fastrand",
  "image",
  "log",
  "ndk-context",

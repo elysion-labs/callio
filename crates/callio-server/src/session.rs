@@ -20,6 +20,9 @@ use crate::{
     store::Outcome,
 };
 
+/// A client that takes no notices must not collect them.
+const NOTICE_TIME: Duration = Duration::from_secs(5);
+
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Enough to type a password: the app keeps the connection only while it signs in.
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -94,7 +97,13 @@ async fn run(incoming: Incoming, shared: &Shared) -> anyhow::Result<()> {
     control_out.send(&welcome).await?;
     state.announce();
     // On its own, because a client may allow no such stream.
-    tokio::spawn(tell_version(connection.clone()));
+    let version = Notice::Version(env!("CARGO_PKG_VERSION").to_owned());
+    let told = connection.clone();
+    tokio::spawn(async move {
+        for notice in [version, Notice::PassesThrows] {
+            tell(told.clone(), notice).await;
+        }
+    });
 
     let requests = async {
         while let Some(message) = control_in.recv().await? {
@@ -118,6 +127,13 @@ async fn run(incoming: Incoming, shared: &Shared) -> anyhow::Result<()> {
                 ClientMessage::UseInvite { code } => shared.use_invite(&connection, user, &code),
                 ClientMessage::PlayEffect { effect } => {
                     state.play_effect(sender, effect);
+                    Ok(())
+                }
+                ClientMessage::Throw { to, emoji } => {
+                    for connection in state.throw(sender, to) {
+                        let from = sender;
+                        tokio::spawn(tell(connection, Notice::Thrown { from, to, emoji }));
+                    }
                     Ok(())
                 }
                 ClientMessage::ListPeople => state.list_people(sender),
@@ -182,14 +198,17 @@ async fn run(incoming: Incoming, shared: &Shared) -> anyhow::Result<()> {
     result
 }
 
-async fn tell_version(connection: Connection) {
-    let notice = Notice::Version(env!("CARGO_PKG_VERSION").to_owned());
-    if let Ok(stream) = connection.open_uni().await {
-        let mut stream = ControlSender::new(stream);
-        if stream.send(&notice).await.is_ok() {
-            stream.finish();
+/// Gives up on a client that does not take it in time.
+async fn tell(connection: Connection, notice: Notice) {
+    let telling = async {
+        if let Ok(stream) = connection.open_uni().await {
+            let mut stream = ControlSender::new(stream);
+            if stream.send(&notice).await.is_ok() {
+                stream.finish();
+            }
         }
-    }
+    };
+    let _ = timeout(NOTICE_TIME, telling).await;
 }
 
 async fn greet(

@@ -4,6 +4,7 @@
 use nsh_base::{ButtonElement, theme};
 use nsh_core::prelude::*;
 
+use super::emojis::{self, Dragged};
 use crate::ui::Corners;
 
 use crate::{
@@ -66,7 +67,7 @@ pub(crate) fn call_bar(session: Session, page: Memo<Page>) -> impl IntoElement {
             .child(about(session, inside, move || long() - SHORT))
             .child(mute(session))
             .child(deafen(session).ml(px(GAP)))
-            .child(only_inside(inside, emojis(session)))
+            .child(emojis(session, inside))
             .child(only_inside(inside, effects(session)))
             .child(leave(session).ml(px(GAP)))
             .child(when(manages, move || {
@@ -168,13 +169,34 @@ fn deafen(session: Session) -> ButtonElement {
     )
 }
 
-fn emojis(session: Session) -> ButtonElement {
-    ui::icon_button(
-        "表情",
-        ui::icon(Icon::Emoji, ICON),
+/// Holds what the user is about to throw, which can be dragged at someone from here. A
+/// press puts it down.
+fn emojis(session: Session, inside: Memo<bool>) -> impl IntoElement {
+    let held = computed(move || session.in_hand());
+    let button = ui::icon_button(
+        move || match held.get() {
+            Some(emoji) => format!("放下{}", emojis::name(emoji)),
+            None => "表情".to_owned(),
+        },
+        dynamic(move || {
+            let shown = held.get().map_or_else(
+                || ui::icon(Icon::Emoji, ICON).into_element(),
+                |emoji| ui::emoji(emoji, 30.0).into_element(),
+            );
+            motion::pop(view().child(shown))
+        }),
         || false,
-        move || session.open(Dialog::Emojis),
-    )
+        move || match held.get_untracked() {
+            Some(_) => session.put_down(),
+            None => session.open(Dialog::Emojis),
+        },
+    );
+    view()
+        .drag_value(DragValue::new(Dragged))
+        .drag_preview(dynamic(move || {
+            held.get().map(|emoji| ui::emoji(emoji, 48.0))
+        }))
+        .child(only_inside(inside, button))
 }
 
 fn effects(session: Session) -> ButtonElement {

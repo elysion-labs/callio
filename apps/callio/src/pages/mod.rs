@@ -1,6 +1,7 @@
 //! One file per page, and what surrounds them.
 
 mod account;
+pub(crate) mod acts;
 mod call_bar;
 mod dialogs;
 pub(crate) mod effects;
@@ -10,6 +11,7 @@ mod people;
 mod room;
 mod rooms;
 mod settings;
+mod stage;
 mod version;
 
 use callio_client::{Account, ConnectionState, Role};
@@ -45,6 +47,7 @@ pub(crate) fn shell(session: Session) -> impl IntoElement {
             ui::drag_strip,
         ))
         .child(call_bar::call_bar(session, page))
+        .child(stage::stage(session))
         .child(dialogs::host(session))
         .child(when(
             move || !session.dialog_open(),

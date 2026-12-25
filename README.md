@@ -46,7 +46,8 @@
 **一起玩**
 
 - [x] 掌声、军鼓、喇叭等 16 种音效，房间里大家都能听到
-- [x] 16 种表情，发出后从头像上弹出来
+- [x] 28 种表情，从自己的头像冒出来慢慢飘走
+- [x] 15 种互动表情，把番茄、炸弹、鸡蛋扔到别人头像上，有动画和音效；互相鼓掌会击掌
 - [x] 单独调节每个人的音量，或只对自己静音
 - [x] 头像、进出提示音、手机震动反馈
 
@@ -132,7 +133,6 @@ cd apps/callio && cargo test    # 界面测试，带真实服务器
 - [quinn](https://github.com/quinn-rs/quinn)、[Opus](https://opus-codec.org)：传输和编码
 - [RNNoise](https://github.com/xiph/rnnoise)（[nnnoiseless](https://github.com/jneem/nnnoiseless)）、[DeepFilterNet](https://github.com/Rikorose/DeepFilterNet)、WebRTC：降噪和回声消除
 - [Kubai Icons](./apps/callio/assets/icons/kubai/LICENSE)、[Lucide](./apps/callio/assets/icons/lucide/LICENSE)：图标
-- [Fluent Emoji](./apps/callio/assets/icons/fluent-emoji/LICENSE)：表情
 - README 的样式参考了 [Project AIRI](https://github.com/moeru-ai/airi)
 
 ## 许可证

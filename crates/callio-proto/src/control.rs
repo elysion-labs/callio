@@ -193,6 +193,14 @@ pub enum ClientMessage {
         /// [`OpenInvite::id`].
         id: u32,
     },
+    /// Throws an emoji at someone in the same room. Only for servers that sent
+    /// [`Notice::PassesThrows`]. They tell everyone in the room by [`Notice::Thrown`].
+    Throw {
+        /// At whom, by sender.
+        to: u32,
+        /// Which one, as in [`PlayEffect`](Self::PlayEffect).
+        emoji: u8,
+    },
 }
 
 /// A message from the server.
@@ -260,6 +268,17 @@ pub enum ServerMessage {
 pub enum Notice {
     /// The server program's version, such as `0.1.0`.
     Version(String),
+    /// This server knows [`ClientMessage::Throw`].
+    PassesThrows,
+    /// Someone in this client's room, maybe itself, threw an emoji at someone.
+    Thrown {
+        /// Who threw it.
+        from: u32,
+        /// At whom.
+        to: u32,
+        /// Which one.
+        emoji: u8,
+    },
 }
 
 /// A request on a stream of its own, answered by one [`FileReply`].

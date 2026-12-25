@@ -14,7 +14,7 @@ Android 构建需要 `ANDROID_HOME`、`ANDROID_NDK_HOME`、`JAVA_HOME`，
 
 修改 `android/java` 后运行 `sh android/build-java.sh`，并提交新的 `android/callio.jar`。
 彩色图标来自 Kubai Icons（MIT，`assets/icons/kubai/LICENSE`），名称和颜色写在 `assets/icons/kubai/import.sh`，改完运行它重新下载。
-表情来自 Fluent Emoji（MIT，`assets/icons/fluent-emoji/LICENSE`），用同目录的 `import.sh` 下载。
+表情和砸到头像上的图是为 Callio 生成的，自带透明底，存在 `assets/emoji`。换图时把 1024 以上的 PNG 放进一个文件夹，运行 `python assets/emoji/shrink.py 文件夹` 缩小。
 控件里的单色符号来自 Lucide（`assets/icons/lucide/LICENSE`）。
 
 应用图标在 `icon`，媒体控制中心的封面在 `android/res`。它们和 README 的头图都由 `docs/assets/source/art.py` 从角色原图生成，不要单独修改。

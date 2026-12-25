@@ -24,6 +24,11 @@ pub(crate) fn tile(
         })
 }
 
+/// Lights up a card while something is held over it.
+pub(crate) fn aimed(tile: ButtonElement, at: impl Fn() -> bool + 'static) -> ButtonElement {
+    tile.style_when(at, |s| s.bg(|| tokens::named("secondary-hover")))
+}
+
 /// A place where another card can come.
 pub(crate) fn plain_tile(
     shape: Icon,

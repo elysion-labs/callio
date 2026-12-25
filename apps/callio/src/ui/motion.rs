@@ -1,7 +1,7 @@
 //! Motion tokens. `DESIGN.md` lists where each is used.
 
 use nsh_core::{
-    animation::{Easing, KeyframeTiming, MotionChannel, MotionSpec},
+    animation::{Easing, Keyframe, KeyframeTiming, MotionChannel, MotionSpec},
     element::{LayoutAnimation, LayoutCurve, LayoutTransition},
     prelude::*,
 };
@@ -47,18 +47,59 @@ pub(crate) fn pop<E: Element>(element: E) -> E {
     enter(element, MotionChannel::Scale, 0.96, 1.0, BASE, 0.0)
 }
 
-/// Bursts out of something and settles. For what should catch the eye once.
-pub(crate) fn burst<E: Element>(element: E) -> E {
+/// Follows the `moves` once, evenly spread over `time_ms`, and stays where they end.
+pub(crate) fn act<E: Element>(
+    element: E,
+    delay_ms: f32,
+    time_ms: f32,
+    moves: Vec<(MotionChannel, Vec<f32>)>,
+) -> E {
+    let mut timing = KeyframeTiming::new(time_ms);
+    timing.delay_ms = delay_ms;
+    timing.easing = Easing::Linear;
+    let spec = MotionSpec::new(timing);
+    let spec = moves
+        .into_iter()
+        .fold(spec, |spec, (channel, values)| spec.values(channel, values));
+    element.bind_motion(&motion().entering(spec))
+}
+
+/// Lands on something at once, stays, and fades away before `time_ms` are over.
+pub(crate) fn stick<E: Element>(element: E, time_ms: f32) -> E {
     if reduce_motion() {
         return element;
     }
-    let mut timing = KeyframeTiming::default();
-    timing.duration_ms = SLOW;
+    let mut timing = KeyframeTiming::new(time_ms);
     timing.easing = Easing::EaseOut;
     let spec = MotionSpec::new(timing)
-        .values(MotionChannel::Opacity, [0.0, 1.0, 1.0])
-        .values(MotionChannel::Scale, [0.3, 1.2, 1.0]);
+        .values(MotionChannel::Opacity, [1.0, 1.0, 1.0, 1.0, 0.0])
+        .track(
+            MotionChannel::Scale,
+            [
+                Keyframe::at(0.0, 0.5),
+                Keyframe::at(0.04, 1.15),
+                Keyframe::at(0.09, 1.0),
+                Keyframe::at(1.0, 1.0),
+            ],
+        );
     element.bind_motion(&motion().entering(spec))
+}
+
+/// Something hit it `times` times, 220 ms apart, and moved it by `distance` points.
+pub(crate) fn shake(element: &Motion, distance: f32, times: u8) {
+    let mut timing = KeyframeTiming::new(220.0);
+    timing.easing = Easing::EaseInOut;
+    timing.iterations = Some(u32::from(times) + 1);
+    let spec = MotionSpec::new(timing)
+        .values(
+            MotionChannel::TranslateX,
+            [0.0, -1.0, 0.8, -0.5, 0.3, 0.0].map(|share| share * distance),
+        )
+        .values(
+            MotionChannel::ScaleY,
+            [1.0, 1.0 - 0.02 * distance, 1.0 + 0.01 * distance, 1.0],
+        );
+    element.play(spec);
 }
 
 fn enter<E: Element>(

@@ -1,9 +1,10 @@
+use callio_client::Emoji;
 use nsh_base::{ButtonElement, theme};
 use nsh_core::prelude::*;
 
 use super::tokens::Corners;
 
-use super::{Icon, felt, icon::chevron_right, label, motion, tokens};
+use super::{Icon, emoji as emoji_drawing, felt, icon::chevron_right, label, motion, tokens};
 
 /// What a button means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,6 +167,26 @@ pub(crate) fn pad(
         .style_when(live, |s| s.outline(px(2.0)).outline_color(tokens::success))
         .child(drawing)
         .child(text(name).text_xs().number_of_lines(1))
+}
+
+/// One of a board of emoji. A `held` one waits for whom it is thrown at.
+pub(crate) fn emoji_key(
+    emoji: Emoji,
+    name: &'static str,
+    shows_name: bool,
+    held: impl Fn() -> bool + 'static,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    key(Variant::Secondary, 0.9, on_press)
+        .h(px(if shows_name { 62.0 } else { 45.0 }))
+        .corners(px(12.0))
+        .accessibility_label(name)
+        .style_when(held, |s| s.bg(|| tokens::named("secondary-off")))
+        .child(emoji_drawing(emoji, if shows_name { 32.0 } else { 28.0 }))
+        .when(shows_name, |b| {
+            b.child(text(name).text_xs().number_of_lines(1))
+        })
+        .when(is_desktop() && !shows_name, |b| b.tooltip(text(name)))
 }
 
 /// An icon beside a title, with no key around it. At an `edge`, it lines up with the
