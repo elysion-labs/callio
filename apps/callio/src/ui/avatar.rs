@@ -41,7 +41,11 @@ pub(crate) fn editable_avatar(
     picture: impl Fn() -> Option<ImageSrc> + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let badge = 36.0;
+    let (badge, shape) = if side < 80.0 {
+        (26.0, 18.0)
+    } else {
+        (36.0, 24.0)
+    };
     let button = nsh_base::button()
         .on_press(on_press)
         .accessibility_label("更换头像")
@@ -68,7 +72,7 @@ pub(crate) fn editable_avatar(
                 .rounded_full()
                 .bg(move || theme().secondary)
                 .shadow(tokens::raised())
-                .child(icon(Icon::Picture, 24.0)),
+                .child(icon(Icon::Picture, shape)),
         );
     motion::smooth(button, motion::FAST)
 }

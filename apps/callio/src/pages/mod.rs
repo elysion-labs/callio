@@ -192,36 +192,47 @@ fn role_name(role: Role) -> &'static str {
 }
 
 /// Someone's picture and name with their role.
-fn who(session: Session, account: impl Fn() -> Account + Copy + 'static) -> impl IntoElement {
-    let role = move || account().role;
+fn who(session: Session, account: impl Fn() -> Account + Copy + 'static) -> View {
+    let picture = ui::avatar(
+        48.0,
+        move || account().name,
+        move || session.picture(account().avatar),
+    );
+    titled(
+        picture,
+        move || account().name,
+        role_line(move || account().role),
+    )
+}
+
+/// Something round with a name and a line about it at its right.
+fn titled(
+    picture: impl IntoElement,
+    name: impl Fn() -> String + 'static,
+    about: impl IntoElement,
+) -> View {
     view()
         .flex_row()
         .items_center()
         .gap_3()
         .flex_1()
         .min_w(px(0.0))
-        .child(ui::avatar(
-            48.0,
-            move || account().name,
-            move || session.picture(account().avatar),
-        ))
+        .child(picture)
         .child(
             view()
                 .flex_1()
                 .min_w(px(0.0))
-                .child(
-                    ui::heading(move || account().name)
-                        .text_lg()
-                        .number_of_lines(1),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .child(dynamic(move || {
-                            role_icon(role()).map(|shape| ui::icon(shape, 20.0))
-                        }))
-                        .child(ui::hint(move || role_name(role()))),
-                ),
+                .child(ui::heading(name).text_lg().number_of_lines(1))
+                .child(about),
         )
+}
+
+fn role_line(role: impl Fn() -> Role + Copy + 'static) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .child(dynamic(move || {
+            role_icon(role()).map(|shape| ui::icon(shape, 20.0))
+        }))
+        .child(ui::hint(move || role_name(role())))
 }

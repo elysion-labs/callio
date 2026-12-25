@@ -2,53 +2,50 @@
 
 use nsh_core::prelude::*;
 
-use super::{icon_text, role_icon, role_name};
+use super::{icon_text, role_line, titled};
 use crate::{
     session::{Dialog, Session},
     ui::{self, Icon, Variant},
 };
 
+const PICTURE: f32 = 56.0;
+
 pub(crate) fn account(session: Session) -> View {
     let account = move || session.snapshot(|s| s.account.clone().unwrap_or_default());
     let has_picture = move || account().avatar.is_some();
-    let role = move || account().role;
+    let picture = ui::editable_avatar(
+        PICTURE,
+        move || account().name,
+        move || session.picture(account().avatar),
+        move || session.pick_avatar(),
+    );
+    // As wide as the picture, so that the names line up.
+    let server = view()
+        .size(px(PICTURE))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .child(ui::icon(Icon::Server, 36.0));
     view()
         .child(
             view()
+                .flex_row()
                 .items_center()
-                .pt_2()
-                .child(ui::editable_avatar(
-                    96.0,
+                .gap_2()
+                .child(titled(
+                    picture,
                     move || account().name,
-                    move || session.picture(account().avatar),
-                    move || session.pick_avatar(),
+                    role_line(move || account().role),
                 ))
-                .child(
-                    ui::heading(move || account().name)
-                        .pt_3()
-                        .number_of_lines(1),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .child(dynamic(move || {
-                            role_icon(role()).map(|shape| ui::icon(shape, 20.0))
-                        }))
-                        .child(ui::hint(move || role_name(role()))),
-                )
                 .child(when(has_picture, move || {
                     ui::quiet_button("移除头像", move || session.remove_avatar())
                 })),
         )
-        .child(
-            view()
-                .gap_1()
-                .child(ui::label(Icon::Server, "服务器"))
-                .child(ui::hint(move || {
-                    format!("{} · {}", session.server_name(), session.server_host())
-                })),
-        )
+        .child(view().flex_row().child(titled(
+            server,
+            move || session.server_name(),
+            ui::hint(move || session.server_host()),
+        )))
         .child(
             view()
                 .flex_row()
