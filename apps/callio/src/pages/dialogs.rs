@@ -19,11 +19,10 @@ pub(crate) fn host(session: Session) -> AnyElement {
     let label = move || match session.dialog() {
         Some(Dialog::Settings) => "设置",
         Some(Dialog::Person(_)) => "成员",
-        Some(Dialog::Room(None)) => "新建房间",
-        Some(Dialog::Room(Some(_))) => "房间设置",
+        Some(Dialog::Room(_)) => "房间设置",
+        Some(Dialog::AddRoom) => "添加房间",
         Some(Dialog::DeleteRoom(_)) => "删除房间",
         Some(Dialog::Invite(_)) => "邀请朋友",
-        Some(Dialog::UseInvite) => "加入私有房间",
         Some(Dialog::SignOut) => "退出登录",
         Some(Dialog::Effects) => "音效",
         None => "",
@@ -43,9 +42,9 @@ pub(crate) fn host(session: Session) -> AnyElement {
                         Dialog::Settings => settings::settings(session),
                         Dialog::Person(sender) => person(session, sender),
                         Dialog::Room(room) => edit_room(session, room),
+                        Dialog::AddRoom => add_room(session),
                         Dialog::DeleteRoom(room) => delete_room(session, room),
                         Dialog::Invite(after) => invite(session, after),
-                        Dialog::UseInvite => use_invite(session),
                         Dialog::SignOut => sign_out(session),
                         Dialog::Effects => framed(
                             ui::modal_title("音效", move || session.close()),
@@ -73,6 +72,16 @@ fn framed(top: impl IntoElement, body: View, bottom: Option<AnyElement>) -> AnyE
         .flex_shrink(1.0)
         .min_h(px(0.0))
         .child(top)
+        .child(fitted(body, bottom))
+        .into_element()
+}
+
+/// The part of [`framed`] under the title.
+fn fitted(body: View, bottom: Option<AnyElement>) -> View {
+    view()
+        .gap_4()
+        .flex_shrink(1.0)
+        .min_h(px(0.0))
         .child(
             scroll()
                 .flex_shrink(1.0)
@@ -83,7 +92,6 @@ fn framed(top: impl IntoElement, body: View, bottom: Option<AnyElement>) -> AnyE
                 .child(body.gap_4().px(px(8.0)).py(px(4.0))),
         )
         .children(bottom)
-        .into_element()
 }
 
 fn person(session: Session, sender: u32) -> AnyElement {
@@ -214,22 +222,112 @@ fn person(session: Session, sender: u32) -> AnyElement {
     framed(top, body, None)
 }
 
-fn edit_room(session: Session, room: Option<u32>) -> AnyElement {
+/// What was entered about a room so far.
+#[derive(Clone, Copy)]
+struct RoomDraft {
+    name: Signal<String>,
+    capacity: Signal<u8>,
+    private: Signal<bool>,
+}
+
+impl RoomDraft {
+    fn new(settings: RoomSettings) -> Self {
+        Self {
+            name: signal(settings.name),
+            capacity: signal(settings.capacity),
+            private: signal(settings.private),
+        }
+    }
+}
+
+fn edit_room(session: Session, room: u32) -> AnyElement {
     let settings = untracked(|| {
         session.snapshot(|s| {
             let mut rooms = s.rooms.iter();
-            let room = rooms.find(|entry| Some(entry.id) == room);
+            let room = rooms.find(|entry| entry.id == room);
             room.map(|room| room.settings.clone())
         })
     });
-    let settings = settings.unwrap_or(RoomSettings {
+    // It was deleted meanwhile.
+    let Some(settings) = settings else {
+        return view().into_element();
+    };
+    view()
+        .gap_4()
+        .flex_shrink(1.0)
+        .min_h(px(0.0))
+        .child(ui::modal_title("房间设置", move || session.close()))
+        .child(room_form(session, Some(room), RoomDraft::new(settings)))
+        .into_element()
+}
+
+/// The two ways to get another room. Those who cannot make one only see the other.
+fn add_room(session: Session) -> AnyElement {
+    let link = signal(String::new());
+    if !untracked(|| session.role().manages()) {
+        return view()
+            .gap_4()
+            .flex_shrink(1.0)
+            .min_h(px(0.0))
+            .child(ui::modal_title("加入私有房间", move || {
+                session.close()
+            }))
+            .child(invite_form(session, link))
+            .into_element();
+    }
+    let joins = signal(false);
+    // Lives here, so that a look at the other tab loses nothing.
+    let draft = RoomDraft::new(RoomSettings {
         name: String::new(),
         capacity: CAPACITY,
         private: false,
     });
-    let name = signal(settings.name);
-    let capacity = signal(settings.capacity);
-    let private = signal(settings.private);
+    // A phone's panel grows from the lower edge: both tabs get the height of the
+    // first, or the tabs would jump away from the finger.
+    let steady = !is_desktop();
+    let height = signal(0.0_f32);
+    view()
+        .gap_4()
+        .flex_shrink(1.0)
+        .min_h(px(0.0))
+        .child(ui::modal_title("添加房间", move || session.close()))
+        .child(ui::segments(
+            "添加方式",
+            [(false, "新建"), (true, "加入私有房间")],
+            move || joins.get(),
+            move |join| {
+                dismiss_keyboard();
+                if !steady {
+                    motion::glide();
+                }
+                joins.set(join);
+            },
+        ))
+        .child(dynamic(move || {
+            let form = if joins.get() {
+                let form = invite_form(session, link);
+                form.when(steady, |v| v.h(px(height.get_untracked())))
+            } else {
+                room_form(session, None, draft).when(steady, |v| {
+                    v.on_layout(move |frame: &Bounds<Points>| {
+                        // Lower while the keyboard shows.
+                        let tallest = height.get_untracked().max(frame.size.height.0);
+                        height.set(tallest);
+                    })
+                })
+            };
+            motion::rise(form, 4.0, motion::BASE)
+        }))
+        .into_element()
+}
+
+/// Changes `room`, or makes a new one.
+fn room_form(session: Session, room: Option<u32>, draft: RoomDraft) -> View {
+    let RoomDraft {
+        name,
+        capacity,
+        private,
+    } = draft;
     let problem = signal(None::<SharedString>);
     let save = move || {
         let name = name.get_untracked().trim().to_owned();
@@ -251,11 +349,6 @@ fn edit_room(session: Session, room: Option<u32>) -> AnyElement {
             private: private.get_untracked(),
         };
         session.save_room(room, settings);
-    };
-    let title = if room.is_some() {
-        "房间设置"
-    } else {
-        "新建房间"
     };
     let done = if room.is_some() { "保存" } else { "创建" };
     let body = view()
@@ -303,11 +396,7 @@ fn edit_room(session: Session, room: Option<u32>) -> AnyElement {
                 ))
         }));
     let bottom = answers(session, Variant::Primary, done, move || untracked(save));
-    framed(
-        ui::modal_title(title, move || session.close()),
-        body,
-        Some(bottom.into_element()),
-    )
+    fitted(body, Some(bottom.into_element()))
 }
 
 fn delete_room(session: Session, room: u32) -> AnyElement {
@@ -382,8 +471,8 @@ fn invite(session: Session, after: u64) -> AnyElement {
     )
 }
 
-fn use_invite(session: Session) -> AnyElement {
-    let link = signal(String::new());
+/// Opens a private room.
+fn invite_form(session: Session, link: Signal<String>) -> View {
     let problem = signal(None::<SharedString>);
     let submit = move || {
         dismiss_keyboard();
@@ -410,11 +499,7 @@ fn use_invite(session: Session) -> AnyElement {
             submit();
         }
     });
-    framed(
-        ui::modal_title("加入私有房间", move || session.close()),
-        body,
-        Some(bottom.into_element()),
-    )
+    fitted(body, Some(bottom.into_element()))
 }
 
 /// Cancel and the action itself.
@@ -427,6 +512,8 @@ fn answers(
     view()
         .flex_row()
         .gap_3()
+        // At the lower edge where the panel is taller than this.
+        .mt(auto())
         .child(ui::button(Variant::Secondary, "取消", move || session.close()).flex_1())
         .child(ui::button(variant, action, act).flex_1())
 }

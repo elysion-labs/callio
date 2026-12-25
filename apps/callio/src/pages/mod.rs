@@ -14,7 +14,7 @@ use nsh_core::prelude::*;
 
 use crate::{
     session::{Page, Session},
-    ui::{self, Icon, Tone, Variant, motion},
+    ui::{self, Icon, Tone, motion},
 };
 
 /// The current page with the dialogs and messages over it.
@@ -180,20 +180,6 @@ fn fact(shape: Icon, name: &'static str, value: impl Fn() -> String + 'static) -
             .min_w(px(0.0))
             .number_of_lines(1),
     )
-}
-
-/// A button with an icon before its text.
-fn icon_text(
-    shape: Icon,
-    label: &'static str,
-    variant: Variant,
-    on_press: impl Fn() + 'static,
-) -> nsh_base::ButtonElement {
-    let content = [
-        ui::icon(shape, 24.0).into_element(),
-        text(label).into_element(),
-    ];
-    ui::content_button(variant, content, on_press)
 }
 
 /// The icon of people with a special role.

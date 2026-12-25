@@ -192,7 +192,7 @@ fn room_settings(session: Session) -> ButtonElement {
         || false,
         move || {
             if let Some(room) = untracked(|| session.current_room()) {
-                session.open(Dialog::Room(Some(room.id)));
+                session.open(Dialog::Room(room.id));
             }
         },
     )

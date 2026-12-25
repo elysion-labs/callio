@@ -205,11 +205,16 @@ fn an_owner_sets_up_the_server_and_makes_a_room() {
     app.press("role:button[进入房间列表]").unwrap();
     app.wait_for_within("text:大厅", WAIT).unwrap();
 
-    app.press("text:新建房间").unwrap();
+    app.press("text:添加房间").unwrap();
     app.wait_for("label:房间名").unwrap();
     app.press("role:button[创建]").unwrap();
     app.wait_for("text:/房间名应为/").unwrap();
     app.type_text("label:房间名", "开黑").unwrap();
+    // A look at the other tab loses nothing.
+    app.press("text:加入私有房间").unwrap();
+    app.wait_for("label:邀请链接").unwrap();
+    app.press("text:新建").unwrap();
+    app.wait_for("label:房间名").unwrap();
     app.press("role:button[创建]").unwrap();
     app.wait_for_within("text:开黑", WAIT).unwrap();
 
@@ -219,7 +224,7 @@ fn an_owner_sets_up_the_server_and_makes_a_room() {
     app.wait_for("role:button[删除房间]").unwrap();
     app.press("label:关闭").unwrap();
     app.press("label:返回房间列表").unwrap();
-    app.wait_for("text:新建房间").unwrap();
+    app.wait_for("text:添加房间").unwrap();
 
     app.press("label:邀请朋友").unwrap();
     app.wait_for_within("text:/^callio:/", WAIT).unwrap();

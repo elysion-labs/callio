@@ -52,13 +52,13 @@ pub(crate) enum Dialog {
     Settings,
     /// Someone in the room, by sender.
     Person(u32),
-    /// A room to change, or a new one.
-    Room(Option<u32>),
+    /// A room to change.
+    Room(u32),
+    /// Makes a room or opens a private one.
+    AddRoom,
     DeleteRoom(u32),
     /// The first invite with a number over this.
     Invite(u64),
-    /// Opens a private room.
-    UseInvite,
     SignOut,
     /// The board of sound effects.
     Effects,

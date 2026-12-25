@@ -31,13 +31,14 @@ pub(crate) fn rooms(session: Session) -> AnyElement {
                 }
             },
         ))
-        .child(when(manages, move || {
-            ui::plain_tile(Icon::Create, "新建房间", move || {
-                session.open(Dialog::Room(None));
-            })
-        }))
-        .child(ui::plain_tile(Icon::Key, "加入私有房间", move || {
-            session.open(Dialog::UseInvite);
+        // Only those who manage rooms can make one. The others need an invite.
+        .child(dynamic(move || {
+            let (shape, name) = if manages.get() {
+                (Icon::Create, "添加房间")
+            } else {
+                (Icon::Key, "加入私有房间")
+            };
+            ui::plain_tile(shape, name, move || session.open(Dialog::AddRoom))
         }));
     view()
         .flex_1()
