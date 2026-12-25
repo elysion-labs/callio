@@ -16,6 +16,7 @@ create circle-plus 22C55E
 delete trash F43F5E
 echo waves 06B6D4
 fingerprint shield-check 22C55E
+haptics smartphone EC4899
 hear headphones 06B6D4
 hear-off headphones-off F97316
 hello headset 5393FF

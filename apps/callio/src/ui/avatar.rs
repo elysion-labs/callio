@@ -1,7 +1,7 @@
 use nsh_base::theme;
 use nsh_core::{element::ImageSrc, prelude::*};
 
-use super::tokens;
+use super::{Icon, icon, motion, tokens};
 
 /// Someone's picture, or the first letter of their name.
 pub(crate) fn avatar(
@@ -32,6 +32,45 @@ pub(crate) fn avatar(
                         .text_color(move || theme().secondary_foreground),
                 ),
         )
+}
+
+/// The user's own picture. A press anywhere on it changes it.
+pub(crate) fn editable_avatar(
+    side: f32,
+    name: impl Fn() -> String + Copy + 'static,
+    picture: impl Fn() -> Option<ImageSrc> + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let badge = 36.0;
+    let button = nsh_base::button()
+        .on_press(on_press)
+        .accessibility_label("更换头像")
+        .self_center()
+        .size(px(side))
+        .rounded_full()
+        .focus_visible(tokens::focus_ring)
+        .active(|s| {
+            if reduce_motion() {
+                s.opacity(0.8)
+            } else {
+                s.scale(0.96)
+            }
+        })
+        .child(avatar(side, name, picture))
+        .child(
+            view()
+                .absolute()
+                .right(px(-4.0))
+                .bottom(px(-4.0))
+                .size(px(badge))
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(move || theme().secondary)
+                .shadow(tokens::raised())
+                .child(icon(Icon::Picture, 24.0)),
+        );
+    motion::smooth(button, motion::FAST)
 }
 
 /// The first few of several people, overlapping.

@@ -1,8 +1,8 @@
 //! Finding a server and signing in.
 
 use callio_client::{
-    Auth, ErrorCode, Fingerprint, Invite, MAX_NAME, MIN_PASSWORD, ServerAddress, ServerInfo,
-    SignInError, Token, look_up, sign_in,
+    Account, Auth, ErrorCode, Fingerprint, Invite, MAX_NAME, MIN_PASSWORD, ServerAddress,
+    ServerInfo, SignInError, Token, look_up, sign_in,
 };
 use nsh_core::{prelude::*, storage::Storage};
 
@@ -188,7 +188,7 @@ impl Setup {
     }
 
     /// Creates the account or signs in, and remembers it.
-    pub(crate) async fn enter(self) -> Option<Saved> {
+    pub(crate) async fn enter(self) -> Option<(Saved, Account)> {
         self.clear_problem();
         let (server, info) = self.found.get_untracked()?;
         let text = |field: Signal<String>| field.get_untracked().trim().to_owned();
@@ -232,7 +232,7 @@ impl Setup {
         };
         self.busy.set(false);
         match answer {
-            Ok((_, token)) => {
+            Ok((account, token)) => {
                 self.password.set(String::new());
                 self.code.set(String::new());
                 self.link.set(String::new());
@@ -242,7 +242,7 @@ impl Setup {
                     token,
                 };
                 saved.save();
-                Some(saved)
+                Some((saved, account))
             }
             Err(error) => {
                 let field = match error {

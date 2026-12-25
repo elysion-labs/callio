@@ -1,6 +1,5 @@
 //! Devices, sound, when to talk, and the account.
 
-use callio_client::AecKind;
 use nsh_core::prelude::*;
 
 use super::account;
@@ -14,13 +13,15 @@ use crate::{
 const PERCENT: (u8, u8, u8) = (0, 200, 5);
 
 pub(crate) fn settings(session: Session) -> AnyElement {
+    // On a phone, the panel grows from the lower edge. With a height that follows the
+    // tab, the tabs would jump away from the finger.
+    let steady = !is_desktop();
+    let room = signal(0.0_f32);
     view()
         .gap_4()
         .flex_shrink(1.0)
         .min_h(px(0.0))
-        // The tabs do not move the dialog's edges.
-        .h(px(560.0))
-        .max_h(relative(1.0))
+        .when(steady, |v| v.h(px(560.0)).max_h(relative(1.0)))
         .child(ui::modal_title("设置", move || session.close()))
         .child(ui::segments(
             "设置分类",
@@ -28,11 +29,16 @@ pub(crate) fn settings(session: Session) -> AnyElement {
                 (Tab::Devices, "设备"),
                 (Tab::Sound, "声音"),
                 (Tab::Talk, "说话"),
-                (Tab::Cues, "提示音"),
+                (Tab::Cues, "提示"),
                 (Tab::Account, "账号"),
             ],
             move || session.tab.get(),
-            move |tab| session.tab.set(tab),
+            move |tab| {
+                if !steady {
+                    motion::glide();
+                }
+                session.tab.set(tab);
+            },
         ))
         .child(dynamic(move || {
             let content = match session.tab.get() {
@@ -44,8 +50,12 @@ pub(crate) fn settings(session: Session) -> AnyElement {
             };
             // Room for the light around keys, which the scroll would cut off.
             let content = content.gap_4().px_1().py_1();
+            let content = content.when(steady, |v| v.min_h(move || px(room.get())));
             scroll()
-                .flex_1()
+                .when(steady, |s| s.flex_1())
+                .flex_shrink(1.0)
+                .min_h(px(0.0))
+                .on_layout(move |frame: &Bounds<Points>| room.set(frame.size.height.0))
                 .mx(px(-4.0))
                 .child(motion::rise(content, 4.0, motion::BASE))
         }))
@@ -112,22 +122,21 @@ fn devices(session: Session) -> View {
 }
 
 fn sound(session: Session) -> View {
+    // One line each on a phone: what is below must not move with the choice.
     let quality_hint = move || {
         if session.preferences(|p| p.music) {
-            "立体声，适合音乐，流量约为语音的 4 倍。建议戴耳机并关闭降噪。"
+            "立体声，适合音乐，流量约为 4 倍。"
         } else {
             "单声道，省流量，适合聊天。"
         }
     };
     let echo_hint = move || {
-        let kind = session.snapshot(|s| s.audio.aec);
+        let supported = session.snapshot(|s| s.audio.system_aec);
         match session.preferences(|p| p.echo) {
-            Echo::System if kind == Some(AecKind::Software) => {
-                "这个设备没有自带的回声消除，正在由 Callio 处理。"
-            }
+            Echo::System if supported == Some(false) => "设备没有自带的，由 Callio 处理。",
             Echo::System => "用设备自带的回声消除，延迟最低。",
             Echo::Software => "由 Callio 处理，系统效果不好时用。",
-            Echo::Off => "只在戴耳机时关闭，否则别人会听到自己的声音。",
+            Echo::Off => "戴耳机时才关，否则别人会听到回声。",
         }
     };
     view()
@@ -188,7 +197,7 @@ fn sound(session: Session) -> View {
         ))
 }
 
-/// The short sounds for what happens.
+/// What tells the user that something happened, besides the screen.
 fn cues(session: Session) -> View {
     view()
         .child(ui::switch(
@@ -205,7 +214,17 @@ fn cues(session: Session) -> View {
             move || session.preferences(|p| p.member_sounds),
             move |on| session.prefer(|p| p.member_sounds = on),
         ))
-        .child(ui::hint("打开时会试听一次，音量跟随总音量。"))
+        .child(ui::hint("打开提示音时会试听一次，音量跟随总音量。"))
+        // A desktop has nothing to feel it with.
+        .child((!is_desktop()).then(|| {
+            ui::switch(
+                Icon::Haptics,
+                "震动反馈",
+                "切换选项、开关麦克风、进出房间和出错时",
+                move || session.preferences(|p| p.haptics),
+                move |on| session.prefer(|p| p.haptics = on),
+            )
+        }))
 }
 
 fn talk(session: Session) -> View {
@@ -224,7 +243,12 @@ fn talk(session: Session) -> View {
                     "什么时候发送声音",
                     modes,
                     move || mode.get(),
-                    move |mode| session.prefer(|p| p.talk = mode),
+                    move |mode| {
+                        if is_desktop() {
+                            motion::glide();
+                        }
+                        session.prefer(|p| p.talk = mode);
+                    },
                 )),
         )
         .child(dynamic(move || {

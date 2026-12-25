@@ -19,7 +19,12 @@ use callio_client::{
 use callio_server::{Options, Server, Store};
 use callio_transport::{Link, ServerIdentity};
 use image::{DynamicImage, ImageFormat, RgbImage};
-use nsh_core::{Checked, ImageData, picker::PickedFile, prelude::*};
+use nsh_core::{
+    Checked, ImageData,
+    picker::PickedFile,
+    platform::{Idiom, Os},
+    prelude::*,
+};
 use nsh_engine::{EngineConfig, Root};
 use nsh_testing::{Headless, MemoryStorage};
 use tokio::runtime::Runtime;
@@ -130,6 +135,12 @@ impl TestServer {
 
     /// The app as it starts when the user signed in before.
     fn app(&self, token: Token) -> Headless {
+        let mut app = start(self.signed_in(token));
+        app.wait_for_within("text:大厅", WAIT).unwrap();
+        app
+    }
+
+    fn signed_in(&self, token: Token) -> Vec<(String, String)> {
         let token = token.0.iter().map(|byte| format!("{byte:02x}")).collect();
         let entries = [
             ("server", self.addr.to_string()),
@@ -137,10 +148,7 @@ impl TestServer {
             ("server-name", "小屋".to_owned()),
             ("token", token),
         ];
-        let entries = entries.map(|(key, value)| (key.to_owned(), value));
-        let mut app = start(entries.to_vec());
-        app.wait_for_within("text:大厅", WAIT).unwrap();
-        app
+        entries.map(|(key, value)| (key.to_owned(), value)).to_vec()
     }
 }
 
@@ -149,11 +157,23 @@ fn picked(bytes: Vec<u8>) -> PickedFile {
 }
 
 fn start(storage: Vec<(String, String)>) -> Headless {
-    Headless::start(EngineConfig {
+    Headless::start(config(storage)).unwrap()
+}
+
+fn config(storage: Vec<(String, String)>) -> EngineConfig {
+    EngineConfig {
         storage: Some(MemoryStorage::new(storage)),
         ..EngineConfig::new(Root::of::<TestApp>())
-    })
-    .unwrap()
+    }
+}
+
+/// The app as a phone shows it.
+fn start_on_a_phone(storage: Vec<(String, String)>) -> Headless {
+    let mut config = config(storage);
+    config.environment.os = Os::Android;
+    config.environment.idiom = Idiom::Phone;
+    config.environment.window = size(px(390.0), px(844.0));
+    Headless::start(config).unwrap()
 }
 
 #[test]
@@ -175,6 +195,8 @@ fn an_owner_sets_up_the_server_and_makes_a_room() {
     app.wait_for("text:密码至少 8 位").unwrap();
     app.type_text("label:密码", " but longer now").unwrap();
     app.press("role:button[创建]").unwrap();
+    app.wait_for_within("text:选个头像", WAIT).unwrap();
+    app.press("role:button[跳过]").unwrap();
     app.wait_for_within("text:检查声音", WAIT).unwrap();
     app.wait_until("the microphone runs", WAIT, |_| {
         !devices().opened().is_empty()
@@ -237,7 +259,7 @@ fn joins_mutes_picks_a_device_and_leaves() {
         devices().opened().iter().any(|request| request.stereo)
     })
     .unwrap();
-    app.press("text:提示音").unwrap();
+    app.press("text:提示").unwrap();
     for switch in ["label:操作提示音", "label:成员进出提示音"] {
         let is_on = |app: &Headless| app.screen().accessibility_state(switch).unwrap().checked;
         assert_eq!(is_on(&app), Some(Checked::True), "{switch} starts on");
@@ -264,7 +286,7 @@ fn owners_silence_and_appoint_people() {
     app.wait_for_within("label:/小红，正在说话/", WAIT).unwrap();
     app.press("text:小红").unwrap();
     app.press("role:button[只对我静音]").unwrap();
-    app.wait_for("text:恢复这个人的声音").unwrap();
+    app.wait_for("text:恢复声音").unwrap();
     app.press("role:button[设为管理员]").unwrap();
     app.wait_for_within("text:取消管理员", WAIT).unwrap();
     server.until(&friend, "appointed", |s| {
@@ -299,7 +321,7 @@ fn a_picked_picture_becomes_the_avatar() {
     app.wait_for_within("text:小明（我）", WAIT).unwrap();
     app.press("label:设置").unwrap();
     app.press("text:账号").unwrap();
-    app.press("role:button[更换头像]").unwrap();
+    app.press("label:更换头像").unwrap();
     assert!(app.pending_pick().is_some(), "the picker opens");
     let mut png = Cursor::new(Vec::new());
     DynamicImage::from(RgbImage::new(640, 480))
@@ -317,7 +339,7 @@ fn a_picked_picture_becomes_the_avatar() {
 
     app.press("role:button[移除头像]").unwrap();
     app.wait_for_gone("role:button[移除头像]", WAIT).unwrap();
-    app.press("role:button[更换头像]").unwrap();
+    app.press("label:更换头像").unwrap();
     assert!(app.pending_pick().is_some(), "the picker opens");
     app.answer_pick(vec![picked(b"no picture".to_vec())])
         .unwrap();
@@ -379,4 +401,56 @@ fn shows_reconnecting_when_the_server_vanishes() {
     app.wait_for_within("text:/正在重连/", WAIT).unwrap();
     app.press("label:离开房间").unwrap();
     app.wait_for_within("label:设置", WAIT).unwrap();
+}
+
+#[test]
+fn an_invite_opens_a_private_room() {
+    let server = TestServer::start();
+    let friend = server.friend("小红", &server.setup_code, 0.0);
+    server.until(&friend, "online", |s| s.me.is_some());
+    friend.command(Command::CreateRoom(RoomSettings {
+        name: "密室".to_owned(),
+        capacity: 4,
+        private: true,
+    }));
+    let is_new = |s: &Snapshot| s.rooms.iter().any(|room| room.settings.name == "密室");
+    server.until(&friend, "the room exists", is_new);
+    let room = friend.subscribe().borrow().rooms[1].id;
+    friend.command(Command::CreateInvite(Some(room)));
+    server.until(&friend, "the invite", |s| s.invite.is_some());
+    let invite = friend.subscribe().borrow().invite.clone().unwrap();
+
+    let mut app = server.app(server.register("小明", ""));
+    assert!(app.wait_for("text:密室").is_err(), "it is private");
+    app.press("text:加入私有房间").unwrap();
+    app.press("role:button[加入]").unwrap();
+    app.wait_for("text:请粘贴邀请链接").unwrap();
+    app.type_text("label:邀请链接", &invite.value.to_string())
+        .unwrap();
+    app.press("role:button[加入]").unwrap();
+    app.wait_for_within("text:可以进入“密室”了", WAIT).unwrap();
+    app.wait_for_gone("label:邀请链接", WAIT).unwrap();
+    app.wait_for("text:密室").unwrap();
+}
+
+#[test]
+fn a_phone_opens_and_closes_the_drawer() {
+    let server = TestServer::start();
+    let token = server.register("小明", &server.setup_code);
+    let mut app = start_on_a_phone(server.signed_in(token));
+    app.wait_for_within("text:大厅", WAIT).unwrap();
+    for _ in 0..2 {
+        app.press("label:设置").unwrap();
+        app.wait_for("text:提示").unwrap();
+        app.press("text:提示").unwrap();
+        app.wait_for("label:震动反馈").unwrap();
+        app.press("label:震动反馈").unwrap();
+        app.press("label:关闭").unwrap();
+        app.wait_for_gone("label:震动反馈", WAIT).unwrap();
+    }
+    app.press("label:设置").unwrap();
+    app.wait_for("label:震动反馈").unwrap();
+    app.back().unwrap();
+    app.wait_for_gone("label:震动反馈", WAIT).unwrap();
+    app.wait_for("text:大厅").unwrap();
 }

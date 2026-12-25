@@ -38,6 +38,7 @@ icons! {
     Delete = "delete",
     Echo = "echo",
     Fingerprint = "fingerprint",
+    Haptics = "haptics",
     Hear = "hear",
     HearOff = "hear-off",
     Hello = "hello",

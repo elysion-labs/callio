@@ -33,7 +33,12 @@ pub(crate) fn rooms(session: Session) -> AnyElement {
             },
         ))
         .child(when(manages, move || {
-            ui::new_tile("新建房间", move || session.open(Dialog::Room(None)))
+            ui::plain_tile(Icon::Create, "新建房间", move || {
+                session.open(Dialog::Room(None));
+            })
+        }))
+        .child(ui::plain_tile(Icon::Key, "加入私有房间", move || {
+            session.open(Dialog::UseInvite);
         }));
     view()
         .flex_1()

@@ -12,7 +12,7 @@ use std::{
 
 use bytes::Bytes;
 use callio_audio_device::{
-    AudioBackend, AudioError, AudioSelection, AudioSession, Capture, DeviceList, OpenRequest,
+    AudioBackend, AudioError, AudioSelection, AudioSession, Capture, DeviceList, OpenRequest, Route,
 };
 use callio_proto::{VoiceFlags, VoiceHeader, VoicePacket};
 use callio_voice::{
@@ -152,9 +152,23 @@ impl Worker {
     }
 
     pub(crate) fn run(mut self, commands: &Receiver<Command>) {
+        let mut next = None;
         loop {
-            match commands.recv_timeout(POLL) {
+            let command = next.take().map_or_else(|| commands.recv_timeout(POLL), Ok);
+            match command {
                 Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+                Ok(Command::Settings(mut settings)) => {
+                    // Opening the devices takes a while. Of the settings that came
+                    // meanwhile only the last ones count.
+                    next = loop {
+                        match commands.try_recv() {
+                            Ok(Command::Settings(newer)) => settings = newer,
+                            Ok(other) => break Some(other),
+                            Err(_) => break None,
+                        }
+                    };
+                    self.change(settings);
+                }
                 Ok(command) => self.handle(command),
                 Err(RecvTimeoutError::Timeout) => {}
             }
@@ -209,12 +223,10 @@ impl Worker {
             Command::Muted(muted) => {
                 self.switch(muted, self.muted);
                 self.muted = muted;
-                update(&self.shared, |s| s.muted = muted);
             }
             Command::Deafened(deafened) => {
                 self.switch(deafened, self.deafened);
                 self.deafened = deafened;
-                update(&self.shared, |s| s.deafened = deafened);
             }
             Command::Pushed(pushed) => self.pushed = pushed,
             Command::Volume { user, volume } => {
@@ -336,8 +348,16 @@ impl Worker {
         self.session = None;
         self.closing = None;
         let mut audio = AudioState::default();
-        update(&self.shared, |s| audio.devices = s.audio.devices.clone());
+        let mut last = Route::default();
+        update(&self.shared, |s| {
+            audio.devices = s.audio.devices.clone();
+            audio.system_aec = s.audio.system_aec;
+            last = s.audio.route();
+        });
         let route = self.selection.resolve(&audio.devices);
+        if route != last {
+            audio.system_aec = None;
+        }
         let request = OpenRequest {
             route: route.clone(),
             stereo: self.settings.quality == Quality::HighFidelity,
@@ -354,6 +374,9 @@ impl Worker {
         match session.capture.take() {
             Some(Ok(capture)) => match self.microphone(capture) {
                 Ok(microphone) => {
+                    if self.settings.aec == AecMode::System {
+                        audio.system_aec = Some(microphone.capture.system_aec);
+                    }
                     audio.aec = match self.settings.aec {
                         AecMode::Off => None,
                         _ if microphone.capture.system_aec => Some(AecKind::System),

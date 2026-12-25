@@ -2,6 +2,7 @@
 
 use nsh_core::{
     animation::{Easing, KeyframeTiming, MotionChannel, MotionSpec},
+    element::{LayoutAnimation, LayoutCurve, LayoutTransition},
     prelude::*,
 };
 
@@ -11,6 +12,8 @@ pub(crate) const INSTANT: f32 = 120.0;
 pub(crate) const FAST: f32 = 180.0;
 /// Things that move or swap.
 pub(crate) const BASE: f32 = 240.0;
+/// The response of the drawer's spring. It stands almost still after two thirds of it.
+pub(crate) const DRAWER: f32 = 300.0;
 /// Whole pages.
 pub(crate) const SLOW: f32 = 360.0;
 
@@ -63,6 +66,17 @@ fn enter<E: Element>(
         .values(MotionChannel::Opacity, [0.0, 1.0])
         .values(channel, [from, to]);
     element.bind_motion(&motion().entering(spec))
+}
+
+/// Lets what the next change moves or resizes glide there. Call it right before.
+pub(crate) fn glide() {
+    if !reduce_motion() {
+        animate_layout(LayoutAnimation {
+            create: None,
+            update: Some(LayoutTransition::new(LayoutCurve::EaseOut, FAST)),
+            delete: None,
+        });
+    }
 }
 
 /// Lets style changes take `duration_ms`.

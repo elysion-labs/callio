@@ -1,7 +1,7 @@
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::{Icon, icon, motion, tokens};
+use super::{Feel, Icon, feel, icon, motion, tokens};
 
 /// A setting that is on or off, with what it does.
 pub(crate) fn switch(
@@ -13,7 +13,10 @@ pub(crate) fn switch(
 ) -> impl IntoElement {
     nsh_base::switch()
         .checked(checked)
-        .on_change(move |next: &bool| on_change(*next))
+        .on_change(move |next: &bool| {
+            on_change(*next);
+            feel(Feel::Switch);
+        })
         .accessibility_label(label)
         .accessibility_hint(explanation)
         .flex_row_reverse()

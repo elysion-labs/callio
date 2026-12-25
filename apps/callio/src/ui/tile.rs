@@ -22,8 +22,12 @@ pub(crate) fn tile(
         })
 }
 
-/// The place where a new card goes.
-pub(crate) fn new_tile(label: &'static str, on_press: impl Fn() + 'static) -> ButtonElement {
+/// A place where another card can come.
+pub(crate) fn plain_tile(
+    shape: Icon,
+    label: &'static str,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
     base(on_press)
         .items_center()
         .justify_center()
@@ -32,8 +36,8 @@ pub(crate) fn new_tile(label: &'static str, on_press: impl Fn() + 'static) -> Bu
         .border_color(|| tokens::named("dashed"))
         .text_color(tokens::muted)
         .hover(|s| s.bg(move || theme().card))
-        .child(icon(Icon::Create, 36.0))
-        .child(tokens::body(text(label)))
+        .child(icon(shape, 36.0))
+        .child(tokens::body(text(label)).text_center())
 }
 
 fn base(on_press: impl Fn() + 'static) -> ButtonElement {

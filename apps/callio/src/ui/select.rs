@@ -1,8 +1,8 @@
 use callio_client::DeviceInfo;
-use nsh_base::{SelectEntry, SelectItem, select, theme};
+use nsh_base::{MenuPresentation, SelectEntry, SelectItem, select, theme};
 use nsh_core::prelude::*;
 
-use super::{Icon, icon, motion, tokens};
+use super::{Feel, Icon, feel, icon, motion, tokens};
 
 /// The value of the entry that follows the system.
 const SYSTEM: &str = "";
@@ -66,18 +66,18 @@ pub(crate) fn select_field(
                 .on_change(move |value: &Option<SharedString>| {
                     if let Some(value) = value {
                         on_change(value.to_string());
+                        feel(Feel::Choice);
                     }
                 })
                 .accessibility_label(label)
                 .offset(px(4.0))
                 .margin(px(8.0))
-                .backdrop_style(|s| s.bg(|| tokens::named("scrim")))
+                // Beside its field on phones too, where another drawer would cover the first.
+                .presentation(MenuPresentation::Popover)
                 .popup_style(move |s| {
-                    let s = s.p_1().bg(move || theme().popover);
-                    if !is_desktop() {
-                        return s.rounded_t(px(20.0)).pb_safe_area_plus(px(8.0));
-                    }
                     let s = s
+                        .p_1()
+                        .bg(move || theme().popover)
                         .rounded(move || theme().radius)
                         .border_1()
                         .border_color(move || theme().border)

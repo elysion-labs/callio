@@ -50,6 +50,22 @@ pub(crate) fn content_button(
     tokens::body(button)
 }
 
+/// A small action that should not draw the eye.
+pub(crate) fn quiet_button(label: &'static str, on_press: impl Fn() + 'static) -> ButtonElement {
+    nsh_base::button()
+        .on_press(on_press)
+        .self_center()
+        .min_h(px(if is_desktop() { 28.0 } else { 44.0 }))
+        .px_3()
+        .items_center()
+        .justify_center()
+        .rounded(move || theme().radius)
+        .focus_visible(tokens::focus_ring)
+        .hover(|s| s.bg(|| tokens::named("secondary-hover")))
+        .active(|s| s.opacity(0.7))
+        .child(text(label).text_sm().text_color(tokens::muted))
+}
+
 /// A square button with only an icon. `off` marks something that is switched off.
 pub(crate) fn icon_button(
     size: ButtonSize,

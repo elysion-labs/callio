@@ -46,6 +46,8 @@ pub(crate) struct Preferences {
     pub(crate) own_sounds: bool,
     /// Short sounds for others entering and leaving the room.
     pub(crate) member_sounds: bool,
+    /// The phone moves when something is pressed or happens.
+    pub(crate) haptics: bool,
     pub(crate) talk: TalkMode,
     /// How easily speech is noticed, in percent.
     pub(crate) sensitivity: u8,
@@ -66,6 +68,7 @@ impl Default for Preferences {
             limiter: true,
             own_sounds: true,
             member_sounds: true,
+            haptics: true,
             talk: TalkMode::default(),
             sensitivity: 50,
             key: TalkKey::default(),

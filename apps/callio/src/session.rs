@@ -20,7 +20,7 @@ use crate::{
     platform::{self, CallEvent, CallService},
     preferences::{Hearing, People, Preferences, TalkMode, load_people, save_people},
     setup::{Field, Saved, Setup, explain, refusal},
-    ui::{Icon, motion},
+    ui::{Feel, Icon, enable_haptics, feel, motion},
 };
 
 const TOAST_TIME: Duration = Duration::from_millis(2_600);
@@ -34,6 +34,7 @@ pub(crate) enum Page {
     Welcome,
     FindServer,
     SignIn,
+    ChoosePicture,
     CheckSound,
     Rooms,
     Room,
@@ -50,6 +51,8 @@ pub(crate) enum Dialog {
     DeleteRoom(u32),
     /// The first invite with a number over this.
     Invite(u64),
+    /// Opens a private room.
+    UseInvite,
     SignOut,
 }
 
@@ -105,6 +108,8 @@ pub(crate) struct Session {
     toasts: Stored<u64>,
     /// Whether the user was muted before turning the sound off.
     was_muted: Stored<bool>,
+    /// An invite to a private room was sent and not answered yet.
+    opening: Signal<bool>,
 }
 
 impl Session {
@@ -131,7 +136,9 @@ impl Session {
             toast_leaving: signal(false),
             toasts: stored(0),
             was_muted: stored(false),
+            opening: signal(false),
         };
+        enable_haptics(session.preferences.with_untracked(|p| p.haptics));
         session.follow_client();
         session.follow_talk_key();
         session.follow_system();
@@ -321,6 +328,7 @@ impl Session {
         let page = match self.page.get_untracked() {
             Page::FindServer => Page::Welcome,
             Page::SignIn => Page::FindServer,
+            Page::ChoosePicture => Page::CheckSound,
             Page::Room | Page::CheckSound => Page::Rooms,
             Page::Welcome | Page::Rooms => return false,
         };
@@ -354,6 +362,9 @@ impl Session {
     }
 
     pub(crate) fn say(&self, icon: Icon, message: impl Into<SharedString>) {
+        if matches!(icon, Icon::Alert | Icon::Warning) {
+            feel(Feel::Refused);
+        }
         let session = *self;
         let number = self.toasts.with(|count| {
             *count += 1;
@@ -412,7 +423,7 @@ impl Session {
         }
         session.run(async move {
             let last = Saved::load().map(|saved| saved.server.fingerprint);
-            let Some(saved) = session.setup.enter().await else {
+            let Some((saved, account)) = session.setup.enter().await else {
                 return;
             };
             if last != Some(saved.server.fingerprint) {
@@ -423,7 +434,11 @@ impl Session {
             // Without the microphone the user can still listen.
             platform::request_permissions().await;
             if session.start(saved) {
-                session.show(Page::CheckSound);
+                session.show(if account.avatar.is_none() {
+                    Page::ChoosePicture
+                } else {
+                    Page::CheckSound
+                });
             }
         });
     }
@@ -466,6 +481,7 @@ impl Session {
             self.close_all();
             self.reports.set(None);
             self.pictures.set(HashMap::new());
+            self.opening.set(false);
             self.snapshot.set(Snapshot::default());
         });
         self.service.replace(None);
@@ -519,6 +535,7 @@ impl Session {
 
     pub(crate) fn leave(&self) {
         self.command(Command::Leave);
+        feel(Feel::Strong);
         self.service.replace(None);
         if self.page.get_untracked() == Page::Room {
             self.show(Page::Rooms);
@@ -528,6 +545,7 @@ impl Session {
     pub(crate) fn toggle_muted(&self) {
         let (muted, deafened) = self.snapshot.with_untracked(|s| (s.muted, s.deafened));
         self.command(Command::SetMuted(!muted));
+        feel(Feel::Strong);
         if muted && deafened {
             // Nobody talks without hearing the answer.
             self.command(Command::SetDeafened(false));
@@ -543,6 +561,7 @@ impl Session {
             self.command(Command::SetMuted(true));
         }
         self.command(Command::SetDeafened(!deafened));
+        feel(Feel::Strong);
     }
 
     pub(crate) fn hear(&self, user: u32, change: impl FnOnce(&mut Hearing)) {
@@ -573,6 +592,7 @@ impl Session {
             return;
         }
         after.save();
+        enable_haptics(after.haptics);
         if before.audio() != after.audio() {
             self.command(Command::SelectAudio(after.audio()));
         }
@@ -615,8 +635,13 @@ impl Session {
         self.say(Icon::Copy, "已复制邀请链接");
     }
 
-    /// Opens a private room with an invite. `true` means that it was sent.
-    pub(crate) fn use_invite(&self, typed: &str) -> bool {
+    /// Whether the server still checks an invite to a private room.
+    pub(crate) fn opening(&self) -> bool {
+        self.opening.get()
+    }
+
+    /// Opens a private room with an invite, or tells why that cannot work.
+    pub(crate) fn use_invite(&self, typed: &str) -> Result<(), &'static str> {
         let typed = typed.trim();
         let code = match typed.parse::<Invite>() {
             Ok(invite) => {
@@ -625,18 +650,18 @@ impl Session {
                     saved.is_some_and(|s| s.server.fingerprint == invite.fingerprint)
                 });
                 if !here {
-                    self.say(Icon::Warning, "这个邀请属于另一台服务器");
-                    return false;
+                    return Err("这个邀请属于另一台服务器");
                 }
                 invite.code
             }
             Err(_) => typed.to_owned(),
         };
         if code.is_empty() {
-            return false;
+            return Err("请粘贴邀请链接");
         }
+        self.opening.set(true);
         self.command(Command::UseInvite(code));
-        true
+        Ok(())
     }
 
     /// Lets the user pick a picture and uses it.
@@ -703,7 +728,24 @@ impl Session {
             Some(Dialog::Person(sender)) => find(&next, sender).is_none(),
             _ => false,
         };
+        let opened = self.opening.get_untracked().then(|| {
+            let mut rooms = next.rooms.iter();
+            rooms.find(|room| last.rooms.iter().all(|known| known.id != room.id))
+        });
+        let opened = opened.flatten().map(|room| room.settings.name.clone());
+        if next.joined && !last.joined {
+            feel(Feel::Done);
+        }
         self.snapshot.set(next);
+        if problem.is_some() {
+            self.opening.set(false);
+        }
+        if let Some(name) = opened {
+            self.opening.set(false);
+            self.close_all();
+            feel(Feel::Done);
+            self.say(Icon::Lock, format!("可以进入“{name}”了"));
+        }
         if person_left {
             self.close_all();
         }

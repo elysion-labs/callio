@@ -634,3 +634,43 @@ async fn stays_silent(audio: &FakeBackend) {
         assert!(SILENT(level(audio)), "level {}", level(audio));
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fast_choices_end_with_the_last_one() {
+    let server = TestServer::start();
+    let audio = Arc::new(FakeBackend::new(0.0));
+    let alice = server.client("alice", &audio).await;
+    alice.command(Command::Join(HALL));
+    until(&alice, "the system was tried", |s| {
+        s.audio.system_aec == Some(false)
+    })
+    .await;
+    let opened = audio.opened().len();
+    for _ in 0..50 {
+        for aec in [AecMode::Off, AecMode::Software, AecMode::System] {
+            alice.command(Command::SetVoice(VoiceSettings { aec, ..TONE }));
+        }
+        // What is known of the devices does not change with the choice.
+        assert_eq!(
+            alice.subscribe().borrow().audio.system_aec,
+            Some(false),
+            "no wrong explanation in between"
+        );
+    }
+    for muted in [true, false, true] {
+        alice.command(Command::SetMuted(muted));
+        assert_eq!(alice.subscribe().borrow().muted, muted, "shows at once");
+    }
+    alice.command(Command::SetVoice(VoiceSettings {
+        aec: AecMode::Off,
+        ..TONE
+    }));
+    until(&alice, "echo cancellation is off", |s| {
+        s.audio.aec.is_none() && s.audio.input.is_some()
+    })
+    .await;
+    sleep(Duration::from_millis(200)).await;
+    assert!(!audio.opened().last().unwrap().system_aec);
+    let times = audio.opened().len() - opened;
+    assert!(times < 150, "the devices opened {times} times");
+}

@@ -219,6 +219,8 @@ pub struct AudioState {
     pub output: Option<String>,
     /// The echo canceller, `None` while no microphone runs or it is off.
     pub aec: Option<AecKind>,
+    /// Whether the system cancels echo on these devices, once that was tried.
+    pub system_aec: Option<bool>,
     /// Why the microphone does not work.
     pub input_error: Option<AudioError>,
     /// Why playback does not work.
@@ -309,6 +311,7 @@ fn update(shared: &Shared, change: impl FnOnce(&mut Snapshot)) {
 
 /// A running client. Dropping it disconnects.
 pub struct Client {
+    shared: Shared,
     snapshot: watch::Receiver<Snapshot>,
     avatars: watch::Receiver<Avatars>,
     meter: watch::Receiver<Meter>,
@@ -344,13 +347,15 @@ impl Client {
         thread::Builder::new()
             .name("callio-devices".to_owned())
             .spawn(move || voice::watch_devices(&*audio, &monitor))?;
-        let connection = connection::Connector::new(config, shared, avatars, voice.clone());
+        let connection =
+            connection::Connector::new(config, Arc::clone(&shared), avatars, voice.clone());
         threads.push(
             thread::Builder::new()
                 .name("callio-net".to_owned())
                 .spawn(move || runtime.block_on(connection.run(wanted)))?,
         );
         Ok(Self {
+            shared,
             snapshot,
             avatars: seen_avatars,
             meter,
@@ -365,10 +370,13 @@ impl Client {
         match command {
             // The server shows the others whether this client talks and listens.
             Command::SetMuted(muted) => {
+                // At once: the voice thread may be busy opening devices.
+                update(&self.shared, |s| s.muted = muted);
                 self.tell(voice::Command::Muted(muted));
                 self.ask(Request::Muted(muted));
             }
             Command::SetDeafened(deafened) => {
+                update(&self.shared, |s| s.deafened = deafened);
                 self.tell(voice::Command::Deafened(deafened));
                 self.ask(Request::Deafened(deafened));
             }

@@ -1,7 +1,7 @@
 use nsh_base::{tab, tabs, theme};
 use nsh_core::{geometry::Axis, prelude::*};
 
-use super::{motion, tokens};
+use super::{Feel, feel, motion, tokens};
 
 /// A choice between a few options that all show. One raised key slides to the
 /// chosen one.
@@ -18,6 +18,7 @@ pub(crate) fn segments<T: Copy + PartialEq + 'static>(
             .on_press(move |_: &()| {
                 if value() != option {
                     on_change(option);
+                    feel(Feel::Choice);
                 }
             })
             .flex_1()

@@ -2,7 +2,9 @@
 
 mod avatar;
 mod button;
+mod drawer;
 mod field;
+mod haptics;
 mod icon;
 mod meter;
 mod modal;
@@ -17,9 +19,10 @@ mod title_bar;
 mod toast;
 mod tokens;
 
-pub(crate) use avatar::{avatar, avatars};
-pub(crate) use button::{ButtonSize, Variant, button, content_button, icon_button};
-pub(crate) use field::{error, field, plain_field};
+pub(crate) use avatar::{avatar, avatars, editable_avatar};
+pub(crate) use button::{ButtonSize, Variant, button, content_button, icon_button, quiet_button};
+pub(crate) use field::{error, field};
+pub(crate) use haptics::{Feel, enable_haptics, feel};
 pub(crate) use icon::{Icon, back, close, icon, icon_of, label, spinner, swap};
 pub(crate) use meter::meter;
 pub(crate) use modal::{modal, modal_title};
@@ -28,7 +31,7 @@ pub(crate) use segments::segments;
 pub(crate) use select::{device_select, select_field};
 pub(crate) use slider::slider;
 pub(crate) use switch::switch;
-pub(crate) use tile::{new_tile, tile};
+pub(crate) use tile::{plain_tile, tile};
 pub(crate) use title_bar::title_bar;
 pub(crate) use toast::toast;
 pub(crate) use tokens::{body, heading, hint, muted, success, warning};

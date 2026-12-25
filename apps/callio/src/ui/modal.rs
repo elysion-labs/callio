@@ -1,18 +1,28 @@
-use nsh_base::{SheetEvent, dialog, sheet, theme};
+use std::time::{Duration, Instant};
+
+use nsh_base::{dialog, theme};
 use nsh_core::prelude::*;
 
-use super::{ButtonSize, close, icon_button, motion, tokens};
+use super::{ButtonSize, close, drawer::drawer, icon_button, motion, tokens};
+
+/// A dialog that just changed its height may have moved away from the pointer. A press
+/// beside it was then meant for it.
+const SETTLING: Duration = Duration::from_millis(500);
 
 /// Content over the page: a card in the middle on the desktops, a panel at the
-/// bottom on phones. `content` is made again each time it opens.
-pub(crate) fn modal<E: IntoElement>(
+/// bottom on phones. `content` is made again each time it opens. `above` shows over it.
+pub(crate) fn modal<E: IntoElement, A: IntoElement>(
     open: impl Fn() -> bool + Copy + 'static,
     label: impl Fn() -> &'static str + Copy + 'static,
     on_close: impl Fn() + Copy + 'static,
     content: impl Fn() -> E + Copy + 'static,
+    above: impl Fn() -> A + Copy + 'static,
 ) -> AnyElement {
     if is_desktop() {
         return when(open, move || {
+            let resized = stored(None::<(f32, Instant)>);
+            let settled =
+                move || resized.with(|last| last.is_none_or(|(_, at)| at.elapsed() >= SETTLING));
             dialog()
                 .animation(ModalAnimation::Fade)
                 .label(label())
@@ -23,7 +33,11 @@ pub(crate) fn modal<E: IntoElement>(
                         .absolute()
                         .inset_0()
                         .bg(|| tokens::named("scrim"))
-                        .on_press(on_close),
+                        .on_press(move || {
+                            if settled() {
+                                on_close();
+                            }
+                        }),
                 )
                 .child(motion::pop(
                     card()
@@ -34,25 +48,28 @@ pub(crate) fn modal<E: IntoElement>(
                         .flex_shrink(1.0)
                         .rounded(px(20.0))
                         .p_5()
+                        .on_layout(move |frame: &Bounds<Points>| {
+                            let height = frame.size.height.0;
+                            resized.with(|last| {
+                                if last.is_none_or(|(old, _)| (old - height).abs() > 1.0) {
+                                    *last = Some((height, Instant::now()));
+                                }
+                            });
+                        })
                         .child(content()),
                 ))
+                .child(above())
         })
         .into_element();
     }
-    sheet()
-        .open(move || Some(open()))
-        .on_open_change(move |event: &SheetEvent| {
-            if let SheetEvent::OpenChange(false, _) = event {
-                on_close();
-            }
-        })
-        .close_on_swipe(true)
-        .accessibility_label(move || Some(label().into()))
-        .backdrop_style(|s| s.bg(|| tokens::named("scrim")))
-        .popup_style(|s| s.max_h(relative(0.88)))
-        .child(dynamic(move || {
+    drawer(
+        open,
+        label,
+        on_close,
+        move || {
             card()
-                .max_h(relative(1.0))
+                .flex_shrink(1.0)
+                .min_h(px(0.0))
                 .rounded_t(px(24.0))
                 .px_5()
                 .pt_3()
@@ -67,8 +84,10 @@ pub(crate) fn modal<E: IntoElement>(
                         .bg(|| tokens::named("dashed")),
                 )
                 .child(content())
-        }))
-        .into_element()
+        },
+        above,
+    )
+    .into_element()
 }
 
 fn card() -> View {

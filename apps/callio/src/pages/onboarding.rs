@@ -9,7 +9,7 @@ use crate::{
     ui::{self, Icon, Variant, motion},
 };
 
-const STEPS: u8 = 3;
+const STEPS: u8 = 4;
 
 pub(crate) fn welcome(session: Session) -> AnyElement {
     page(
@@ -214,11 +214,62 @@ pub(crate) fn sign_in(session: Session) -> AnyElement {
     page(form)
 }
 
-pub(crate) fn check_sound(session: Session) -> AnyElement {
+pub(crate) fn choose_picture(session: Session) -> AnyElement {
+    let account = move || session.snapshot(|s| s.account.clone().unwrap_or_default());
+    let chosen = move || account().avatar.is_some();
+    let go_on = move || session.show(Page::CheckSound);
     page(
         view()
             .gap_4()
             .child(steps(3))
+            .child(
+                view()
+                    .gap_1()
+                    .child(ui::heading("选个头像"))
+                    .child(ui::hint("朋友在房间里靠它认出你，以后也能在设置里换。")),
+            )
+            .child(
+                view()
+                    .items_center()
+                    .gap_3()
+                    .py_4()
+                    .child(ui::editable_avatar(
+                        128.0,
+                        move || account().name,
+                        move || session.picture(account().avatar),
+                        move || session.pick_avatar(),
+                    ))
+                    .child(ui::heading(move || account().name).number_of_lines(1)),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .gap_3()
+                    .child(dynamic(move || {
+                        let (label, act): (_, Box<dyn Fn()>) = if chosen() {
+                            ("换一张", Box::new(move || session.pick_avatar()))
+                        } else {
+                            ("跳过", Box::new(go_on))
+                        };
+                        ui::button(Variant::Secondary, label, act).flex_1()
+                    }))
+                    .child(dynamic(move || {
+                        let (label, act): (_, Box<dyn Fn()>) = if chosen() {
+                            ("下一步", Box::new(go_on))
+                        } else {
+                            ("选择图片", Box::new(move || session.pick_avatar()))
+                        };
+                        ui::button(Variant::Primary, label, act).flex_1()
+                    })),
+            ),
+    )
+}
+
+pub(crate) fn check_sound(session: Session) -> AnyElement {
+    page(
+        view()
+            .gap_4()
+            .child(steps(4))
             .child(
                 view()
                     .gap_1()

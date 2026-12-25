@@ -4,7 +4,7 @@ use callio_client::{MAX_ROOM_NAME, Role, RoomSettings};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::{account::icon_text, settings, who};
+use super::{icon_text, message, settings, who};
 use crate::{
     session::{Dialog, Session},
     ui::{self, Icon, Variant, motion},
@@ -21,6 +21,7 @@ pub(crate) fn host(session: Session) -> AnyElement {
         Some(Dialog::Room(Some(_))) => "房间设置",
         Some(Dialog::DeleteRoom(_)) => "删除房间",
         Some(Dialog::Invite(_)) => "邀请朋友",
+        Some(Dialog::UseInvite) => "加入私有房间",
         Some(Dialog::SignOut) => "退出登录",
         None => "",
     };
@@ -41,6 +42,7 @@ pub(crate) fn host(session: Session) -> AnyElement {
                         Dialog::Room(room) => edit_room(session, room),
                         Dialog::DeleteRoom(room) => delete_room(session, room),
                         Dialog::Invite(after) => invite(session, after),
+                        Dialog::UseInvite => use_invite(session),
                         Dialog::SignOut => sign_out(session),
                     });
                     let content = view().flex_shrink(1.0).min_h(px(0.0)).child(content);
@@ -51,6 +53,7 @@ pub(crate) fn host(session: Session) -> AnyElement {
                     }
                 }))
         },
+        move || message(session),
     )
 }
 
@@ -98,61 +101,74 @@ fn person(session: Session, sender: u32) -> AnyElement {
                     ))
                     .child(ui::hint("只影响你听到的声音，下次还会记得。")),
             )
-            .child(ui::content_button(
-                Variant::Secondary,
-                [
-                    ui::icon_of(
-                        move || {
-                            if silenced() {
-                                Icon::Speaking
-                            } else {
-                                Icon::VolumeOff
-                            }
-                        },
-                        24.0,
+            .child(
+                view()
+                    .flex_row()
+                    .gap_3()
+                    .child(
+                        ui::content_button(
+                            Variant::Secondary,
+                            [
+                                ui::icon_of(
+                                    move || {
+                                        if silenced() {
+                                            Icon::Speaking
+                                        } else {
+                                            Icon::VolumeOff
+                                        }
+                                    },
+                                    24.0,
+                                )
+                                .into_element(),
+                                text(move || {
+                                    if silenced() {
+                                        "恢复声音"
+                                    } else {
+                                        "只对我静音"
+                                    }
+                                })
+                                .into_element(),
+                            ],
+                            move || {
+                                session.hear(user, |hearing| hearing.silenced = !hearing.silenced)
+                            },
+                        )
+                        .flex_1()
+                        .min_w(px(0.0)),
                     )
-                    .into_element(),
-                    text(move || {
-                        if silenced() {
-                            "恢复这个人的声音"
-                        } else {
-                            "只对我静音"
-                        }
-                    })
-                    .into_element(),
-                ],
-                move || session.hear(user, |hearing| hearing.silenced = !hearing.silenced),
-            ))
-            .child(when(
-                move || {
-                    session.role() == Role::Owner
-                        && account.with(|account| account.role != Role::Owner)
-                },
-                move || {
-                    ui::content_button(
-                        Variant::Secondary,
-                        [
-                            ui::icon(Icon::Admin, 24.0).into_element(),
-                            text(move || {
-                                if is_admin() {
-                                    "取消管理员"
-                                } else {
-                                    "设为管理员"
-                                }
-                            })
-                            .into_element(),
-                        ],
+                    .child(when(
                         move || {
-                            let role = if untracked(is_admin) {
-                                Role::Member
-                            } else {
-                                Role::Admin
-                            };
-                            session.set_role(user, role);
+                            session.role() == Role::Owner
+                                && account.with(|account| account.role != Role::Owner)
                         },
-                    )
-                },
-            ))
+                        move || {
+                            ui::content_button(
+                                Variant::Secondary,
+                                [
+                                    ui::icon(Icon::Admin, 24.0).into_element(),
+                                    text(move || {
+                                        if is_admin() {
+                                            "取消管理员"
+                                        } else {
+                                            "设为管理员"
+                                        }
+                                    })
+                                    .into_element(),
+                                ],
+                                move || {
+                                    let role = if untracked(is_admin) {
+                                        Role::Member
+                                    } else {
+                                        Role::Admin
+                                    };
+                                    session.set_role(user, role);
+                                },
+                            )
+                            .flex_1()
+                            .min_w(px(0.0))
+                        },
+                    )),
+            )
     };
     view()
         .gap_4()
@@ -274,19 +290,25 @@ fn edit_room(session: Session, room: Option<u32>) -> AnyElement {
         }))
         .children(room.map(|room| {
             view()
+                .flex_row()
                 .gap_3()
-                .child(icon_text(
-                    Icon::Invite,
-                    "邀请进这个房间",
-                    Variant::Secondary,
-                    move || session.invite(Some(room)),
-                ))
-                .child(icon_text(
-                    Icon::Delete,
-                    "删除房间",
-                    Variant::Danger,
-                    move || session.open(Dialog::DeleteRoom(room)),
-                ))
+                .child(
+                    icon_text(
+                        Icon::Invite,
+                        "邀请朋友",
+                        Variant::Secondary,
+                        move || session.invite(Some(room)),
+                    )
+                    .flex_1()
+                    .min_w(px(0.0)),
+                )
+                .child(
+                    icon_text(Icon::Delete, "删除房间", Variant::Danger, move || {
+                        session.open(Dialog::DeleteRoom(room))
+                    })
+                    .flex_1()
+                    .min_w(px(0.0)),
+                )
         }))
         .into_element()
 }
@@ -365,6 +387,43 @@ fn invite(session: Session, after: u64) -> AnyElement {
             })
             .disabled(move || link.with(Option::is_none)),
         )
+        .into_element()
+}
+
+fn use_invite(session: Session) -> AnyElement {
+    let link = signal(String::new());
+    let problem = signal(None::<SharedString>);
+    let submit = move || {
+        dismiss_keyboard();
+        let sent = session.use_invite(&link.get_untracked());
+        problem.set(sent.err().map(Into::into));
+    };
+    view()
+        .gap_4()
+        .child(
+            view()
+                .gap_1()
+                .child(ui::heading("加入私有房间"))
+                .child(ui::hint("粘贴管理员发来的邀请链接，房间就会出现在列表里。")),
+        )
+        .child(ui::field(
+            Icon::Key,
+            "邀请链接",
+            "callio://…",
+            link,
+            move || problem.get(),
+            move |input| {
+                input
+                    .keyboard_type(KeyboardType::Url)
+                    .return_key_type(ReturnKeyType::Go)
+                    .on_submit(move |_: &str| submit())
+            },
+        ))
+        .child(answers(session, Variant::Primary, "加入", move || {
+            if !untracked(|| session.opening()) {
+                submit();
+            }
+        }))
         .into_element()
 }
 

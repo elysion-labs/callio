@@ -12,7 +12,7 @@ use nsh_core::prelude::*;
 
 use crate::{
     session::{Page, Session},
-    ui::{self, ButtonSize, Icon, Tone, motion},
+    ui::{self, ButtonSize, Icon, Tone, Variant, motion},
 };
 
 /// The current page with the dialogs and messages over it.
@@ -27,6 +27,7 @@ pub(crate) fn shell(session: Session) -> impl IntoElement {
                 Page::Welcome => onboarding::welcome(session),
                 Page::FindServer => onboarding::find_server(session),
                 Page::SignIn => onboarding::sign_in(session),
+                Page::ChoosePicture => onboarding::choose_picture(session),
                 Page::CheckSound => onboarding::check_sound(session),
                 Page::Rooms => rooms::rooms(session),
                 Page::Room => room::room(session),
@@ -35,11 +36,19 @@ pub(crate) fn shell(session: Session) -> impl IntoElement {
             motion::rise(content, 8.0, motion::SLOW)
         }))
         .child(dialogs::host(session))
-        .child(dynamic(move || {
-            session
-                .toast()
-                .map(|toast| ui::toast(toast.icon, toast.message, move || session.toast_leaving()))
-        }))
+        .child(when(
+            move || !session.dialog_open(),
+            move || message(session),
+        ))
+}
+
+/// The short message, over the dialog while one is open.
+fn message(session: Session) -> impl IntoElement {
+    dynamic(move || {
+        session
+            .toast()
+            .map(|toast| ui::toast(toast.icon, toast.message, move || session.toast_leaving()))
+    })
 }
 
 /// The bar at the top of a page.
@@ -149,6 +158,20 @@ fn call_buttons(session: Session, size: ButtonSize) -> [AnyElement; 3] {
         )
         .into_element(),
     ]
+}
+
+/// A button with an icon before its text.
+fn icon_text(
+    shape: Icon,
+    label: &'static str,
+    variant: Variant,
+    on_press: impl Fn() + 'static,
+) -> nsh_base::ButtonElement {
+    let content = [
+        ui::icon(shape, 24.0).into_element(),
+        text(label).into_element(),
+    ];
+    ui::content_button(variant, content, on_press)
 }
 
 /// The icon of people with a special role.
