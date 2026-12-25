@@ -228,7 +228,8 @@ fn an_owner_sets_up_the_server_and_makes_a_room() {
     app.press("label:返回房间列表").unwrap();
     app.wait_for("text:添加房间").unwrap();
 
-    app.press("label:邀请朋友").unwrap();
+    app.press("label:成员和邀请").unwrap();
+    app.press("role:button[邀请朋友]").unwrap();
     app.wait_for_within("text:/^callio:/", WAIT).unwrap();
     app.press("role:button[复制链接]").unwrap();
     app.wait_for("text:已复制邀请链接").unwrap();
@@ -391,8 +392,8 @@ fn owners_manage_accounts_passwords_and_invites() {
     app.wait_for_gone("text:小红", WAIT).unwrap();
 
     app.press("label:返回房间列表").unwrap();
-    app.wait_for("label:成员").unwrap();
-    app.press("label:成员").unwrap();
+    app.wait_for("label:成员和邀请").unwrap();
+    app.press("label:成员和邀请").unwrap();
     app.wait_for_within("text:成员（2）", WAIT).unwrap();
     app.wait_for("text:所有者 · 在线").unwrap();
     app.press("label:/小红，成员 · 在线/").unwrap();
@@ -424,7 +425,7 @@ fn owners_manage_accounts_passwords_and_invites() {
     app.press("text:邀请记录").unwrap();
     app.wait_for_within("text:没有还能用的邀请。", WAIT)
         .unwrap();
-    app.press("role:button[新建邀请]").unwrap();
+    app.press("role:button[邀请朋友]").unwrap();
     app.wait_for_within("text:/^callio:/", WAIT).unwrap();
     app.press("label:关闭").unwrap();
     app.wait_for_within("text:还能用 10 次 · 7 天后过期", WAIT)

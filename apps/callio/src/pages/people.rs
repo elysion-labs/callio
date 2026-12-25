@@ -43,14 +43,15 @@ pub(super) fn people(session: Session) -> AnyElement {
             },
         ))
         .child(dynamic(move || {
-            let content = if session.lists_invites.get() {
-                let new = ui::button(Variant::Primary, "新建邀请", move || {
-                    session.invite(None);
-                });
-                fitted(invites(session), Some(new.mt(auto()).into_element()))
+            let list = if session.lists_invites.get() {
+                invites(session)
             } else {
-                fitted(members(session), None)
+                members(session)
             };
+            let invite = ui::button(Variant::Primary, "邀请朋友", move || {
+                session.invite(None);
+            });
+            let content = fitted(list, Some(invite.mt(auto()).into_element()));
             let content = content.when(steady, |v| v.flex_1());
             motion::rise(content, 4.0, motion::BASE)
         }))
