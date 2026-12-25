@@ -228,9 +228,8 @@ fn play(
 ) -> Result<(), AudioError> {
     const FRAME_BYTES: usize = 2 * SAMPLE_BYTES;
     let mut client = find(&enumerator()?, id)?.get_iaudioclient()?;
-    client.set_properties(
-        AudioClientProperties::new().set_category(StreamCategory::Communications),
-    )?;
+    // Windows turns every other app down while a `Communications` stream plays.
+    client.set_properties(AudioClientProperties::new().set_category(StreamCategory::GameChat))?;
     initialize(&mut client, 2, Direction::Render)?;
     let event = client.set_get_eventhandle()?;
     let render = client.get_audiorenderclient()?;
