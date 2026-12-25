@@ -33,6 +33,10 @@ al=ImageChops.multiply(al,fg.getchannel('A'))
 Image.merge('RGBA',[Image.new('L',fg.size,255)]*3+[al]).resize((432,432),L).save(f'{app}/icon/android-monochrome.png',optimize=True)
 ic.convert('RGB').resize((512,512),L).save(f'{app}/android/res/drawable-nodpi/callio_art.png',optimize=True)
 me.crop((40,20,1200,1220)).resize((580,600),L).save(f'{docs}/mascot.webp',quality=90,method=6)
+# GitHub drops styles, so the round corners are part of the picture.
+def rounded(im,r):
+    m=Image.new('L',(im.width*4,im.height*4)); ImageDraw.Draw(m).rounded_rectangle([0,0,m.width-1,m.height-1],radius=r*4,fill=255)
+    im=im.convert('RGBA'); im.putalpha(m.resize(im.size,L)); return im
 def banner(dark,out):
     W,H=2560,1280
     im=Image.new('RGBA',(W,H),(0,0,0,255) if dark else (226,229,235,255))
@@ -65,5 +69,5 @@ def banner(dark,out):
     bubble(1130,250,250,120,[14,30,44,24,36,16],False)
     bubble(1190,880,200,104,[12,28,38,22],False)
     put(im,1.06,1290,40)
-    im.convert('RGB').resize((1600,800),L).save(out,quality=88,method=6)
+    rounded(im.convert('RGB').resize((1600,800),L),32).save(out,quality=88,method=6)
 banner(True,f'{docs}/banner-dark.webp'); banner(False,f'{docs}/banner-light.webp')

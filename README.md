@@ -18,12 +18,10 @@
   <img src="https://img.shields.io/badge/QUIC%20%2B%20Opus-1fa669?style=flat&labelColor=080f12" alt="QUIC 和 Opus" />
 </p>
 
-<table>
-  <tr>
-    <td width="50%"><img src="./docs/assets/screen-rooms.webp" alt="房间列表，能看到谁在里面、谁在说话" /></td>
-    <td width="50%"><img src="./docs/assets/screen-sound.webp" alt="声音设置：音质、回声消除、降噪" /></td>
-  </tr>
-</table>
+<p align="center">
+  <img width="49%" src="./docs/assets/screen-rooms.webp" alt="房间列表，能看到谁在里面、谁在说话" />
+  <img width="49%" src="./docs/assets/screen-sound.webp" alt="声音设置：音质、回声消除、降噪" />
+</p>
 
 > [!NOTE]
 > Callio 还在早期开发，没有发布安装包，需要自己构建。文字聊天和图片还没有做。
@@ -34,7 +32,7 @@
 
 - [x] Opus 语音，可选省流量的语音模式或立体声高音质
 - [x] 回声消除：优先用设备自带的，没有时由 Callio 处理
-- [x] 三种降噪可选，强度可调：标准（WebRTC）、智能（RNNoise）、强力（DeepFilterNet）
+- [x] 三种降噪可选：标准（WebRTC）、智能（RNNoise）、强力（DeepFilterNet）
 - [x] 自动调节音量、防爆音
 - [x] 说话时发送、按键说话（桌面）、一直开启
 
