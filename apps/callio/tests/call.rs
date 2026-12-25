@@ -503,6 +503,9 @@ fn a_phone_opens_and_closes_the_drawer() {
     for _ in 0..2 {
         app.press("label:设置").unwrap();
         app.wait_for("text:提示").unwrap();
+        app.press("text:设备").unwrap();
+        app.wait_for("label:独占音频").unwrap();
+        app.press("label:独占音频").unwrap();
         app.press("text:提示").unwrap();
         app.wait_for("label:震动反馈").unwrap();
         app.press("label:震动反馈").unwrap();

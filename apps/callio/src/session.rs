@@ -541,8 +541,9 @@ impl Session {
             // Without the microphone the user can still listen.
             platform::request_permissions().await;
             session.command(Command::Join(room));
+            let exclusive = session.preferences.with_untracked(|p| p.exclusive);
             session.service.with(|service| {
-                service.get_or_insert_with(|| CallService::start(&name));
+                service.get_or_insert_with(|| CallService::start(&name, exclusive));
             });
             session.show(Page::Room);
         });
@@ -637,6 +638,11 @@ impl Session {
         if before.voice() != after.voice() {
             self.command(Command::SetVoice(after.voice()));
         }
+        self.service.with(|service| {
+            if let Some(service) = service {
+                service.set_exclusive(after.exclusive);
+            }
+        });
     }
 
     // Rooms and people.

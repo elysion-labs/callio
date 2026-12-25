@@ -46,6 +46,7 @@ icons! {
     Duck = "effect-duck",
     Echo = "echo",
     Effects = "effects",
+    Exclusive = "exclusive",
     Fanfare = "effect-fanfare",
     Fart = "effect-fart",
     Fingerprint = "fingerprint",

@@ -118,12 +118,15 @@ mod other {
     pub(crate) struct CallService;
 
     impl CallService {
-        pub(crate) fn start(_room: &str) -> Self {
+        pub(crate) fn start(_room: &str, _exclusive: bool) -> Self {
             Self
         }
 
         #[expect(clippy::unused_self)]
         pub(crate) fn show(&self, _room: &str, _muted: bool, _held: bool) {}
+
+        #[expect(clippy::unused_self)]
+        pub(crate) fn set_exclusive(&self, _exclusive: bool) {}
     }
 
     pub(crate) fn listen(_events: UnboundedSender<CallEvent>) {}
@@ -157,33 +160,66 @@ mod android {
 
     /// The foreground service that lets a call go on in the background.
     pub(crate) struct CallService {
-        shown: RefCell<Option<(String, bool, bool)>>,
+        shown: RefCell<Shown>,
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct Shown {
+        room: String,
+        muted: bool,
+        held: bool,
+        exclusive: bool,
     }
 
     impl CallService {
-        pub(crate) fn start(room: &str) -> Self {
-            let service = Self {
-                shown: RefCell::new(None),
+        /// With `exclusive`, other apps pause during the call.
+        pub(crate) fn start(room: &str, exclusive: bool) -> Self {
+            let shown = Shown {
+                room: room.to_owned(),
+                muted: false,
+                held: false,
+                exclusive,
             };
-            service.show(room, false, false);
-            service
+            shown.send();
+            Self {
+                shown: RefCell::new(shown),
+            }
         }
 
         /// Updates the notification.
         pub(crate) fn show(&self, room: &str, muted: bool, held: bool) {
-            let next = Some((room.to_owned(), muted, held));
-            if self.shown.replace(next.clone()) == next {
-                return;
+            self.update(|shown| {
+                room.clone_into(&mut shown.room);
+                shown.muted = muted;
+                shown.held = held;
+            });
+        }
+
+        /// Pauses other apps, or lets them play beside the call.
+        pub(crate) fn set_exclusive(&self, exclusive: bool) {
+            self.update(|shown| shown.exclusive = exclusive);
+        }
+
+        fn update(&self, change: impl FnOnce(&mut Shown)) {
+            let mut shown = self.shown.borrow_mut();
+            let before = shown.clone();
+            change(&mut shown);
+            if *shown != before {
+                shown.send();
             }
-            let title = room;
-            let text = match (held, muted) {
+        }
+    }
+
+    impl Shown {
+        fn send(&self) {
+            let text = match (self.held, self.muted) {
                 (true, _) => "通话已暂停",
                 (false, true) => "已静音",
                 (false, false) => "正在通话",
             };
-            let mute = if muted { "取消静音" } else { "静音" };
+            let mute = if self.muted { "取消静音" } else { "静音" };
             call_service(|env, class, context| {
-                let title = env.new_string(title)?;
+                let title = env.new_string(&self.room)?;
                 let text = env.new_string(text)?;
                 let mute = env.new_string(mute)?;
                 let leave = env.new_string("离开")?;
@@ -191,14 +227,15 @@ mod android {
                     class,
                     "show",
                     "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;\
-                     Ljava/lang/String;Ljava/lang/String;Z)V",
+                     Ljava/lang/String;Ljava/lang/String;ZZ)V",
                     &[
                         JValue::Object(context),
                         JValue::Object(&title),
                         JValue::Object(&text),
                         JValue::Object(&mute),
                         JValue::Object(&leave),
-                        JValue::Bool(muted.into()),
+                        JValue::Bool(self.muted.into()),
+                        JValue::Bool(self.exclusive.into()),
                     ],
                 )?
                 .v()

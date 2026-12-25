@@ -24,7 +24,9 @@ import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
@@ -32,8 +34,9 @@ import android.provider.Settings;
 /**
  * Keeps a call and its microphone running in the background, with a notification to mute and leave.
  *
- * <p>It holds the audio focus, so that other apps pause and the call pauses for a phone call, and
- * keeps the processor and the Wi-Fi awake while the screen is off.
+ * <p>It pauses the call for a phone call, and keeps the processor and the Wi-Fi awake while the
+ * screen is off. If the user wants the sound for the call alone, it holds the audio focus, so that
+ * other apps pause.
  *
  * <p>A media session puts the call among the system's media controls.
  *
@@ -46,14 +49,22 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
     static final String EVENT = "event";
     private static final String CHANNEL = "call";
     private static final int NOTIFICATION = 1;
+    private static final long MODE_CHECK_MILLIS = 1000;
 
     private MediaSession session;
     private Bitmap art;
     private AudioFocusRequest focus;
     private PowerManager.WakeLock processor;
     private WifiManager.WifiLock wifi;
+
     /** Android 12 and later. */
     private Object modes;
+
+    /** Checks the mode before Android 12. */
+    private final Handler timer = new Handler(Looper.getMainLooper());
+
+    /** Whether other apps should pause. */
+    private boolean exclusive;
 
     /** Another app has the focus for a while. */
     private boolean interrupted;
@@ -61,6 +72,7 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
     private boolean phoneCall;
     private boolean held;
     private long since;
+
     /** The same moment on the clock that media positions use. */
     private long started;
 
@@ -71,14 +83,16 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
             String text,
             String mute,
             String leave,
-            boolean muted) {
+            boolean muted,
+            boolean exclusive) {
         context.startService(
                 new Intent(context, CallService.class)
                         .putExtra("title", title)
                         .putExtra("text", text)
                         .putExtra("mute", mute)
                         .putExtra("leave", leave)
-                        .putExtra("muted", muted));
+                        .putExtra("muted", muted)
+                        .putExtra("exclusive", exclusive));
     }
 
     public static void stop(Context context) {
@@ -106,11 +120,8 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
                         .setAcceptsDelayedFocusGain(true)
                         .setOnAudioFocusChangeListener(this)
                         .build();
-        // It is delayed while a phone call runs.
-        interrupted =
-                audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_DELAYED;
+        // The focus does not tell of every phone call: the service may not have it.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            // The focus may be gone when the phone rings, for example to a video.
             AudioManager.OnModeChangedListener listener =
                     mode -> {
                         phoneCall = mode == AudioManager.MODE_IN_CALL;
@@ -119,6 +130,31 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
             audio.addOnModeChangedListener(getMainExecutor(), listener);
             modes = listener;
             phoneCall = audio.getMode() == AudioManager.MODE_IN_CALL;
+            holdOrResume();
+        } else {
+            checkMode();
+        }
+    }
+
+    private void checkMode() {
+        phoneCall = getSystemService(AudioManager.class).getMode() == AudioManager.MODE_IN_CALL;
+        holdOrResume();
+        timer.postDelayed(this::checkMode, MODE_CHECK_MILLIS);
+    }
+
+    /** Pauses other apps, or lets them play beside the call. */
+    private void setExclusive(boolean wanted) {
+        if (exclusive == wanted) {
+            return;
+        }
+        exclusive = wanted;
+        AudioManager audio = getSystemService(AudioManager.class);
+        if (wanted) {
+            // It is delayed while a phone call runs.
+            interrupted = audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_DELAYED;
+        } else {
+            audio.abandonAudioFocusRequest(focus);
+            interrupted = false;
         }
         holdOrResume();
     }
@@ -198,6 +234,7 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
         int muteIcon =
                 drawable(intent.getBooleanExtra("muted", false) ? "callio_mic" : "callio_mic_off");
         describe(title, text, mute, leave, muteIcon);
+        setExclusive(intent.getBooleanExtra("exclusive", true));
         Notification.Builder builder =
                 new Notification.Builder(this, CHANNEL)
                         .setSmallIcon(drawable("callio_mic"))
@@ -263,6 +300,7 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             audio.removeOnModeChangedListener((AudioManager.OnModeChangedListener) modes);
         }
+        timer.removeCallbacksAndMessages(null);
         wifi.release();
         processor.release();
         // The next call starts with the devices.
