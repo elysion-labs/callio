@@ -99,7 +99,11 @@ async fn main() -> anyhow::Result<()> {
                 let id = (!id.is_empty()).then(|| id.trim().to_owned());
                 match key {
                     "q" => break,
-                    "m" => client.command(Command::SetMuted(!snapshots.borrow().muted)),
+                    "m" => {
+                        // The command waits until nobody reads the snapshot.
+                        let muted = snapshots.borrow().muted;
+                        client.command(Command::SetMuted(!muted));
+                    }
                     "d" => println!("{:#?}", snapshots.borrow().audio.devices),
                     "i" => selection.input = id,
                     "o" => selection.output = id,
