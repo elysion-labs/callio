@@ -10,6 +10,9 @@
 
 更新日志要改就改 main 上的说明文件，发布 PR 会跟着更新。直接改 PR 的话，下次推 main 会被覆盖。
 
+> [!NOTE]
+> 0.1.0 准备好之前，推送 main 不会建发布 PR。要建时在 **Actions › Release** 里点 *Run workflow*。
+
 ## 第一次使用前
 
 在仓库的 GitHub 设置里：

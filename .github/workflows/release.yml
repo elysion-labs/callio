@@ -29,7 +29,8 @@ jobs:
   version:
     name: Release pull request
     needs: plan
-    if: needs.plan.outputs.release == 'false'
+    # On hold until 0.1.0 is ready: only "Run workflow" on GitHub opens it.
+    if: needs.plan.outputs.release == 'false' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
