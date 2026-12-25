@@ -61,11 +61,11 @@ jobs:
           rustup toolchain install $RUST --profile minimal
           rustup default $RUST
           if [ ${{ matrix.target }} = android ]; then rustup target add aarch64-linux-android; fi
+      # Its `components` fails on Windows. `nsh package` fetches what it lacks.
       - uses: native-shell/setup-nsh@v1
         if: steps.plan.outputs.build == 'true'
         with:
           version: ${{ env.NSH }}
-          components: ${{ matrix.target == 'android' && 'android' || '' }}
 
       - name: Package for Windows
         if: steps.plan.outputs.build == 'true' && matrix.target == 'windows'
