@@ -12,14 +12,73 @@ use crate::{
     ui::{self, Icon, motion},
 };
 
-const ICON: f32 = 24.0;
-/// A button and the gap after it.
-const STEP: f32 = 44.0 + GAP;
-const GAP: f32 = 8.0;
-/// The three buttons that always show, with what is around them.
-const SHORT: f32 = 3.0 * STEP - GAP + 2.0 * PADDING + 2.0;
-const LONG: f32 = 320.0;
-const PADDING: f32 = 8.0;
+/// The most buttons that the bar holds.
+const MOST: f32 = 6.0;
+/// The bar never gets wider than this while it says which room it is.
+const LONG: f32 = 400.0;
+
+/// Sizes of the bar. A thumb needs larger buttons than a pointer.
+#[derive(Clone, Copy)]
+struct Sizes {
+    button: f32,
+    icon: f32,
+    held: f32,
+    gap: f32,
+    padding: f32,
+}
+
+impl Sizes {
+    /// What fits in the window. On a phone, the buttons get as large as [`MOST`] of
+    /// them allow, so that they are as large for everyone.
+    fn now() -> Self {
+        if is_desktop() {
+            Self {
+                button: 44.0,
+                icon: 24.0,
+                held: 30.0,
+                gap: 8.0,
+                padding: 8.0,
+            }
+        } else {
+            Self::on_phone(window().width.0)
+        }
+    }
+
+    fn on_phone(window: f32) -> Self {
+        let (gap, padding) = (6.0, 6.0);
+        let inside = window - 2.0 * SIDES - 2.0 * padding - BORDERS;
+        Self {
+            button: ((inside + gap) / MOST - gap).clamp(44.0, 58.0).floor(),
+            icon: 28.0,
+            held: 36.0,
+            gap,
+            padding,
+        }
+    }
+
+    /// A button and the gap before it.
+    fn step(self) -> f32 {
+        self.button + self.gap
+    }
+
+    /// The width of the bar around this many buttons.
+    fn around(self, buttons: f32) -> f32 {
+        buttons * self.step() - self.gap + 2.0 * self.padding + BORDERS
+    }
+
+    /// The width of the bar that says which room it is.
+    fn long() -> f32 {
+        if is_desktop() {
+            320.0
+        } else {
+            (window().width.0 - 2.0 * SIDES).min(LONG)
+        }
+    }
+}
+
+/// What stays free beside the bar on a phone.
+const SIDES: f32 = 12.0;
+const BORDERS: f32 = 2.0;
 
 /// Only buttons inside the room. Elsewhere it grows and says which room it is.
 pub(crate) fn call_bar(session: Session, page: Memo<Page>) -> impl IntoElement {
@@ -36,18 +95,11 @@ pub(crate) fn call_bar(session: Session, page: Memo<Page>) -> impl IntoElement {
                 motion::stretch(bar);
             }
         });
-        let long = move || {
-            if is_desktop() {
-                LONG
-            } else {
-                (window().width.0 - 32.0).min(400.0)
-            }
-        };
         let manages = computed(move || session.role().manages());
         let width = move || match (inside.get(), manages.get()) {
-            (true, true) => SHORT + 3.0 * STEP,
-            (true, false) => SHORT + 2.0 * STEP,
-            (false, _) => long(),
+            (true, true) => Sizes::now().around(6.0),
+            (true, false) => Sizes::now().around(5.0),
+            (false, _) => Sizes::long(),
         };
         let content = view()
             .element_ref(&bar)
@@ -57,19 +109,19 @@ pub(crate) fn call_bar(session: Session, page: Memo<Page>) -> impl IntoElement {
             .self_center()
             .overflow_hidden()
             .mb_4()
-            .p(px(PADDING))
+            .p(move || px(Sizes::now().padding))
             .w(move || px(width()))
-            .corners(px(18.0))
+            .corners(px(if is_desktop() { 18.0 } else { 20.0 }))
             .border_1()
             .border_color(move || theme().input)
             .bg(move || theme().popover)
             .when(!is_desktop(), |v| v.mb_safe_area_plus(px(12.0)))
-            .child(about(session, inside, move || long() - SHORT))
+            .child(about(session, inside))
             .child(mute(session))
-            .child(deafen(session).ml(px(GAP)))
+            .child(deafen(session).ml(gap))
             .child(emojis(session, inside))
             .child(only_inside(inside, effects(session)))
-            .child(leave(session).ml(px(GAP)))
+            .child(leave(session).ml(gap))
             .child(when(manages, move || {
                 only_inside(inside, room_settings(session))
             }));
@@ -79,11 +131,7 @@ pub(crate) fn call_bar(session: Session, page: Memo<Page>) -> impl IntoElement {
 
 /// The room. A press goes there. It keeps its width while the bar closes over it, so
 /// that its text does not wrap on the way.
-fn about(
-    session: Session,
-    inside: Memo<bool>,
-    width: impl Fn() -> f32 + Copy + 'static,
-) -> impl IntoElement {
+fn about(session: Session, inside: Memo<bool>) -> impl IntoElement {
     let name = move || {
         let room = session.current_room();
         room.map(|room| room.settings.name).unwrap_or_default()
@@ -122,7 +170,8 @@ fn about(
         }));
     let content = view()
         .flex_shrink_0()
-        .w(move || px(width()))
+        // Beside it are the three buttons that always show.
+        .w(move || px(Sizes::long() - Sizes::now().around(3.0)))
         .accessibility_elements_hidden(inside)
         .style_when(inside, |s| s.opacity(0.0))
         .child(button);
@@ -133,21 +182,41 @@ fn about(
 fn only_inside(inside: Memo<bool>, button: ButtonElement) -> impl IntoElement {
     let place = view()
         .flex_shrink_0()
-        .w(move || px(if inside.get() { STEP } else { 0.0 }))
+        .w(move || {
+            px(if inside.get() {
+                Sizes::now().step()
+            } else {
+                0.0
+            })
+        })
         .accessibility_elements_hidden(move || !inside.get())
         .style_when(
             move || !inside.get(),
             |s| s.opacity(0.0).pointer_events(PointerEvents::None),
         )
-        .child(button.ml(px(GAP)).focusable(inside));
+        .child(button.ml(gap).focusable(inside));
     motion::smooth(place, motion::FAST)
+}
+
+/// One of the bar's buttons.
+fn key(
+    label: impl IntoReactive<SharedString>,
+    content: impl IntoElement,
+    off: impl Fn() -> bool + 'static,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    ui::icon_button(label, content, off, on_press).size(|| px(Sizes::now().button))
+}
+
+fn gap() -> Points {
+    px(Sizes::now().gap)
 }
 
 fn mute(session: Session) -> ButtonElement {
     let muted = move || session.snapshot(|s| s.muted);
-    ui::icon_button(
+    key(
         move || if muted() { "取消静音" } else { "静音" },
-        ui::swap(Icon::Mic, Icon::MicOff, ICON, muted),
+        ui::swap(Icon::Mic, Icon::MicOff, Sizes::now().icon, muted),
         muted,
         move || session.toggle_muted(),
     )
@@ -155,7 +224,7 @@ fn mute(session: Session) -> ButtonElement {
 
 fn deafen(session: Session) -> ButtonElement {
     let deafened = move || session.snapshot(|s| s.deafened);
-    ui::icon_button(
+    key(
         move || {
             if deafened() {
                 "恢复声音"
@@ -163,7 +232,7 @@ fn deafen(session: Session) -> ButtonElement {
                 "关闭声音"
             }
         },
-        ui::swap(Icon::Hear, Icon::HearOff, ICON, deafened),
+        ui::swap(Icon::Hear, Icon::HearOff, Sizes::now().icon, deafened),
         deafened,
         move || session.toggle_deafened(),
     )
@@ -173,15 +242,15 @@ fn deafen(session: Session) -> ButtonElement {
 /// press puts it down.
 fn emojis(session: Session, inside: Memo<bool>) -> impl IntoElement {
     let held = computed(move || session.in_hand());
-    let button = ui::icon_button(
+    let button = key(
         move || match held.get() {
             Some(emoji) => format!("放下{}", emojis::name(emoji)),
             None => "表情".to_owned(),
         },
         dynamic(move || {
             let shown = held.get().map_or_else(
-                || ui::icon(Icon::Emoji, ICON).into_element(),
-                |emoji| ui::emoji(emoji, 30.0).into_element(),
+                || ui::icon(Icon::Emoji, Sizes::now().icon).into_element(),
+                |emoji| ui::emoji(emoji, Sizes::now().held).into_element(),
             );
             motion::pop(view().child(shown))
         }),
@@ -200,27 +269,27 @@ fn emojis(session: Session, inside: Memo<bool>) -> impl IntoElement {
 }
 
 fn effects(session: Session) -> ButtonElement {
-    ui::icon_button(
+    key(
         "音效",
-        ui::icon(Icon::Effects, ICON),
+        ui::icon(Icon::Effects, Sizes::now().icon),
         || false,
         move || session.open(Dialog::Effects),
     )
 }
 
 fn leave(session: Session) -> ButtonElement {
-    ui::icon_button(
+    key(
         "离开房间",
-        ui::icon(Icon::Leave, ICON),
+        ui::icon(Icon::Leave, Sizes::now().icon),
         || false,
         move || session.leave(),
     )
 }
 
 fn room_settings(session: Session) -> ButtonElement {
-    ui::icon_button(
+    key(
         "房间设置",
-        ui::icon(Icon::RoomSettings, ICON),
+        ui::icon(Icon::RoomSettings, Sizes::now().icon),
         || false,
         move || {
             if let Some(room) = untracked(|| session.current_room()) {
@@ -228,4 +297,19 @@ fn room_settings(session: Session) -> ButtonElement {
             }
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Sizes;
+
+    #[test]
+    fn six_buttons_fit_on_every_phone() {
+        for window in [336.0, 360.0, 393.0, 412.0, 430.0, 800.0] {
+            let sizes = Sizes::on_phone(window);
+            assert!(sizes.around(6.0) <= window, "{window}");
+            assert!((44.0..=58.0).contains(&sizes.button), "{window}");
+        }
+        assert!(Sizes::on_phone(360.0).button >= 48.0);
+    }
 }
