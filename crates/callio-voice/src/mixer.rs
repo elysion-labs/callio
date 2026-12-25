@@ -1,0 +1,112 @@
+//! Combines all remote speakers into one playback stream.
+
+use std::collections::HashMap;
+
+use crate::{Limiter, PLAYBACK_FRAME, Playout};
+
+const MAX_VOLUME: f32 = 2.0;
+
+struct Speaker {
+    playout: Playout,
+    volume: f32,
+}
+
+/// Decodes and mixes the speakers of a room.
+#[derive(Default)]
+pub struct Mixer {
+    speakers: HashMap<u32, Speaker>,
+    limiter: Limiter,
+}
+
+impl Mixer {
+    /// Starts playing a sender at normal volume. Does nothing when it is known.
+    pub fn add(&mut self, sender: u32) {
+        self.speakers.entry(sender).or_insert_with(|| Speaker {
+            playout: Playout::default(),
+            volume: 1.0,
+        });
+    }
+
+    /// Stops playing a sender.
+    pub fn remove(&mut self, sender: u32) {
+        self.speakers.remove(&sender);
+    }
+
+    /// Sets a sender's volume, from 0 for muted to 2 for double. Values that are
+    /// not finite are ignored.
+    pub fn set_volume(&mut self, sender: u32, volume: f32) {
+        if let Some(speaker) = self.speakers.get_mut(&sender)
+            && volume.is_finite()
+        {
+            speaker.volume = volume.clamp(0.0, MAX_VOLUME);
+        }
+    }
+
+    /// Adds a received frame. Frames of senders that were not added are ignored.
+    pub fn insert(&mut self, sender: u32, seq: u32, timestamp: u32, payload: &[u8]) {
+        if let Some(speaker) = self.speakers.get_mut(&sender) {
+            speaker.playout.insert(seq, timestamp, payload);
+        }
+    }
+
+    /// Writes the next 20 ms of interleaved stereo.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `out` is not [`PLAYBACK_FRAME`] samples long.
+    pub fn mix(&mut self, out: &mut [f32]) {
+        assert_eq!(out.len(), PLAYBACK_FRAME, "playback frame length");
+        out.fill(0.0);
+        let mut one = [0.0; PLAYBACK_FRAME];
+        for speaker in self.speakers.values_mut() {
+            speaker.playout.pull(&mut one);
+            for (out, sample) in out.iter_mut().zip(&one) {
+                *out += sample * speaker.volume;
+            }
+        }
+        self.limiter.process(out, 2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CaptureConfig, CapturePipeline, Channels, FRAME_SAMPLES, Quality};
+
+    #[test]
+    fn mixes_known_speakers_without_clipping_and_honors_volume() {
+        let config = CaptureConfig {
+            echo_cancellation: false,
+            voice_threshold: None,
+            ..CaptureConfig::new(Quality::HighFidelity, Channels::Mono)
+        };
+        let mut pipeline = CapturePipeline::new(config).unwrap();
+        let mut mixer = Mixer::default();
+        for sender in 1..=8 {
+            mixer.add(sender);
+        }
+        let mut out = [0.0; PLAYBACK_FRAME];
+        let mut peak = 0.0_f32;
+        let mut play = |mixer: &mut Mixer, seq: u32| {
+            let wave = (0..FRAME_SAMPLES).map(|i| 0.8 * (i as f32 * 0.052_36).sin());
+            for frame in pipeline.process(wave.collect()).unwrap() {
+                for sender in 1..=9 {
+                    mixer.insert(sender, seq, frame.timestamp, &frame.payload);
+                }
+            }
+            mixer.mix(&mut out);
+            out.iter().fold(0.0_f32, |max, s| max.max(s.abs()))
+        };
+        for seq in 0..50 {
+            peak = peak.max(play(&mut mixer, seq));
+        }
+        assert!((0.9..=0.98).contains(&peak), "peak {peak}");
+
+        for sender in 1..=7 {
+            mixer.set_volume(sender, 0.0);
+        }
+        mixer.set_volume(8, f32::NAN);
+        mixer.remove(8);
+        assert_eq!(play(&mut mixer, 50), 0.0);
+    }
+}

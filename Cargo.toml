@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/elysion-labs/callio"
+publish = false
+
+[workspace.dependencies]
+callio-proto = { path = "crates/callio-proto" }
+callio-transport = { path = "crates/callio-transport" }
+anyhow = "1"
+bitflags = "2"
+earshot = "2"
+bytes = "1"
+neteq = { version = "1", default-features = false, features = ["ropus"] }
+opus = "0.4"
+postcard = { version = "1", features = ["use-std"] }
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+sonora = "0.3"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+# Signal processing misses real-time deadlines without optimization.
+[profile.dev.package."*"]
+opt-level = 2
+[profile.dev.package.callio-voice]
+opt-level = 2
