@@ -216,7 +216,8 @@ pub(crate) fn sign_in(session: Session) -> AnyElement {
 
 pub(crate) fn choose_picture(session: Session) -> AnyElement {
     let account = move || session.snapshot(|s| s.account.clone().unwrap_or_default());
-    let chosen = move || account().avatar.is_some();
+    // Only this: a button that is made again under the finger misses the press.
+    let chosen = computed(move || account().avatar.is_some());
     let go_on = move || session.show(Page::CheckSound);
     page(
         view()
@@ -249,7 +250,7 @@ pub(crate) fn choose_picture(session: Session) -> AnyElement {
                     .flex_row()
                     .gap_3()
                     .child(dynamic(move || {
-                        let (label, act): (_, Box<dyn Fn()>) = if chosen() {
+                        let (label, act): (_, Box<dyn Fn()>) = if chosen.get() {
                             ("换一张", Box::new(move || session.pick_avatar()))
                         } else {
                             ("跳过", Box::new(go_on))
@@ -257,7 +258,7 @@ pub(crate) fn choose_picture(session: Session) -> AnyElement {
                         ui::button(Variant::Secondary, label, act).flex_1()
                     }))
                     .child(dynamic(move || {
-                        let (label, act): (_, Box<dyn Fn()>) = if chosen() {
+                        let (label, act): (_, Box<dyn Fn()>) = if chosen.get() {
                             ("下一步", Box::new(go_on))
                         } else {
                             ("选择图片", Box::new(move || session.pick_avatar()))
