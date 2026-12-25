@@ -462,3 +462,20 @@ fn a_phone_opens_and_closes_the_drawer() {
     app.wait_for_gone("label:震动反馈", WAIT).unwrap();
     app.wait_for("text:大厅").unwrap();
 }
+
+#[test]
+fn a_card_shows_only_who_is_there() {
+    let server = TestServer::start();
+    let friend = server.friend("小红", &server.setup_code, 0.0);
+    friend.command(Command::Join(1));
+    let mut app = server.app(server.register("小明", ""));
+    for _ in 0..3 {
+        app.wait_for_within("text:1 / 32", WAIT).unwrap();
+        app.wait_for_within("text:小", WAIT).unwrap();
+        friend.command(Command::Leave);
+        app.wait_for_within("text:0 / 32", WAIT).unwrap();
+        app.wait_for_gone("text:小", Duration::from_secs(1))
+            .unwrap();
+        friend.command(Command::Join(1));
+    }
+}

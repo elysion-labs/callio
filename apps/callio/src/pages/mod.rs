@@ -57,39 +57,58 @@ fn message(session: Session) -> impl IntoElement {
     })
 }
 
-/// The top of a page: a title with a line below it, and icons at its ends. On the
-/// desktops the window buttons share its first line.
+/// The top of a page in one row: a title, something about it, and icons at the ends.
+/// The window buttons of the desktops stand in the same row.
 fn header(
     back: Option<AnyElement>,
     title: impl IntoReactive<SharedString>,
     about: impl IntoReactive<SharedString>,
     actions: View,
 ) -> View {
-    let bar = view().flex_row().items_start().gap_2p5().pb_3();
-    let bar = if is_desktop() {
-        ui::beside_window_buttons(bar).pt(px(6.0))
-    } else {
-        bar.px_4().pt_safe_area_plus(px(8.0))
-    };
-    // The middle of the title is the middle of the icons.
-    let inset = if is_desktop() { 4.0 } else { 8.0 };
-    bar.children(back)
+    let names = view()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex_row()
+        .items_baseline()
+        .gap_2()
         .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .pt(px(inset))
-                .child(ui::heading(title).number_of_lines(1))
-                .child(ui::hint(about)),
+            ui::heading(title)
+                .text_base()
+                .flex_shrink(1.0)
+                .number_of_lines(1),
         )
-        .child(actions.flex_row())
+        // Where there is little room, the title stays whole for longer.
+        .child(
+            ui::hint(about)
+                .text_xs()
+                .flex_shrink(100.0)
+                .min_w(px(0.0))
+                .number_of_lines(1),
+        );
+    let bar = view().flex_row().items_center().gap_2();
+    let bar = if is_desktop() {
+        ui::beside_window_buttons(bar)
+    } else {
+        bar.px_4().pt_safe_area_plus(px(4.0))
+    };
+    bar.children(back).child(names).child(actions.flex_row())
 }
+
+/// Below this width of the window, the cards are narrower than elsewhere.
+const TWO_COLUMNS: f32 = 400.0;
 
 /// A square grid of cards.
 fn grid() -> View {
     view()
         .grid()
-        .grid_template_columns("repeat(auto-fill, minmax(150px, 1fr))")
+        .grid_template_columns(move || {
+            // The smallest windows and phones have two columns too.
+            if window().width < px(TWO_COLUMNS) {
+                "repeat(2, minmax(0px, 1fr))"
+            } else {
+                "repeat(auto-fill, minmax(150px, 1fr))"
+            }
+        })
         .gap_3()
 }
 

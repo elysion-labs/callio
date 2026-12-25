@@ -112,7 +112,7 @@ pub(crate) fn modal_title(
         .gap_3()
         .child(
             tokens::heading(title)
-                .text_lg()
+                .text_base()
                 .flex_1()
                 .min_w(px(0.0))
                 .number_of_lines(1),
