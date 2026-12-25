@@ -34,6 +34,7 @@ owner crown F59E0B
 picture image 06B6D4
 quality audio-lines EC4899
 room door-open F59E0B
+room-settings settings F59E0B
 server server 5393FF
 settings settings 8B5CF6
 sign-out log-out F43F5E

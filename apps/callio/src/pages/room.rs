@@ -37,7 +37,6 @@ pub(crate) fn room(session: Session) -> AnyElement {
 
 fn top(session: Session) -> impl IntoElement {
     let settings = computed(move || session.current_room().map(|room| room.settings));
-    let manages = computed(move || session.role().manages());
     let count = move || {
         session.current_room().map_or_else(String::new, |room| {
             format!("{} / {} 人", room.members.len(), room.settings.capacity)
@@ -56,20 +55,10 @@ fn top(session: Session) -> impl IntoElement {
             view()
                 .flex_1()
                 .min_w(px(0.0))
-                .items_start()
-                .child(dynamic(move || {
-                    let name = move || settings.get().map(|s| s.name).unwrap_or_default();
-                    let name = ui::heading(name).flex_shrink(1.0).number_of_lines(1);
-                    if !manages.get() {
-                        return name.into_element();
-                    }
-                    ui::title_button("房间设置", name, move || {
-                        if let Some(room) = untracked(|| session.current_room()) {
-                            session.open(Dialog::Room(Some(room.id)));
-                        }
-                    })
-                    .into_element()
-                }))
+                .child(
+                    ui::heading(move || settings.get().map(|s| s.name).unwrap_or_default())
+                        .number_of_lines(1),
+                )
                 .child(ui::hint(count)),
         )
         .child(ui::bare_button(

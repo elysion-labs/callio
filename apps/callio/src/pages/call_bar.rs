@@ -5,17 +5,19 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::{
-    session::{Page, Session},
+    session::{Dialog, Page, Session},
     ui::{self, Icon, motion},
 };
 
 const ICON: f32 = 24.0;
-/// Three buttons with what is around them.
-const SHORT: f32 = 3.0 * 44.0 + 2.0 * 8.0 + 2.0 * PADDING + 2.0;
+/// A button and the gap after it.
+const STEP: f32 = 44.0 + 8.0;
+/// The three buttons that always show, with what is around them.
+const SHORT: f32 = 3.0 * STEP - 8.0 + 2.0 * PADDING + 2.0;
 const LONG: f32 = 320.0;
 const PADDING: f32 = 8.0;
 
-/// Only the buttons inside the room. Elsewhere it grows and says which room it is.
+/// Only buttons inside the room. Elsewhere it grows and says which room it is.
 pub(crate) fn call_bar(session: Session, page: Memo<Page>) -> impl IntoElement {
     let inside = computed(move || page.get() == Page::Room);
     let shown = computed(move || {
@@ -37,6 +39,12 @@ pub(crate) fn call_bar(session: Session, page: Memo<Page>) -> impl IntoElement {
                 (window().width.0 - 32.0).min(400.0)
             }
         };
+        let manages = computed(move || session.role().manages());
+        let width = move || match (inside.get(), manages.get()) {
+            (true, true) => SHORT + STEP,
+            (true, false) => SHORT,
+            (false, _) => long(),
+        };
         let content = view()
             .element_ref(&bar)
             .flex_row()
@@ -46,7 +54,7 @@ pub(crate) fn call_bar(session: Session, page: Memo<Page>) -> impl IntoElement {
             .overflow_hidden()
             .mb_4()
             .p(px(PADDING))
-            .w(move || px(if inside.get() { SHORT } else { long() }))
+            .w(move || px(width()))
             .rounded(px(18.0))
             .border_1()
             .border_color(move || theme().input)
@@ -59,7 +67,8 @@ pub(crate) fn call_bar(session: Session, page: Memo<Page>) -> impl IntoElement {
                     .flex_shrink_0()
                     .gap_2()
                     .children(buttons(session)),
-            );
+            )
+            .child(when(manages, move || room_settings(session, inside)));
         motion::rise(content, 8.0, motion::BASE)
     })
 }
@@ -114,6 +123,32 @@ fn about(
         .style_when(inside, |s| s.opacity(0.0))
         .child(button);
     motion::smooth(content, motion::FAST)
+}
+
+/// Takes no room outside, where the bar cuts it off.
+fn room_settings(session: Session, inside: Memo<bool>) -> impl IntoElement {
+    let button = ui::icon_button(
+        "房间设置",
+        ui::icon(Icon::RoomSettings, ICON),
+        || false,
+        move || {
+            if let Some(room) = untracked(|| session.current_room()) {
+                session.open(Dialog::Room(Some(room.id)));
+            }
+        },
+    )
+    .ml(px(STEP - 44.0))
+    .focusable(inside);
+    let place = view()
+        .flex_shrink_0()
+        .w(move || px(if inside.get() { STEP } else { 0.0 }))
+        .accessibility_elements_hidden(move || !inside.get())
+        .style_when(
+            move || !inside.get(),
+            |s| s.opacity(0.0).pointer_events(PointerEvents::None),
+        )
+        .child(button);
+    motion::smooth(place, motion::FAST)
 }
 
 fn buttons(session: Session) -> [AnyElement; 3] {

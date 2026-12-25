@@ -2,7 +2,7 @@
 
 use nsh_core::prelude::*;
 
-use super::{icon_text, role_icon, role_name};
+use super::{fact, icon_text, role_icon, role_name, row};
 use crate::{
     session::{Dialog, Session},
     ui::{self, Icon, Variant},
@@ -69,25 +69,4 @@ pub(crate) fn account(session: Session) -> View {
                     .min_w(px(0.0)),
                 ),
         )
-}
-
-/// A line of the list: what it is at the left, what it has at the right.
-fn row(label: View) -> View {
-    view()
-        .flex_row()
-        .items_center()
-        .gap_3()
-        .min_h(px(44.0))
-        .child(label)
-        .child(view().flex_1())
-}
-
-fn fact(shape: Icon, name: &'static str, value: impl Fn() -> String + 'static) -> View {
-    // Nothing else says to a screen reader what the value is.
-    row(ui::label(shape, name).accessibility_elements_hidden(false)).child(
-        ui::hint(value)
-            .flex_shrink(1.0)
-            .min_w(px(0.0))
-            .number_of_lines(1),
-    )
 }

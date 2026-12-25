@@ -4,7 +4,7 @@ use callio_client::{MAX_ROOM_NAME, Role, RoomSettings};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::{message, settings, who};
+use super::{fact, message, settings, who};
 use crate::{
     session::{Dialog, Session},
     ui::{self, Icon, Variant, motion},
@@ -72,19 +72,6 @@ fn person(session: Session, sender: u32) -> AnyElement {
     let link = move || session.snapshot(|s| s.links.get(&sender).copied());
     let silenced = move || session.hearing(user).silenced;
     let is_admin = move || account.with(|account| account.role == Role::Admin);
-    let measure = |value: Memo<String>, name: &'static str| {
-        view()
-            .flex_1()
-            .items_center()
-            .child(
-                text(move || value.get())
-                    .text_lg()
-                    .font_weight(FontWeight::MEDIUM)
-                    .tabular_nums(),
-            )
-            .child(text(name).text_xs().text_color(ui::muted))
-    };
-    let mine = move || ui::hint("延迟是你到服务器的往返时间。");
     let theirs = move || {
         view()
             .gap_4()
@@ -189,26 +176,15 @@ fn person(session: Session, sender: u32) -> AnyElement {
         )
         .child(
             view()
-                .flex_row()
-                .gap_2()
-                .child(measure(
-                    computed(move || {
-                        link().map_or("—".to_owned(), |l| format!("{} ms", l.rtt_ms))
-                    }),
-                    "延迟",
-                ))
-                .child(measure(
-                    computed(move || {
-                        link().map_or("—".to_owned(), |l| format!("{}%", l.loss_permille / 10))
-                    }),
-                    "丢包",
-                )),
+                .gap_1()
+                .child(fact(Icon::Signal, "延迟", move || {
+                    link().map_or("—".to_owned(), |l| format!("{} ms", l.rtt_ms))
+                }))
+                .child(fact(Icon::Limiter, "丢包", move || {
+                    link().map_or("—".to_owned(), |l| format!("{}%", l.loss_permille / 10))
+                })),
         )
-        .child(if me {
-            mine().into_element()
-        } else {
-            theirs().into_element()
-        })
+        .children((!me).then(theirs))
         .into_element()
 }
 

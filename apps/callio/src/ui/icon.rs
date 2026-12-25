@@ -56,6 +56,7 @@ icons! {
     Picture = "picture",
     Quality = "quality",
     Room = "room",
+    RoomSettings = "room-settings",
     Server = "server",
     Settings = "settings",
     SignOut = "sign-out",
