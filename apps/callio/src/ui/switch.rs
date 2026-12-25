@@ -1,6 +1,8 @@
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
+use super::tokens::Corners;
+
 use super::{Feel, Icon, feel, icon, motion, tokens};
 
 /// A setting that is on or off, with what it does.
@@ -23,7 +25,7 @@ pub(crate) fn switch(
         .items_center()
         .gap_3()
         .min_h(px(48.0))
-        .rounded(move || theme().radius)
+        .corners(move || theme().radius)
         .focus_visible(tokens::focus_ring)
         .track_style(|s| {
             motion::smooth(

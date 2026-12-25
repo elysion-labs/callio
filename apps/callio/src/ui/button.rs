@@ -1,6 +1,8 @@
 use nsh_base::{ButtonElement, theme};
 use nsh_core::prelude::*;
 
+use super::tokens::Corners;
+
 use super::{Icon, felt, icon, icon::chevron_right, label, motion, tokens};
 
 /// What a button means.
@@ -32,10 +34,10 @@ pub(crate) fn content_button(
     let button = key(variant, 0.97, on_press)
         .min_h(tokens::control_height())
         .px_4()
-        .py_2()
+        .py_1p5()
         .flex_row()
         .gap_1p5()
-        .rounded(move || theme().radius)
+        .corners(move || theme().radius)
         .font_weight(FontWeight::MEDIUM)
         .children(content);
     tokens::body(button)
@@ -58,7 +60,7 @@ pub(crate) fn list_action(
         // The wash reaches past the text, which lines up with what is around it.
         .mx(px(-8.0))
         .px(px(8.0))
-        .rounded(move || theme().radius)
+        .corners(move || theme().radius)
         .text_color(move || match variant {
             Variant::Danger => theme().destructive,
             Variant::Primary | Variant::Secondary => theme().foreground,
@@ -80,7 +82,7 @@ pub(crate) fn quiet_button(label: &'static str, on_press: impl Fn() + 'static) -
         .px_3()
         .items_center()
         .justify_center()
-        .rounded(move || theme().radius)
+        .corners(move || theme().radius)
         .focus_visible(tokens::focus_ring)
         .hover(|s| s.bg(|| tokens::named("secondary-hover")))
         .active(|s| s.opacity(0.7))
@@ -98,7 +100,7 @@ pub(crate) fn icon_button(
     key(Variant::Secondary, 0.94, on_press)
         .size(px(44.0))
         .flex_shrink_0()
-        .rounded(move || theme().radius)
+        .corners(move || theme().radius)
         .style_when(off, |s| s.bg(|| tokens::named("secondary-off")))
         .accessibility_label(label.clone().map(Some))
         .when(is_desktop(), |b| b.tooltip(text(label)))
@@ -117,7 +119,7 @@ pub(crate) fn pad(
         .min_w(px(0.0))
         .py_3()
         .gap_1()
-        .rounded(px(14.0))
+        .corners(px(14.0))
         .style_when(live, |s| s.outline(px(2.0)).outline_color(tokens::success))
         .child(icon(shape, 32.0))
         .child(text(name).text_xs().number_of_lines(1))
@@ -140,7 +142,7 @@ pub(crate) fn bare_button(
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .rounded(move || theme().radius)
+        .corners(move || theme().radius)
         .text_color(tokens::muted)
         .focus_visible(tokens::focus_ring)
         .hover(|s| {

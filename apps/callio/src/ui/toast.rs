@@ -1,6 +1,8 @@
 use nsh_base::theme;
 use nsh_core::{LiveRegion, prelude::*};
 
+use super::tokens::Corners;
+
 use super::{Icon, icon, motion, tokens};
 
 /// A short message over the lower part of the page, which goes by itself.
@@ -16,7 +18,7 @@ pub(crate) fn toast(
         .gap_1p5()
         .px_4()
         .py_2()
-        .rounded(move || theme().radius)
+        .corners(move || theme().radius)
         .border_1()
         .border_color(|| tokens::named("dashed"))
         .bg(move || theme().secondary)

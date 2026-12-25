@@ -3,6 +3,8 @@ use std::time::{Duration, Instant};
 use nsh_base::{dialog, theme};
 use nsh_core::prelude::*;
 
+use super::tokens::Corners;
+
 use super::{Edge, bare_button, close, drawer::drawer, motion, title_bar::drag_strip, tokens};
 
 /// A dialog that just changed its height may have moved away from the pointer. A press
@@ -48,7 +50,7 @@ pub(crate) fn modal<E: IntoElement, A: IntoElement>(
                         .max_w(relative(0.92))
                         .max_h(relative(0.88))
                         .flex_shrink(1.0)
-                        .rounded(px(20.0))
+                        .corners(px(20.0))
                         .p_5()
                         .on_layout(move |frame: &Bounds<Points>| {
                             let height = frame.size.height.0;
@@ -73,6 +75,7 @@ pub(crate) fn modal<E: IntoElement, A: IntoElement>(
                 .flex_shrink(1.0)
                 .min_h(px(0.0))
                 .rounded_t(px(24.0))
+                .border_curve(BorderCurve::Continuous)
                 .px_5()
                 .pt_3()
                 .pb_safe_area_plus(px(20.0))

@@ -36,4 +36,4 @@ pub(crate) use switch::switch;
 pub(crate) use tile::{plain_tile, tile};
 pub(crate) use title_bar::{WINDOW_BUTTONS, beside_window_buttons, drag_strip};
 pub(crate) use toast::toast;
-pub(crate) use tokens::{body, heading, hint, muted, success, warning};
+pub(crate) use tokens::{Corners, body, heading, hint, muted, success, warning};

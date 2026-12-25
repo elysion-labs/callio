@@ -4,6 +4,8 @@ use callio_client::{MAX_ROOM_NAME, Role, RoomSettings};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
+use crate::ui::Corners;
+
 use super::{effects, fact, message, settings, who};
 use crate::{
     session::{Dialog, Session},
@@ -359,7 +361,7 @@ fn invite(session: Session, after: u64) -> AnyElement {
                 .px_3()
                 .py_2()
                 .justify_center()
-                .rounded(move || theme().radius)
+                .corners(move || theme().radius)
                 .bg(move || theme().muted)
                 .child(dynamic(move || match link.get() {
                     Some(link) => text(link).text_sm().selectable(true).into_element(),

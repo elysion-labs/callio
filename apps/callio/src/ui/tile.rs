@@ -1,6 +1,8 @@
 use nsh_base::{ButtonElement, theme};
 use nsh_core::prelude::*;
 
+use super::tokens::Corners;
+
 use super::{Icon, felt, icon, motion, tokens};
 
 /// A square card for a room or a person. `live` gives it the green edge.
@@ -46,7 +48,7 @@ fn base(on_press: impl Fn() + 'static) -> ButtonElement {
         .aspect_square()
         .min_w(px(0.0))
         .p(px(13.0))
-        .rounded(px(18.0))
+        .corners(px(18.0))
         .border_1()
         .focus_visible(tokens::focus_ring);
     if reduce_motion() {

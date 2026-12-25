@@ -4,6 +4,8 @@
 use nsh_base::{ButtonElement, theme};
 use nsh_core::prelude::*;
 
+use crate::ui::Corners;
+
 use crate::{
     session::{Dialog, Page, Session},
     ui::{self, Icon, motion},
@@ -56,7 +58,7 @@ pub(crate) fn call_bar(session: Session, page: Memo<Page>) -> impl IntoElement {
             .mb_4()
             .p(px(PADDING))
             .w(move || px(width()))
-            .rounded(px(18.0))
+            .corners(px(18.0))
             .border_1()
             .border_color(move || theme().input)
             .bg(move || theme().popover)
@@ -101,7 +103,7 @@ fn about(
         .pl_1()
         .pr_2()
         .justify_center()
-        .rounded(move || theme().radius)
+        .corners(move || theme().radius)
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .active(|s| s.opacity(0.7))
         .child(

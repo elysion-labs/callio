@@ -2,6 +2,8 @@ use callio_client::DeviceInfo;
 use nsh_base::{MenuPresentation, SelectEntry, SelectItem, select, theme};
 use nsh_core::prelude::*;
 
+use super::tokens::Corners;
+
 use super::{Feel, Icon, feel, icon, motion, tokens};
 
 /// The value of the entry that follows the system.
@@ -78,7 +80,7 @@ pub(crate) fn select_field(
                     let s = s
                         .p_1()
                         .bg(move || theme().popover)
-                        .rounded(move || theme().radius)
+                        .corners(move || theme().radius)
                         .border_1()
                         .border_color(move || theme().border)
                         .shadow_lg();
@@ -108,7 +110,7 @@ pub(crate) fn select_field(
                         .gap_2()
                         .min_h(tokens::control_height())
                         .px_3()
-                        .rounded(move || theme().radius)
+                        .corners(move || theme().radius)
                         .bg(move || theme().secondary)
                         .shadow(tokens::raised())
                         .hover(|s| s.bg(|| tokens::named("secondary-hover")))

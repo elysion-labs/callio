@@ -1,6 +1,8 @@
 use nsh_base::theme;
 use nsh_core::{LiveRegion, prelude::*};
 
+use super::tokens::Corners;
+
 use super::{Icon, icon, motion, spinner};
 
 /// How serious a notice is.
@@ -20,7 +22,7 @@ pub(crate) fn notice(tone: Tone, message: impl IntoReactive<SharedString>) -> im
         .gap_2()
         .px_3()
         .py_2()
-        .rounded(move || theme().radius)
+        .corners(move || theme().radius)
         .border_1()
         .border_color(move || theme().border)
         .bg(move || theme().muted)

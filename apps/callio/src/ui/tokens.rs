@@ -5,8 +5,18 @@ use nsh_core::{Color, element::StyleRefinement, prelude::*};
 
 /// Height of buttons, fields and selects.
 pub(super) fn control_height() -> Points {
-    px(if is_desktop() { 40.0 } else { 48.0 })
+    px(if is_desktop() { 36.0 } else { 44.0 })
 }
+
+/// The shape of everything that is not a circle.
+pub(crate) trait Corners: Styled {
+    /// Corners that ease into the edges, without the visible joint of a quarter circle.
+    fn corners(self, radius: impl IntoReactive<Length>) -> Self {
+        self.rounded(radius).border_curve(BorderCurve::Continuous)
+    }
+}
+
+impl<S: Styled> Corners for S {}
 
 /// Text of controls and rows.
 pub(crate) fn body<S: Styled>(element: S) -> S {

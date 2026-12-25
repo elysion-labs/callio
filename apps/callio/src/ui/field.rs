@@ -1,6 +1,8 @@
 use nsh_base::{Input, input, theme};
 use nsh_core::{LiveRegion, prelude::*};
 
+use super::tokens::Corners;
+
 use super::{Icon, icon, motion, tokens};
 
 /// A text field under its label, with what is wrong below it.
@@ -64,7 +66,7 @@ pub(crate) fn plain_field(
         .auto_correct(false)
         .min_h(tokens::control_height())
         .px_3()
-        .rounded(move || theme().radius)
+        .corners(move || theme().radius)
         .border_1()
         .border_color(move || {
             if wrong() {
