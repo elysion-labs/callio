@@ -9,7 +9,7 @@
 //   node scripts/release.mjs pending   tells GitHub Actions whether to release
 
 import { execFileSync } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const path = (name) => fileURLToPath(new URL(`../${name}`, import.meta.url));
@@ -81,9 +81,29 @@ function notes() {
   return part.slice(part.indexOf("\n")).trim();
 }
 
+/** The notes for GitHub. A heading shows the picture of its name, if the version has one. */
+function illustrated(ref) {
+  const assets = `https://raw.githubusercontent.com/elysion-labs/callio/${ref}/docs/assets`;
+  return notes().replace(/^### (.+)$/gm, (heading, name) => {
+    if (!existsSync(path(`docs/assets/releases/${version}/${name}.webp`))) return heading;
+    const file = `${assets}/releases/${version}/${encodeURIComponent(name)}.webp`;
+    return `${heading}\n\n<img width="100%" src="${file}" alt="" />`;
+  });
+}
+
+function banner(ref) {
+  const assets = `https://raw.githubusercontent.com/elysion-labs/callio/${ref}/docs/assets`;
+  return `<picture>
+  <source srcset="${assets}/banner-dark.webp" media="(prefers-color-scheme: dark)" />
+  <img width="100%" src="${assets}/banner-light.webp" alt="Callio：和朋友开口就聊" />
+</picture>`;
+}
+
 function page() {
   const file = (name) => `[\`${name}\`](${REPOSITORY}/releases/download/v${version}/${name})`;
-  return `## 下载
+  return `${banner(`v${version}`)}
+
+## 下载
 
 | 系统 | 文件 |
 |---|---|
@@ -97,7 +117,7 @@ function page() {
 
 ## 更新内容
 
-${notes()}`;
+${illustrated(`v${version}`)}`;
 }
 
 function pull() {
@@ -107,7 +127,7 @@ main 有新的更新说明时，这里会自动更新。要改内容，请改 ma
 
 ## v${version}
 
-${notes()}`;
+${illustrated("main")}`;
 }
 
 /** A version without its tag still has to be released, also after a failed attempt. */
