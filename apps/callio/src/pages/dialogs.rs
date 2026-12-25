@@ -57,6 +57,27 @@ pub(crate) fn host(session: Session) -> AnyElement {
     )
 }
 
+/// A title and answers that always show, with `body` between them, which scrolls in a
+/// window too low for all of it.
+fn framed(top: impl IntoElement, body: View, bottom: Option<AnyElement>) -> AnyElement {
+    view()
+        .gap_4()
+        .flex_shrink(1.0)
+        .min_h(px(0.0))
+        .child(top)
+        .child(
+            scroll()
+                .flex_shrink(1.0)
+                .min_h(px(0.0))
+                // Room for the light around keys, which the scroll would cut off.
+                .mx(px(-8.0))
+                .my(px(-4.0))
+                .child(body.gap_4().px(px(8.0)).py(px(4.0))),
+        )
+        .children(bottom)
+        .into_element()
+}
+
 fn person(session: Session, sender: u32) -> AnyElement {
     // Stays while the dialog closes after they left.
     let Some(first) = untracked(|| session.person(sender)) else {
@@ -157,23 +178,20 @@ fn person(session: Session, sender: u32) -> AnyElement {
                     )),
             )
     };
-    view()
-        .gap_4()
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .child(who(session, move || account.get()))
-                .child(ui::bare_button(
-                    ui::Edge::Right,
-                    "关闭",
-                    ui::close(),
-                    move || {
-                        session.close();
-                    },
-                )),
-        )
+    let top = view()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .child(who(session, move || account.get()))
+        .child(ui::bare_button(
+            ui::Edge::Right,
+            "关闭",
+            ui::close(),
+            move || {
+                session.close();
+            },
+        ));
+    let body = view()
         .child(
             view()
                 .gap_1()
@@ -184,8 +202,8 @@ fn person(session: Session, sender: u32) -> AnyElement {
                     link().map_or("—".to_owned(), |l| format!("{}%", l.loss_permille / 10))
                 })),
         )
-        .children((!me).then(theirs))
-        .into_element()
+        .children((!me).then(theirs));
+    framed(top, body, None)
 }
 
 fn edit_room(session: Session, room: Option<u32>) -> AnyElement {
@@ -232,9 +250,7 @@ fn edit_room(session: Session, room: Option<u32>) -> AnyElement {
         "新建房间"
     };
     let done = if room.is_some() { "保存" } else { "创建" };
-    view()
-        .gap_4()
-        .child(ui::modal_title(title, move || session.close()))
+    let body = view()
         .child(ui::field(
             Icon::Room,
             "房间名",
@@ -277,11 +293,13 @@ fn edit_room(session: Session, room: Option<u32>) -> AnyElement {
                     "删除房间",
                     move || session.open(Dialog::DeleteRoom(room)),
                 ))
-        }))
-        .child(answers(session, Variant::Primary, done, move || {
-            untracked(save);
-        }))
-        .into_element()
+        }));
+    let bottom = answers(session, Variant::Primary, done, move || untracked(save));
+    framed(
+        ui::modal_title(title, move || session.close()),
+        body,
+        Some(bottom.into_element()),
+    )
 }
 
 fn delete_room(session: Session, room: u32) -> AnyElement {
@@ -318,23 +336,16 @@ fn confirm(
     action: &'static str,
     act: impl Fn() + 'static,
 ) -> AnyElement {
-    view()
-        .gap_4()
-        .child(
-            view()
-                .gap_1()
-                .child(ui::modal_title(title, move || session.close()))
-                .child(ui::hint(explanation)),
-        )
-        .child(answers(session, Variant::Danger, action, act))
-        .into_element()
+    framed(
+        ui::modal_title(title, move || session.close()),
+        view().child(ui::hint(explanation)),
+        Some(answers(session, Variant::Danger, action, act).into_element()),
+    )
 }
 
 fn invite(session: Session, after: u64) -> AnyElement {
     let link = computed(move || session.invite_after(after));
-    view()
-        .gap_4()
-        .child(ui::modal_title("邀请朋友", move || session.close()))
+    let body = view()
         .child(ui::hint("朋友粘贴这个链接就能注册，不用输入地址和指纹。"))
         .child(
             view()
@@ -349,16 +360,18 @@ fn invite(session: Session, after: u64) -> AnyElement {
                     None => ui::spinner().into_element(),
                 })),
         )
-        .child(ui::hint("7 天内有效，最多 10 人使用。"))
-        .child(
-            ui::button(Variant::Primary, "复制链接", move || {
-                if let Some(link) = link.get_untracked() {
-                    session.copy_invite(link);
-                }
-            })
-            .disabled(move || link.with(Option::is_none)),
-        )
-        .into_element()
+        .child(ui::hint("7 天内有效，最多 10 人使用。"));
+    let copy = ui::button(Variant::Primary, "复制链接", move || {
+        if let Some(link) = link.get_untracked() {
+            session.copy_invite(link);
+        }
+    })
+    .disabled(move || link.with(Option::is_none));
+    framed(
+        ui::modal_title("邀请朋友", move || session.close()),
+        body,
+        Some(copy.into_element()),
+    )
 }
 
 fn use_invite(session: Session) -> AnyElement {
@@ -369,16 +382,8 @@ fn use_invite(session: Session) -> AnyElement {
         let sent = session.use_invite(&link.get_untracked());
         problem.set(sent.err().map(Into::into));
     };
-    view()
-        .gap_4()
-        .child(
-            view()
-                .gap_1()
-                .child(ui::modal_title("加入私有房间", move || {
-                    session.close()
-                }))
-                .child(ui::hint("粘贴管理员发来的邀请链接，房间就会出现在列表里。")),
-        )
+    let body = view()
+        .child(ui::hint("粘贴管理员发来的邀请链接，房间就会出现在列表里。"))
         .child(ui::field(
             Icon::Key,
             "邀请链接",
@@ -391,13 +396,17 @@ fn use_invite(session: Session) -> AnyElement {
                     .return_key_type(ReturnKeyType::Go)
                     .on_submit(move |_: &str| submit())
             },
-        ))
-        .child(answers(session, Variant::Primary, "加入", move || {
-            if !untracked(|| session.opening()) {
-                submit();
-            }
-        }))
-        .into_element()
+        ));
+    let bottom = answers(session, Variant::Primary, "加入", move || {
+        if !untracked(|| session.opening()) {
+            submit();
+        }
+    });
+    framed(
+        ui::modal_title("加入私有房间", move || session.close()),
+        body,
+        Some(bottom.into_element()),
+    )
 }
 
 /// Cancel and the action itself.
