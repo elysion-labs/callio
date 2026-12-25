@@ -44,8 +44,8 @@ pub(crate) fn call_bar(session: Session, page: Memo<Page>) -> impl IntoElement {
         };
         let manages = computed(move || session.role().manages());
         let width = move || match (inside.get(), manages.get()) {
-            (true, true) => SHORT + 2.0 * STEP,
-            (true, false) => SHORT + STEP,
+            (true, true) => SHORT + 3.0 * STEP,
+            (true, false) => SHORT + 2.0 * STEP,
             (false, _) => long(),
         };
         let content = view()
@@ -66,6 +66,7 @@ pub(crate) fn call_bar(session: Session, page: Memo<Page>) -> impl IntoElement {
             .child(about(session, inside, move || long() - SHORT))
             .child(mute(session))
             .child(deafen(session).ml(px(GAP)))
+            .child(only_inside(inside, emojis(session)))
             .child(only_inside(inside, effects(session)))
             .child(leave(session).ml(px(GAP)))
             .child(when(manages, move || {
@@ -164,6 +165,15 @@ fn deafen(session: Session) -> ButtonElement {
         ui::swap(Icon::Hear, Icon::HearOff, ICON, deafened),
         deafened,
         move || session.toggle_deafened(),
+    )
+}
+
+fn emojis(session: Session) -> ButtonElement {
+    ui::icon_button(
+        "表情",
+        ui::icon(Icon::Emoji, ICON),
+        || false,
+        move || session.open(Dialog::Emojis),
     )
 }
 

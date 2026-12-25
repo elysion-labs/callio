@@ -3,6 +3,7 @@
 
 mod connection;
 mod effect;
+mod emoji;
 mod greeting;
 mod sound;
 mod voice;
@@ -25,6 +26,7 @@ pub use callio_proto::{
 pub use callio_transport::{Fingerprint, Link as Invite, ParseLinkError as ParseInviteError};
 pub use callio_voice::{Meter, Quality, Suppressor};
 pub use effect::Effect;
+pub use emoji::Emoji;
 pub use greeting::{ServerAddress, SignInError, look_up, sign_in};
 use tokio::sync::{mpsc, watch};
 
@@ -151,6 +153,8 @@ pub enum Command {
     /// Play a sound effect to everyone in the room. This client hears it too, once the
     /// server passed it on.
     PlayEffect(Effect),
+    /// Show an emoji to everyone in the room, this client too.
+    SendEmoji(Emoji),
     /// Set someone's volume, from 0 to 2.
     SetVolume {
         /// Whose account.
@@ -291,6 +295,15 @@ pub struct Played {
     pub effect: Effect,
 }
 
+/// An emoji that someone shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shown {
+    /// Who shows it.
+    pub sender: u32,
+    /// Which one.
+    pub emoji: Emoji,
+}
+
 /// The password that an account got.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewPassword {
@@ -309,8 +322,8 @@ pub struct Snapshot {
     pub account: Option<Account>,
     /// This client's sender among the members.
     pub me: Option<u32>,
-    /// The server program's version. A server from before 0.2 does not tell it, and does
-    /// not manage accounts, passwords and invites either.
+    /// The server program's version. An older server does not tell it, and does not
+    /// manage accounts, passwords and invites either.
     pub server_version: Option<String>,
     /// Every room this account can see. Kept while the connection is lost.
     pub rooms: Vec<Room>,
@@ -336,6 +349,8 @@ pub struct Snapshot {
     pub password_changed: Option<Event<()>>,
     /// The last sound effect in this client's room.
     pub effect: Option<Event<Played>>,
+    /// The last emoji in this client's room.
+    pub emoji: Option<Event<Shown>>,
     /// The microphone is not sent.
     pub muted: bool,
     /// The others are not played.
@@ -464,6 +479,9 @@ impl Client {
             Command::UseInvite(code) => self.send(ClientMessage::UseInvite { code }),
             Command::PlayEffect(effect) => self.send(ClientMessage::PlayEffect {
                 effect: effect.number(),
+            }),
+            Command::SendEmoji(emoji) => self.send(ClientMessage::PlayEffect {
+                effect: emoji.number(),
             }),
             Command::ListPeople => self.send(ClientMessage::ListPeople),
             Command::Kick(sender) => self.send(ClientMessage::Kick { sender }),

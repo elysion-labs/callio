@@ -13,7 +13,7 @@ use callio_audio_device::{
     fake::{FakeBackend, device},
 };
 use callio_client::{
-    Auth, Client, ClientConfig, Command, ConnectionState, Effect, Role, RoomSettings,
+    Auth, Client, ClientConfig, Command, ConnectionState, Effect, Emoji, Role, RoomSettings,
     ServerAddress, Snapshot, Talk, Token, VoiceSettings, sign_in,
 };
 use callio_server::{Options, Server, Store};
@@ -317,6 +317,34 @@ fn everyone_sees_and_hears_an_effect() {
     app.wait_for("text:掌声").unwrap();
     friend.command(Command::DeleteRoom(1));
     app.wait_for_gone("text:掌声", WAIT).unwrap();
+}
+
+#[test]
+fn an_emoji_shows_on_the_avatar_of_who_sent_it() {
+    let server = TestServer::start();
+    let friend = server.friend("小红", &server.setup_code, 0.0);
+    friend.command(Command::Join(1));
+    let mut app = server.app(server.register("小明", ""));
+    app.press("text:大厅").unwrap();
+    app.wait_for_within("text:小红", WAIT).unwrap();
+
+    app.press("label:表情").unwrap();
+    app.press("text:爱心").unwrap();
+    app.wait_for_within("label:/小明（我）.*刚发了爱心/", WAIT)
+        .unwrap();
+    app.wait_for_gone("text:爱心", WAIT).unwrap();
+    server.until(&friend, "a heart", |s| {
+        s.emoji.as_ref().map(|event| event.value.emoji) == Some(Emoji::Heart)
+    });
+    friend.command(Command::SendEmoji(Emoji::Party));
+    app.wait_for_within("label:/小红.*刚发了庆祝/", WAIT)
+        .unwrap();
+    app.wait_for_gone("label:/刚发了/", WAIT).unwrap();
+
+    app.press("label:表情").unwrap();
+    app.wait_for("text:爱心").unwrap();
+    friend.command(Command::DeleteRoom(1));
+    app.wait_for_gone("text:爱心", WAIT).unwrap();
 }
 
 #[test]

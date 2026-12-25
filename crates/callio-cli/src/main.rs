@@ -3,16 +3,16 @@
 //! `LINK` is an invite, or `callio://HOST:PORT/#FINGERPRINT`. The password comes from
 //! `CALLIO_PASSWORD`. `--new` creates the account.
 //!
-//! Type `m` to mute or unmute, `d` to list the devices, `i ID` or `o ID` to choose
-//! one, and `q` to quit.
+//! Type `m` to mute or unmute, `e NUMBER` to show an emoji, `d` to list the devices,
+//! `i ID` or `o ID` to choose one, and `q` to quit.
 
 use std::{collections::HashMap, env, io, sync::Arc, thread};
 
 use anyhow::{Context, anyhow, bail};
 use callio_audio_device::fake::FakeBackend;
 use callio_client::{
-    AudioBackend, AudioSelection, Auth, Client, ClientConfig, Command, ConnectionState, Invite,
-    ServerAddress, Snapshot, Suppressor, Talk, VoiceSettings, sign_in,
+    AudioBackend, AudioSelection, Auth, Client, ClientConfig, Command, ConnectionState, Emoji,
+    Invite, ServerAddress, Snapshot, Suppressor, Talk, VoiceSettings, sign_in,
 };
 use tokio::sync::mpsc;
 
@@ -107,7 +107,14 @@ async fn main() -> anyhow::Result<()> {
                     "d" => println!("{:#?}", snapshots.borrow().audio.devices),
                     "i" => selection.input = id,
                     "o" => selection.output = id,
-                    _ => println!("m, d, i ID, o ID or q"),
+                    "e" => {
+                        let number = id.and_then(|id| id.parse().ok()).unwrap_or(0);
+                        match Emoji::ALL.get::<usize>(number) {
+                            Some(emoji) => client.command(Command::SendEmoji(*emoji)),
+                            None => println!("0 to {}", Emoji::ALL.len() - 1),
+                        }
+                    }
+                    _ => println!("m, d, e NUMBER, i ID, o ID or q"),
                 }
                 if matches!(key, "i" | "o") {
                     client.command(Command::SelectAudio(selection.clone()));

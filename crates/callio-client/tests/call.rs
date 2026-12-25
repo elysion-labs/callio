@@ -7,7 +7,7 @@ use callio_audio_device::{
     fake::{FakeBackend, device},
 };
 use callio_client::{
-    AecMode, Auth, Client, ClientConfig, Command, ConnectionState, Effect, ErrorCode, Meter,
+    AecMode, Auth, Client, ClientConfig, Command, ConnectionState, Effect, Emoji, ErrorCode, Meter,
     Problem, Quality, Role, Room, RoomSettings, ServerAddress, SignInError, Snapshot, Sounds,
     Suppressor, Talk, Token, VoiceSettings, look_up, sign_in,
 };
@@ -755,6 +755,14 @@ async fn effects_play_to_everyone_in_the_room_who_wants_them() {
     assert_eq!((played.sender, played.effect), (sender, Effect::Correct));
     assert_eq!(eve.subscribe().borrow().effect, None, "not in the room");
     until_level(&audio[1], "it ends", SILENT).await;
+
+    // An emoji shows without a sound.
+    alice.command(Command::SendEmoji(Emoji::Joy));
+    let shown = until(&bob, "the emoji shows", |s| s.emoji.is_some()).await;
+    let emoji = shown.emoji.as_ref().unwrap().value;
+    assert_eq!((emoji.sender, emoji.emoji), (sender, Emoji::Joy));
+    assert_eq!(eve.subscribe().borrow().emoji, None, "not in the room");
+    stays_silent(&audio[1]).await;
 
     // Whoever does not want to hear someone does not hear their effects either.
     let user = shown.rooms[0].members.iter().find(|m| m.sender == sender);

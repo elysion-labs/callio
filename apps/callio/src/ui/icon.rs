@@ -1,6 +1,7 @@
-//! Colored Kubai icons for things and states, and plain Lucide glyphs for the parts
-//! of controls.
+//! Colored Kubai icons for things and states, plain Lucide glyphs for the parts of
+//! controls, and the emoji that people send.
 
+use callio_client::Emoji;
 use nsh_core::{
     element::{Image, ImageSrc},
     prelude::*,
@@ -46,6 +47,7 @@ icons! {
     Duck = "effect-duck",
     Echo = "echo",
     Effects = "effects",
+    Emoji = "emoji",
     Exclusive = "exclusive",
     Fanfare = "effect-fanfare",
     Fart = "effect-fart",
@@ -97,8 +99,40 @@ icons! {
 /// An icon for something that a text beside it or the control's name says. The
 /// drawing fills three quarters of `size`. The rest is room for its shadow.
 pub(crate) fn icon(icon: Icon, size: f32) -> Image {
-    // `svg()` would leave out the filters and masks that these icons are made of.
-    image(ImageSrc::svg_markup(icon.markup()))
+    drawing(icon.markup(), size)
+}
+
+/// An emoji, the same on every system.
+pub(crate) fn emoji(emoji: Emoji, size: f32) -> Image {
+    macro_rules! markup {
+        ($file:literal) => {
+            include_str!(concat!("../../assets/icons/fluent-emoji/", $file, ".svg"))
+        };
+    }
+    let markup = match emoji {
+        Emoji::ThumbsUp => markup!("thumbs-up"),
+        Emoji::Heart => markup!("heart"),
+        Emoji::Joy => markup!("joy"),
+        Emoji::Love => markup!("love"),
+        Emoji::Cry => markup!("cry"),
+        Emoji::Wow => markup!("wow"),
+        Emoji::Angry => markup!("angry"),
+        Emoji::Think => markup!("think"),
+        Emoji::Sleep => markup!("sleep"),
+        Emoji::Cool => markup!("cool"),
+        Emoji::Plead => markup!("plead"),
+        Emoji::Eyes => markup!("eyes"),
+        Emoji::Wave => markup!("wave"),
+        Emoji::Clap => markup!("clap"),
+        Emoji::Party => markup!("party"),
+        Emoji::Poo => markup!("poo"),
+    };
+    drawing(markup, size)
+}
+
+fn drawing(markup: &'static str, size: f32) -> Image {
+    // `svg()` would leave out the filters and masks that these drawings are made of.
+    image(ImageSrc::svg_markup(markup))
         .size(px(size))
         .flex_shrink_0()
         .accessibility_elements_hidden(true)

@@ -38,7 +38,7 @@ pub(super) fn board(session: Session) -> View {
         let pads = row.iter().map(|&effect| {
             let (shape, name) = face(effect);
             ui::pad(
-                shape,
+                ui::icon(shape, 32.0),
                 name,
                 move || session.plays(effect),
                 move || session.play_effect(effect),

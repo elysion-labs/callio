@@ -3,7 +3,7 @@ use nsh_core::prelude::*;
 
 use super::tokens::Corners;
 
-use super::{Icon, felt, icon, icon::chevron_right, label, motion, tokens};
+use super::{Icon, felt, icon::chevron_right, label, motion, tokens};
 
 /// What a button means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,7 +152,7 @@ pub(crate) fn icon_button(
 
 /// One of a board of keys, as wide as its share of the row. `live` lights it up.
 pub(crate) fn pad(
-    shape: Icon,
+    drawing: impl IntoElement,
     name: &'static str,
     live: impl Fn() -> bool + 'static,
     on_press: impl Fn() + 'static,
@@ -164,7 +164,7 @@ pub(crate) fn pad(
         .gap_1()
         .corners(px(14.0))
         .style_when(live, |s| s.outline(px(2.0)).outline_color(tokens::success))
-        .child(icon(shape, 32.0))
+        .child(drawing)
         .child(text(name).text_xs().number_of_lines(1))
 }
 

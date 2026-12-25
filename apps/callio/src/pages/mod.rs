@@ -4,6 +4,7 @@ mod account;
 mod call_bar;
 mod dialogs;
 pub(crate) mod effects;
+pub(crate) mod emojis;
 mod onboarding;
 mod people;
 mod room;

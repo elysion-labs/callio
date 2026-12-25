@@ -23,8 +23,9 @@ use tracing::debug;
 
 use crate::{
     Avatars, ClientConfig, ConnectionState, Event, Invite, Link, NewPassword, Played, Problem,
-    ServerAddress, Shared, SignInError, Snapshot, Token,
+    ServerAddress, Shared, Shown, SignInError, Snapshot, Token,
     effect::Effect,
+    emoji::Emoji,
     greeting::{Greeted, Welcome, greet},
     sound::Sound,
     update,
@@ -496,6 +497,9 @@ impl Connector {
                     });
                     let event = self.event(Played { sender, effect });
                     update(&self.shared, |s| s.effect = Some(event));
+                } else if let Some(emoji) = Emoji::numbered(effect) {
+                    let event = self.event(Shown { sender, emoji });
+                    update(&self.shared, |s| s.emoji = Some(event));
                 }
             }
             ServerMessage::Error { code } => {

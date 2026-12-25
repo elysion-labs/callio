@@ -3,9 +3,9 @@
 use callio_client::{ConnectionState, Member};
 use nsh_core::prelude::*;
 
-use super::{effects::face, grid, header, notices, role_icon, role_name};
+use super::{effects::face, emojis, grid, header, notices, role_icon, role_name};
 use crate::{
-    session::{Dialog, Page, Session},
+    session::{Dialog, OnAvatar, Page, Session},
     ui::{self, Icon, motion},
 };
 
@@ -103,7 +103,7 @@ fn tile(session: Session, member: ReadSignal<Member>) -> impl IntoElement {
         Some(link) => format!("{} ms", link.rtt_ms),
         None => "测量中".to_owned(),
     };
-    let effect = computed(move || session.effect_of(sender));
+    let shown = computed(move || session.on_avatar(sender));
     let label = move || {
         let mut parts = vec![name()];
         if role_icon(role.get()).is_some() {
@@ -119,8 +119,14 @@ fn tile(session: Session, member: ReadSignal<Member>) -> impl IntoElement {
                 parts.push(state.to_owned());
             }
         }
-        if let Some(effect) = effect.get() {
-            parts.push(format!("刚放了{}", face(effect).1));
+        match shown.get() {
+            Some((_, OnAvatar::Effect(effect))) => {
+                parts.push(format!("刚放了{}", face(effect).1));
+            }
+            Some((_, OnAvatar::Emoji(emoji))) => {
+                parts.push(format!("刚发了{}", emojis::name(emoji)));
+            }
+            None => {}
         }
         parts.push(quality());
         parts.join("，")
@@ -157,13 +163,20 @@ fn tile(session: Session, member: ReadSignal<Member>) -> impl IntoElement {
                 .style_when(silenced, |s| s.opacity(0.45)),
             )
             .child(dynamic(move || {
-                effect.get().map(|effect| {
-                    let badge = view()
-                        .absolute()
-                        .right(px(-14.0))
-                        .bottom(px(-6.0))
-                        .child(ui::icon(face(effect).0, 34.0));
-                    motion::pop(badge)
+                let badge = view().absolute();
+                shown.get().map(|(_, shown)| match shown {
+                    OnAvatar::Effect(effect) => motion::pop(
+                        badge
+                            .right(px(-14.0))
+                            .bottom(px(-6.0))
+                            .child(ui::icon(face(effect).0, 34.0)),
+                    ),
+                    OnAvatar::Emoji(emoji) => motion::burst(
+                        badge
+                            .right(px(-22.0))
+                            .bottom(px(-8.0))
+                            .child(ui::emoji(emoji, 44.0)),
+                    ),
                 })
             })),
     )

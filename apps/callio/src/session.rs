@@ -7,9 +7,9 @@ use std::{
 };
 
 use callio_client::{
-    Account, AudioBackend, Avatars, Client, ClientConfig, Command, ConnectionState, Effect,
-    ErrorCode, Event, Invite, Member, Meter, Played, Problem, Role, Room, RoomSettings, Secret,
-    SignInError, Snapshot,
+    Account, AudioBackend, Avatars, Client, ClientConfig, Command, ConnectionState, Effect, Emoji,
+    ErrorCode, Invite, Member, Meter, Problem, Role, Room, RoomSettings, Secret, SignInError,
+    Snapshot,
 };
 use nsh_core::{
     LayoutAnimation, LayoutCurve, LayoutTransition,
@@ -31,6 +31,8 @@ use crate::{
 const TOAST_TIME: Duration = Duration::from_millis(2_600);
 /// How long it shows who played an effect.
 const EFFECT_TIME: Duration = Duration::from_millis(2_000);
+/// How long an emoji shows.
+const EMOJI_TIME: Duration = Duration::from_millis(3_000);
 /// Often enough for the eye.
 const METER_INTERVAL: Duration = Duration::from_millis(50);
 /// A held key opens the microphone this fast.
@@ -63,6 +65,8 @@ pub(crate) enum Dialog {
     SignOut,
     /// The board of sound effects.
     Effects,
+    /// The emoji to send.
+    Emojis,
     /// Takes someone out of the room, by sender.
     Kick(u32),
     /// Everyone with an account, and the invites that still work.
@@ -92,6 +96,13 @@ pub(crate) struct Toast {
     number: u64,
     pub(crate) icon: Icon,
     pub(crate) message: SharedString,
+}
+
+/// What shows on someone's avatar for a while.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OnAvatar {
+    Effect(Effect),
+    Emoji(Emoji),
 }
 
 /// What a running client reports.
@@ -125,8 +136,8 @@ pub(crate) struct Session {
     dialog_open: Signal<bool>,
     /// Dialogs to go back to.
     behind: Stored<Vec<Dialog>>,
-    /// The effects played just now, by sender, with the numbers of their events.
-    effects: Signal<BTreeMap<u32, (u64, Effect)>>,
+    /// What people did just now, by sender, with the numbers of the events.
+    on_avatars: Signal<BTreeMap<u32, (u64, OnAvatar)>>,
     toast: Signal<Option<Toast>>,
     toast_leaving: Signal<bool>,
     /// Counts the toasts.
@@ -158,7 +169,7 @@ impl Session {
             dialog: signal(None),
             dialog_open: signal(false),
             behind: stored(Vec::new()),
-            effects: signal(BTreeMap::new()),
+            on_avatars: signal(BTreeMap::new()),
             toast: signal(None),
             toast_leaving: signal(false),
             toasts: stored(0),
@@ -354,16 +365,17 @@ impl Session {
         self.dialog_open.get()
     }
 
-    /// What someone played just now.
-    pub(crate) fn effect_of(&self, sender: u32) -> Option<Effect> {
-        self.effects
-            .with(|effects| effects.get(&sender).map(|(_, effect)| *effect))
+    /// What someone played or sent just now, and the number of that event.
+    pub(crate) fn on_avatar(&self, sender: u32) -> Option<(u64, OnAvatar)> {
+        self.on_avatars.with(|all| all.get(&sender).copied())
     }
 
     /// Whether anyone played it just now.
     pub(crate) fn plays(&self, effect: Effect) -> bool {
-        self.effects
-            .with(|effects| effects.values().any(|(_, played)| *played == effect))
+        self.on_avatars.with(|all| {
+            let mut all = all.values();
+            all.any(|(_, shown)| *shown == OnAvatar::Effect(effect))
+        })
     }
 
     pub(crate) fn toast(&self) -> Option<Toast> {
@@ -659,19 +671,27 @@ impl Session {
         self.command(Command::PlayEffect(effect));
     }
 
-    /// Shows for a while who played it.
-    fn show_effect(&self, played: Event<Played>) {
-        let effects = self.effects;
-        let Played { sender, effect } = played.value;
-        effects.update(|effects| {
-            effects.insert(sender, (played.number, effect));
+    pub(crate) fn send_emoji(&self, emoji: Emoji) {
+        self.command(Command::SendEmoji(emoji));
+        self.close();
+    }
+
+    /// Shows something on the avatar of `sender` for a while. `number` is its event's.
+    fn put_on_avatar(&self, sender: u32, number: u64, shown: OnAvatar) {
+        let on_avatars = self.on_avatars;
+        on_avatars.update(|all| {
+            all.insert(sender, (number, shown));
         });
+        let time = match shown {
+            OnAvatar::Effect(_) => EFFECT_TIME,
+            OnAvatar::Emoji(_) => EMOJI_TIME,
+        };
         self.owner.get().run(|| {
-            set_timeout(EFFECT_TIME, move || {
-                let last = effects.with_untracked(|e| e.get(&sender).map(|(number, _)| *number));
-                if last == Some(played.number) {
-                    effects.update(|effects| {
-                        effects.remove(&sender);
+            set_timeout(time, move || {
+                let last = on_avatars.with_untracked(|all| all.get(&sender).map(|(n, _)| *n));
+                if last == Some(number) {
+                    on_avatars.update(|all| {
+                        all.remove(&sender);
                     });
                 }
             });
@@ -885,6 +905,10 @@ impl Session {
             .effect
             .clone()
             .filter(|e| last.effect.as_ref().is_none_or(|l| l.number < e.number));
+        let emoji = next
+            .emoji
+            .clone()
+            .filter(|e| last.emoji.as_ref().is_none_or(|l| l.number < e.number));
         let password_changed = next.password_changed.as_ref().is_some_and(|c| {
             last.password_changed
                 .as_ref()
@@ -902,7 +926,7 @@ impl Session {
             None => {}
         });
         let obsolete = match self.dialog.get_untracked() {
-            Some(Dialog::Effects) => next.room.is_none(),
+            Some(Dialog::Effects | Dialog::Emojis) => next.room.is_none(),
             Some(Dialog::Person(sender) | Dialog::Kick(sender)) => find(&next, sender).is_none(),
             _ => false,
         };
@@ -925,7 +949,12 @@ impl Session {
             self.say(Icon::Lock, format!("可以进入“{name}”了"));
         }
         if let Some(effect) = effect {
-            self.show_effect(effect);
+            let shown = OnAvatar::Effect(effect.value.effect);
+            self.put_on_avatar(effect.value.sender, effect.number, shown);
+        }
+        if let Some(emoji) = emoji {
+            let shown = OnAvatar::Emoji(emoji.value.emoji);
+            self.put_on_avatar(emoji.value.sender, emoji.number, shown);
         }
         if obsolete {
             self.close_all();

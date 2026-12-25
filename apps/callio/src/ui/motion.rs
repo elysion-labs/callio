@@ -47,6 +47,20 @@ pub(crate) fn pop<E: Element>(element: E) -> E {
     enter(element, MotionChannel::Scale, 0.96, 1.0, BASE, 0.0)
 }
 
+/// Bursts out of something and settles. For what should catch the eye once.
+pub(crate) fn burst<E: Element>(element: E) -> E {
+    if reduce_motion() {
+        return element;
+    }
+    let mut timing = KeyframeTiming::default();
+    timing.duration_ms = SLOW;
+    timing.easing = Easing::EaseOut;
+    let spec = MotionSpec::new(timing)
+        .values(MotionChannel::Opacity, [0.0, 1.0, 1.0])
+        .values(MotionChannel::Scale, [0.3, 1.2, 1.0]);
+    element.bind_motion(&motion().entering(spec))
+}
+
 fn enter<E: Element>(
     element: E,
     channel: MotionChannel,
