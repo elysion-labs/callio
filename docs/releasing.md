@@ -8,12 +8,9 @@
 
 中途失败时修好后重新运行，或者再推一次 main：只要这个版本还没有标签，就会接着发。
 
-发布页的配图放在 `docs/assets/releases/版本号/`，文件名和更新日志里的分组标题相同，比如 `声音.webp`，会显示在那个标题下面。用 `docs/assets/source/features.py` 生成。应用里只显示文字。
+发布页的配图放在 `docs/assets/releases/版本号/`，文件名和更新日志里的分组标题相同，比如 `声音.webp`，会按顺序显示，文字收进“全部更新内容”。没有配图时直接显示文字。图片用 `docs/assets/source/features.py` 生成。应用里只显示文字。
 
 更新日志要改就改 main 上的说明文件，发布 PR 会跟着更新。直接改 PR 的话，下次推 main 会被覆盖。
-
-> [!NOTE]
-> 0.1.0 准备好之前，推送 main 不会建发布 PR。要建时在 **Actions › Release** 里点 *Run workflow*。
 
 ## 第一次使用前
 

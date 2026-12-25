@@ -29,8 +29,7 @@ jobs:
   version:
     name: Release pull request
     needs: plan
-    # On hold until 0.1.0 is ready: only "Run workflow" on GitHub opens it.
-    if: needs.plan.outputs.release == 'false' && github.event_name == 'workflow_dispatch'
+    if: needs.plan.outputs.release == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -65,7 +64,10 @@ jobs:
         run: |
           git fetch --depth 1 origin changeset-release/main
           git checkout --force FETCH_HEAD
-          node scripts/release.mjs pull | gh pr edit ${{ steps.pull.outputs.pr-number }} --body-file -
+          node scripts/release.mjs pull > "$RUNNER_TEMP/pull.md"
+          gh api --method PATCH --silent \
+            "repos/$GITHUB_REPOSITORY/pulls/${{ steps.pull.outputs.pr-number }}" \
+            -F "body=@$RUNNER_TEMP/pull.md"
 
   # Before the long builds.
   keys:

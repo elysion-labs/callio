@@ -81,51 +81,64 @@ function notes() {
   return part.slice(part.indexOf("\n")).trim();
 }
 
-/** The notes for GitHub. A heading shows the picture of its name, if the version has one. */
-function illustrated(ref) {
-  const assets = `https://raw.githubusercontent.com/elysion-labs/callio/${ref}/docs/assets`;
-  return notes().replace(/^### (.+)$/gm, (heading, name) => {
-    if (!existsSync(path(`docs/assets/releases/${version}/${name}.webp`))) return heading;
-    const file = `${assets}/releases/${version}/${encodeURIComponent(name)}.webp`;
-    return `${heading}\n\n<img width="100%" src="${file}" alt="" />`;
-  });
-}
+const assets = (ref) =>
+  `https://raw.githubusercontent.com/elysion-labs/callio/${ref}/docs/assets`;
 
-function banner(ref) {
-  const assets = `https://raw.githubusercontent.com/elysion-labs/callio/${ref}/docs/assets`;
-  return `<picture>
-  <source srcset="${assets}/banner-dark.webp" media="(prefers-color-scheme: dark)" />
-  <img width="100%" src="${assets}/banner-light.webp" alt="Callio：和朋友开口就聊" />
-</picture>`;
+/**
+ * The notes for GitHub. With pictures, they tell it and the text waits behind them. A picture
+ * has the name of the heading that it is about.
+ */
+function illustrated(ref) {
+  const text = notes();
+  const pictures = [...text.matchAll(/^### (.+)$/gm)]
+    .map(([, name]) => name)
+    .filter((name) => existsSync(path(`docs/assets/releases/${version}/${name}.webp`)))
+    .map((name) => {
+      const file = `${assets(ref)}/releases/${version}/${encodeURIComponent(name)}.webp`;
+      return `<img width="100%" src="${file}" alt="${name}" />`;
+    });
+  if (pictures.length === 0) return text;
+  return `${pictures.join("\n\n")}
+
+<details>
+<summary><b>全部更新内容</b></summary>
+
+${text}
+
+</details>`;
 }
 
 function page() {
-  const file = (name) => `[\`${name}\`](${REPOSITORY}/releases/download/v${version}/${name})`;
-  return `${banner(`v${version}`)}
+  const tag = `v${version}`;
+  const file = (name) => `${REPOSITORY}/releases/download/${tag}/Callio-${version}-${name}`;
+  const button = (name, target) =>
+    `<a href="${file(target)}"><img width="260" src="${assets(tag)}/download-${name}.webp" alt="下载 ${name} 版" /></a>`;
+  return `<picture>
+  <source srcset="${assets(tag)}/banner-dark.webp" media="(prefers-color-scheme: dark)" />
+  <img width="100%" src="${assets(tag)}/banner-light.webp" alt="Callio：和朋友开口就聊" />
+</picture>
 
-## 下载
+<p align="center">
+  ${button("windows", "windows-setup.exe")}
+  &nbsp;
+  ${button("android", "android-aarch64.apk")}
+</p>
 
-| 系统 | 文件 |
-|---|---|
-| Windows 10 或更新，64 位 | ${file(`Callio-${version}-windows-setup.exe`)} |
-| Windows，免安装 | ${file(`Callio-${version}-windows-x86_64.zip`)} |
-| Android 8 或更新，64 位 ARM | ${file(`Callio-${version}-android-aarch64.apk`)} |
+<p align="center">
+  <a href="${file("windows-x86_64.zip")}">Windows 免安装版</a>
+  ·
+  <a href="${REPOSITORY}/blob/${tag}/deploy/README.md">搭建服务器</a>
+</p>
 
-需要先有一台服务器，见[部署说明](${REPOSITORY}/blob/v${version}/deploy/README.md)。
+${illustrated(tag)}
 
-> Windows 安装包没有购买代码签名证书，系统可能提示“Windows 已保护你的电脑”。点“更多信息”，再点“仍要运行”。
-
-## 更新内容
-
-${illustrated(`v${version}`)}`;
+<sub>Windows 提示“已保护你的电脑”时，点“更多信息”，再点“仍要运行”：安装包没有购买代码签名证书。</sub>`;
 }
 
 function pull() {
   return `合并后会自动测试、打包、签名并发布 **v${version}**，已安装的应用会收到更新提示。不合并就不会发布。
 
 main 有新的更新说明时，这里会自动更新。要改内容，请改 main 上的 \`.changeset/*.md\`。
-
-## v${version}
 
 ${illustrated("main")}`;
 }
