@@ -43,11 +43,28 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Find the next version
+        id: next
+        run: |
+          pnpm exec changeset status --output=next.json
+          echo "version=$(node -p 'require("./next.json").releases[0]?.newVersion ?? ""')" >> "$GITHUB_OUTPUT"
+          rm next.json
       - uses: changesets/action@v2
+        id: pull
         with:
           version-script: pnpm run version
-          commit-message: "chore(release): raise the version"
-          pr-title: "chore(release): 发布新版本"
+          commit-message: "chore(release): v${{ steps.next.outputs.version }}"
+          pr-title: "chore(release): v${{ steps.next.outputs.version }}"
+
+      # The action's own text is about npm.
+      - name: Describe the pull request
+        if: steps.pull.outputs.pr-number
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --depth 1 origin changeset-release/main
+          git checkout --force FETCH_HEAD
+          node scripts/release.mjs pull | gh pr edit ${{ steps.pull.outputs.pr-number }} --body-file -
 
   # Before the long builds.
   keys:
@@ -107,6 +124,7 @@ jobs:
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "$UPDATE_KEY" > "$key"
           node scripts/release.mjs notes > "$RUNNER_TEMP/notes.md"
+          node scripts/release.mjs page > "$RUNNER_TEMP/page.md"
           nsh update-manifest packages/*.zip packages/*.apk \
             --entry apps/callio --out packages --notes "$RUNNER_TEMP/notes.md" --key "$key" \
             --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
@@ -115,5 +133,5 @@ jobs:
           # Without a tag, what an earlier attempt left is a draft.
           gh release delete "$TAG" --yes 2>/dev/null || true
           gh release create "$TAG" packages/* --draft --target "$GITHUB_SHA" \
-            --title "Callio $TAG" --notes-file "$RUNNER_TEMP/notes.md"
+            --title "Callio $TAG" --notes-file "$RUNNER_TEMP/page.md"
           gh release edit "$TAG" --draft=false --latest

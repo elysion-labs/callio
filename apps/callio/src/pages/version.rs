@@ -133,24 +133,27 @@ pub(super) fn changelog(session: Session) -> AnyElement {
 /// The little Markdown of the changelog: headings and lists.
 fn notes(markdown: &str) -> View {
     let lines = markdown.lines().map(str::trim).filter(|l| !l.is_empty());
-    view().gap_1p5().children(lines.map(|line| {
-        if let Some(title) = line.strip_prefix("### ") {
-            return ui::hint(title.to_owned())
-                .font_weight(FontWeight::MEDIUM)
-                .into_element();
-        }
-        let Some(item) = line.strip_prefix("- ") else {
-            return ui::body(text(line.to_owned())).into_element();
-        };
-        view()
-            .flex_row()
-            .gap_2()
-            .child(
-                ui::body(text("•"))
-                    .text_color(ui::muted)
-                    .accessibility_elements_hidden(true),
-            )
-            .child(ui::body(text(item.to_owned())).flex_1().min_w(px(0.0)))
-            .into_element()
-    }))
+    view()
+        .gap_1p5()
+        .children(lines.enumerate().map(|(at, line)| {
+            if let Some(title) = line.strip_prefix("### ") {
+                return ui::hint(title.to_owned())
+                    .font_weight(FontWeight::MEDIUM)
+                    .when(at > 0, |t| t.mt_3())
+                    .into_element();
+            }
+            let Some(item) = line.strip_prefix("- ") else {
+                return ui::body(text(line.to_owned())).into_element();
+            };
+            view()
+                .flex_row()
+                .gap_2()
+                .child(
+                    ui::body(text("•"))
+                        .text_color(ui::muted)
+                        .accessibility_elements_hidden(true),
+                )
+                .child(ui::body(text(item.to_owned())).flex_1().min_w(px(0.0)))
+                .into_element()
+        }))
 }

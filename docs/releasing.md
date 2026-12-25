@@ -3,12 +3,12 @@
 和前端项目用 Changesets 一样：改动带着说明进 main，机器人维护一个发布 PR，**合并它才发版**。
 
 1. 改动里带一个说明文件，写法见 [`.changeset/README.md`](../.changeset/README.md)。
-2. 推到 main 后，`release.yml` 跑测试，并创建或更新名为“chore(release): 发布新版本”的 PR。里面是新版本号和合并好的 `CHANGELOG.md`。
+2. 推到 main 后，`release.yml` 跑测试，并创建或更新名为 `chore(release): v版本号` 的 PR。里面是新版本号和合并好的 `CHANGELOG.md`。
 3. 合并这个 PR。GitHub 重新跑测试，打包并签名 Windows 和 Android，然后发布 Release。已安装的应用在启动时和每 6 小时检查一次，会提示有新版本。
 
 中途失败时修好后重新运行，或者再推一次 main：只要这个版本还没有标签，就会接着发。
 
-更新日志在发布 PR 里可以直接改，但下次推 main 会重新生成，所以最好改说明文件。
+更新日志要改就改 main 上的说明文件，发布 PR 会跟着更新。直接改 PR 的话，下次推 main 会被覆盖。
 
 ## 第一次使用前
 

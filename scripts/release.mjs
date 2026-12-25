@@ -4,6 +4,8 @@
 //   node scripts/release.mjs sync      after `changeset version`
 //   node scripts/release.mjs check     fails when a place differs
 //   node scripts/release.mjs notes     prints what the current version changed
+//   node scripts/release.mjs page      prints the text of its page on GitHub
+//   node scripts/release.mjs pull      prints the text of the release pull request
 //   node scripts/release.mjs pending   tells GitHub Actions whether to release
 
 import { execFileSync } from "node:child_process";
@@ -16,6 +18,7 @@ const write = (name, text) => writeFileSync(path(name), text);
 
 const version = JSON.parse(read("package.json")).version;
 
+const REPOSITORY = "https://github.com/elysion-labs/callio";
 const NSH = "apps/callio/nsh.json";
 const CHANGELOG = "CHANGELOG.md";
 /** The first `version` of each manifest is the one of its package. */
@@ -55,6 +58,8 @@ function sync() {
   write(NSH, app);
   let changes = read(CHANGELOG);
   for (const [english, ours] of Object.entries(HEADINGS)) {
+    // Not over a changeset that brings its own headings.
+    changes = changes.replaceAll(new RegExp(`^${english}\\n\\n(?!- )`, "gm"), "");
     changes = changes.replaceAll(english, ours);
   }
   write(CHANGELOG, changes);
@@ -76,6 +81,35 @@ function notes() {
   return part.slice(part.indexOf("\n")).trim();
 }
 
+function page() {
+  const file = (name) => `[\`${name}\`](${REPOSITORY}/releases/download/v${version}/${name})`;
+  return `## 下载
+
+| 系统 | 文件 |
+|---|---|
+| Windows 10 或更新，64 位 | ${file(`Callio-${version}-windows-setup.exe`)} |
+| Windows，免安装 | ${file(`Callio-${version}-windows-x86_64.zip`)} |
+| Android 8 或更新，64 位 ARM | ${file(`Callio-${version}-android-aarch64.apk`)} |
+
+需要先有一台服务器，见[部署说明](${REPOSITORY}/blob/v${version}/deploy/README.md)。
+
+> Windows 安装包没有购买代码签名证书，系统可能提示“Windows 已保护你的电脑”。点“更多信息”，再点“仍要运行”。
+
+## 更新内容
+
+${notes()}`;
+}
+
+function pull() {
+  return `合并后会自动测试、打包、签名并发布 **v${version}**，已安装的应用会收到更新提示。不合并就不会发布。
+
+main 有新的更新说明时，这里会自动更新。要改内容，请改 main 上的 \`.changeset/*.md\`。
+
+## v${version}
+
+${notes()}`;
+}
+
 /** A version without its tag still has to be released, also after a failed attempt. */
 function pending() {
   const tag = `v${version}`;
@@ -86,7 +120,15 @@ function pending() {
   process.stdout.write(outputs);
 }
 
-const commands = { sync, check, pending, notes: () => console.log(notes()) };
+const print = (text) => () => console.log(text());
+const commands = {
+  sync,
+  check,
+  pending,
+  notes: print(notes),
+  page: print(page),
+  pull: print(pull),
+};
 const command = commands[process.argv[2]];
 if (!command) throw new Error(`one of: ${Object.keys(commands).join(", ")}`);
 command();
