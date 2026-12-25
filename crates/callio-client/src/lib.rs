@@ -63,6 +63,8 @@ pub enum Command {
     Leave,
     /// Stop or resume sending the microphone.
     SetMuted(bool),
+    /// Release or take back the audio devices while staying in the room.
+    SetHeld(bool),
     /// Set a member's volume, from 0 to 2.
     SetVolume {
         /// Whose volume.
@@ -131,16 +133,16 @@ pub enum AecKind {
     Software,
 }
 
-/// The audio devices and what is in use.
+/// The audio devices. They run only while the client is in a room and not held.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AudioState {
     /// Devices to choose from.
     pub devices: DeviceList,
-    /// Identifier of the input in use.
+    /// Identifier of the input in use, or that a call would use.
     pub input: Option<String>,
-    /// Identifier of the output in use.
+    /// Identifier of the output in use, or that a call would use.
     pub output: Option<String>,
-    /// The echo canceller, `None` without a microphone.
+    /// The echo canceller, `None` while no microphone runs.
     pub aec: Option<AecKind>,
     /// Why the microphone does not work.
     pub input_error: Option<AudioError>,
@@ -172,6 +174,8 @@ pub struct Snapshot {
     pub refused: Option<ErrorCode>,
     /// The microphone is not sent.
     pub muted: bool,
+    /// The audio devices are released, such as during a phone call.
+    pub held: bool,
     /// Devices.
     pub audio: AudioState,
 }
@@ -246,6 +250,7 @@ impl Client {
             Command::Join(room) => drop(self.rooms.send(Some(room))),
             Command::Leave => drop(self.rooms.send(None)),
             Command::SetMuted(muted) => self.tell(voice::Command::Muted(muted)),
+            Command::SetHeld(held) => self.tell(voice::Command::Hold(held)),
             Command::SetVolume { sender, volume } => {
                 self.tell(voice::Command::Volume { sender, volume });
             }

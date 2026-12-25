@@ -108,6 +108,11 @@ async fn two_clients_hear_each_other_and_mute_works() {
     );
     let alice = server.client("alice", &alice_audio);
     let bob = server.client("bob", &bob_audio);
+    until(&bob, "online", |s| s.me.is_some()).await;
+    assert!(
+        bob_audio.opened().is_empty(),
+        "the microphone waits for a room"
+    );
     alice.command(Command::Join(1));
     bob.command(Command::Join(1));
 
@@ -241,4 +246,29 @@ async fn permanent_failures_stop_the_client() {
     let deceived = impostor.client("bob", &audio);
     let mismatch = Failure::FingerprintMismatch;
     until(&deceived, "mismatch", failed(mismatch)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_call_releases_the_devices_and_comes_back() {
+    let server = TestServer::start();
+    let (alice_audio, bob_audio) = (
+        Arc::new(FakeBackend::new(440.0)),
+        Arc::new(FakeBackend::new(0.0)),
+    );
+    let alice = server.client("alice", &alice_audio);
+    let bob = server.client("bob", &bob_audio);
+    alice.command(Command::Join(1));
+    bob.command(Command::Join(1));
+    until_level(&bob_audio, "bob hears alice", LOUD).await;
+
+    alice.command(Command::SetHeld(true));
+    let held = until(&alice, "held", |s| s.held && s.audio.aec.is_none()).await;
+    assert_eq!(held.room, Some(1));
+    until_level(&bob_audio, "silence while held", SILENT).await;
+    let opened = alice_audio.opened().len();
+    sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(alice_audio.opened().len(), opened, "devices stay released");
+
+    alice.command(Command::SetHeld(false));
+    until_level(&bob_audio, "bob hears alice again", LOUD).await;
 }

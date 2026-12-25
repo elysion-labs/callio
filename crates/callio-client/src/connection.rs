@@ -82,6 +82,7 @@ impl Connector {
             match end {
                 End::Closed => return,
                 End::Failed(failure) => {
+                    self.tell(voice::Command::Active(false));
                     update(&self.shared, |s| {
                         s.connection = ConnectionState::Failed(failure);
                         s.me = None;
@@ -240,6 +241,7 @@ impl Connector {
     }
 
     fn left(&self) {
+        self.tell(voice::Command::Active(false));
         self.tell(voice::Command::Link(None));
         update(&self.shared, |s| {
             s.room = None;
@@ -256,6 +258,7 @@ impl Connector {
         match message {
             // An answer to a join that the user has since replaced is out of date.
             ServerMessage::Joined { room, members } if self.wanted.get() == Some(room) => {
+                self.tell(voice::Command::Active(true));
                 self.tell(voice::Command::Link(Some(VoiceLink {
                     connection: connection.clone(),
                     room,

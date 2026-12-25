@@ -41,6 +41,10 @@ pub(crate) struct VoiceLink {
 pub(crate) enum Command {
     /// Starts or ends a stay in a room. Forgets all speakers.
     Link(Option<VoiceLink>),
+    /// Turns the devices on or off. They stay on while a lost connection is restored.
+    Active(bool),
+    /// Gives the devices up for a while, such as during a phone call.
+    Hold(bool),
     AddSpeaker(u32),
     RemoveSpeaker(u32),
     Packet(Bytes),
@@ -78,6 +82,8 @@ pub(crate) struct Worker {
     microphone: Option<Microphone>,
     mixer: Mixer,
     link: Option<VoiceLink>,
+    active: bool,
+    held: bool,
     muted: bool,
     seq: u32,
     /// Samples captured so far. It never goes back, also when the device changes.
@@ -101,6 +107,8 @@ impl Worker {
             microphone: None,
             mixer: Mixer::default(),
             link: None,
+            active: false,
+            held: false,
             muted: false,
             seq: 0,
             timeline: 0,
@@ -128,6 +136,19 @@ impl Worker {
                 self.mixer = Mixer::default();
                 self.speaking.clear();
             }
+            Command::Active(active) => {
+                if self.active != active {
+                    self.active = active;
+                    self.open();
+                }
+            }
+            Command::Hold(held) => {
+                if self.held != held {
+                    self.held = held;
+                    update(&self.shared, |s| s.held = held);
+                    self.open();
+                }
+            }
             Command::AddSpeaker(sender) => self.mixer.add(sender),
             Command::RemoveSpeaker(sender) => {
                 self.mixer.remove(sender);
@@ -154,7 +175,7 @@ impl Worker {
                     s.audio.devices = devices;
                 });
                 let lost = self.session.as_ref().is_none_or(AudioSession::is_lost);
-                if changed || lost {
+                if changed || (self.runs() && lost) {
                     self.open();
                 }
             }
@@ -177,6 +198,10 @@ impl Worker {
         }
     }
 
+    fn runs(&self) -> bool {
+        self.active && !self.held
+    }
+
     /// Opens the devices for the current selection, replacing the streams in use.
     fn open(&mut self) {
         // The old streams must end first: some devices allow only one.
@@ -192,6 +217,10 @@ impl Worker {
         };
         audio.input = route.input;
         audio.output = route.output;
+        if !self.runs() {
+            update(&self.shared, |s| s.audio = audio);
+            return;
+        }
         let mut session = self.backend.open(&request);
         match session.capture.take() {
             Some(Ok(capture)) => match self.microphone(capture) {

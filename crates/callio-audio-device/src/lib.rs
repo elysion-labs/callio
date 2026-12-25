@@ -2,6 +2,8 @@
 //!
 //! All audio is interleaved 48 kHz `f32`, moved through lock-free ring buffers.
 
+#[cfg(target_os = "android")]
+mod android;
 pub mod fake;
 #[cfg(windows)]
 mod windows;
@@ -17,6 +19,8 @@ use std::{
 use rtrb::{Consumer, Producer};
 use thiserror::Error;
 
+#[cfg(target_os = "android")]
+pub use android::AndroidBackend;
 #[cfg(windows)]
 pub use windows::WasapiBackend;
 
