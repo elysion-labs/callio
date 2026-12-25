@@ -17,7 +17,7 @@
 - 音频回调线程不分配内存、不加锁、不做 IO。
 - 语音走 datagram；控制消息走一条长期双向流；不使用 0-RTT。
 - keepalive 5 秒，空闲超时 15 秒。
-- 语音包头预留密钥周期字段；本阶段周期恒为 0，界面不得显示“端到端加密”。
+- 语音包头的 `epoch` 字段恒为 0。
 - 硬件和软件 AEC 不同时开。
 - Android 最低 API 26。Android 构建需要 `ANDROID_NDK_HOME`、`CMAKE_GENERATOR_aarch64_linux_android=Ninja`，并把 SDK 自带的 Ninja 加入 `PATH`。
 

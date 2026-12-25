@@ -28,7 +28,7 @@ pub struct VoiceHeader {
     pub room: u32,
     /// Connection identifier the server assigned to the sender.
     pub sender: u32,
-    /// Key epoch. Zero means the payload has no end-to-end encryption.
+    /// Always zero. Clients drop frames with another value.
     pub epoch: u32,
     /// Increases by one for each packet sent.
     pub seq: u32,
@@ -43,7 +43,7 @@ pub struct VoiceHeader {
 pub struct VoicePacket<'a> {
     /// Routing and ordering data.
     pub header: VoiceHeader,
-    /// Opus data, encrypted when the epoch is not zero.
+    /// Opus data.
     pub payload: &'a [u8],
 }
 
