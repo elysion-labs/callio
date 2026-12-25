@@ -256,7 +256,7 @@ fn cues(session: Session) -> View {
             ui::switch(
                 Icon::Haptics,
                 "震动反馈",
-                "切换选项、开关麦克风、进出房间和出错时",
+                "按下按钮、切换选项、进出房间和出错时",
                 move || session.preferences(|p| p.haptics),
                 move |on| session.prefer(|p| p.haptics = on),
             )

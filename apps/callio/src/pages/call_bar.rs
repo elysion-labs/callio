@@ -93,7 +93,7 @@ fn about(
         }
     };
     let button = nsh_base::button()
-        .on_press(move || session.show(Page::Room))
+        .on_press(ui::felt(move || session.show(Page::Room)))
         .disabled(inside)
         .focusable(move || !inside.get())
         .accessibility_label(move || Some(format!("回到 {}", name()).into()))

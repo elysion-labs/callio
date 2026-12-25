@@ -595,7 +595,6 @@ impl Session {
     }
 
     pub(crate) fn play_effect(&self, effect: Effect) {
-        feel(Feel::Switch);
         self.command(Command::PlayEffect(effect));
     }
 

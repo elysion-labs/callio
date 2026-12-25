@@ -24,7 +24,7 @@ pub(crate) use button::{
     Edge, Variant, bare_button, button, content_button, icon_button, list_action, pad, quiet_button,
 };
 pub(crate) use field::{error, field};
-pub(crate) use haptics::{Feel, enable_haptics, feel};
+pub(crate) use haptics::{Feel, enable_haptics, feel, felt};
 pub(crate) use icon::{Icon, back, close, icon, icon_of, label, spinner, swap};
 pub(crate) use meter::meter;
 pub(crate) use modal::{modal, modal_title};

@@ -1,7 +1,7 @@
 use nsh_base::{ButtonElement, theme};
 use nsh_core::prelude::*;
 
-use super::{Icon, icon, motion, tokens};
+use super::{Icon, felt, icon, motion, tokens};
 
 /// A square card for a room or a person. `live` gives it the green edge.
 pub(crate) fn tile(
@@ -42,7 +42,7 @@ pub(crate) fn plain_tile(
 
 fn base(on_press: impl Fn() + 'static) -> ButtonElement {
     let tile = nsh_base::button()
-        .on_press(on_press)
+        .on_press(felt(on_press))
         .aspect_square()
         .min_w(px(0.0))
         .p(px(13.0))

@@ -1,7 +1,7 @@
 use nsh_base::{ButtonElement, theme};
 use nsh_core::prelude::*;
 
-use super::{Icon, icon, icon::chevron_right, label, motion, tokens};
+use super::{Icon, felt, icon, icon::chevron_right, label, motion, tokens};
 
 /// What a button means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +49,7 @@ pub(crate) fn list_action(
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
     let button = nsh_base::button()
-        .on_press(on_press)
+        .on_press(felt(on_press))
         .accessibility_label(name)
         .flex_row()
         .items_center()
@@ -74,7 +74,7 @@ pub(crate) fn list_action(
 /// A small action that should not draw the eye.
 pub(crate) fn quiet_button(label: &'static str, on_press: impl Fn() + 'static) -> ButtonElement {
     nsh_base::button()
-        .on_press(on_press)
+        .on_press(felt(on_press))
         .self_center()
         .min_h(px(if is_desktop() { 28.0 } else { 44.0 }))
         .px_3()
@@ -135,7 +135,7 @@ pub(crate) fn bare_button(
     // The drawing is about 20 wide.
     let overhang = px((20.0 - side) / 2.0);
     let button = nsh_base::button()
-        .on_press(on_press)
+        .on_press(felt(on_press))
         .size(px(side))
         .flex_shrink_0()
         .items_center()
@@ -176,7 +176,7 @@ fn key(variant: Variant, scale: f32, on_press: impl Fn() + 'static) -> ButtonEle
         tokens::named(&format!("{base}{state}"))
     };
     let button = nsh_base::button()
-        .on_press(on_press)
+        .on_press(felt(on_press))
         .items_center()
         .justify_center()
         .bg(move || name(""))

@@ -6,7 +6,7 @@ use std::time::Duration;
 use nsh_base::dialog;
 use nsh_core::prelude::*;
 
-use super::{Feel, feel, motion, tokens};
+use super::{Feel, feel, felt, motion, tokens};
 
 /// A release this far down, as a share of the height, closes the drawer.
 const CLOSE_SHARE: f32 = 0.3;
@@ -168,7 +168,7 @@ pub(super) fn drawer<E: IntoElement, A: IntoElement>(
             .bind_opacity(&light)
             .focusable(false)
             .accessibility_elements_hidden(true)
-            .on_press(close);
+            .on_press(felt(close));
         let panel = overlay()
             .left_0()
             .right_0()

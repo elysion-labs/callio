@@ -1,7 +1,7 @@
 use nsh_base::{ButtonElement, theme};
 use nsh_core::{element::ImageSrc, prelude::*};
 
-use super::{Icon, icon, motion, tokens};
+use super::{Icon, felt, icon, motion, tokens};
 
 /// Someone's picture, or the first letter of their name.
 pub(crate) fn avatar(
@@ -42,7 +42,7 @@ pub(crate) fn avatar_button(
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
     let button = nsh_base::button()
-        .on_press(on_press)
+        .on_press(felt(on_press))
         .accessibility_label("更换头像")
         .size(px(side))
         .flex_shrink_0()

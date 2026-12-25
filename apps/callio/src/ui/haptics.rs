@@ -5,13 +5,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use nsh_core::prelude::*;
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
+/// Something was felt since the last press began.
+static FELT: AtomicBool = AtomicBool::new(false);
 
 /// Why the phone moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Feel {
     /// Another option was chosen.
     Choice,
-    /// Something was switched or put away.
+    /// Something was pressed, switched or put away.
     Switch,
     /// Something important changed, such as the microphone.
     Strong,
@@ -27,6 +29,7 @@ pub(crate) fn enable_haptics(enabled: bool) {
 
 /// Moves the phone, unless the user turned that off here or in the system.
 pub(crate) fn feel(what: Feel) {
+    FELT.store(true, Ordering::Relaxed);
     if is_desktop() || !ENABLED.load(Ordering::Relaxed) {
         return;
     }
@@ -37,4 +40,15 @@ pub(crate) fn feel(what: Feel) {
         Feel::Done => Haptic::Notification(HapticNotification::Success),
         Feel::Refused => Haptic::Notification(HapticNotification::Error),
     });
+}
+
+/// Lets a button be felt, unless what it does already is.
+pub(crate) fn felt(on_press: impl Fn() + 'static) -> impl Fn() + 'static {
+    move || {
+        FELT.store(false, Ordering::Relaxed);
+        on_press();
+        if !FELT.load(Ordering::Relaxed) {
+            feel(Feel::Switch);
+        }
+    }
 }
