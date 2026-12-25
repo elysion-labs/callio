@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use nsh_base::{dialog, theme};
 use nsh_core::prelude::*;
 
-use super::{ButtonSize, close, drawer::drawer, icon_button, motion, tokens};
+use super::{Edge, bare_button, close, drawer::drawer, motion, tokens};
 
 /// A dialog that just changed its height may have moved away from the pointer. A press
 /// beside it was then meant for it.
@@ -115,11 +115,5 @@ pub(crate) fn modal_title(
                 .min_w(px(0.0))
                 .number_of_lines(1),
         )
-        .child(icon_button(
-            ButtonSize::Small,
-            "关闭",
-            close(),
-            || false,
-            on_close,
-        ))
+        .child(bare_button(Edge::Right, "关闭", close(), on_close))
 }

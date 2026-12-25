@@ -3,17 +3,16 @@
 use callio_client::{ConnectionState, Member};
 use nsh_core::prelude::*;
 
-use super::{call_buttons, grid, header, notices, role_icon, role_name};
+use super::{grid, header, notices, role_icon, role_name};
 use crate::{
     session::{Dialog, Page, Session},
-    ui::{self, ButtonSize, Icon, motion},
+    ui::{self, Icon, motion},
 };
 
 /// Round trips over this many milliseconds make a conversation awkward.
 const SLOW_LINK: u32 = 200;
 
 pub(crate) fn room(session: Session) -> AnyElement {
-    let [mute, deafen, leave] = call_buttons(session, ButtonSize::Large);
     let members = computed(move || {
         let mut members = session
             .current_room()
@@ -33,24 +32,6 @@ pub(crate) fn room(session: Session) -> AnyElement {
             |member| member.sender,
             move |member, _| tile(session, member),
         ))))
-        .child(
-            view()
-                .flex_row()
-                .justify_center()
-                .gap_3p5()
-                .p_3p5()
-                .when(!is_desktop(), |v| v.pb_safe_area_plus(px(14.0)))
-                .child(mute)
-                .child(deafen)
-                .child(ui::icon_button(
-                    ButtonSize::Large,
-                    "设置",
-                    ui::icon(Icon::Settings, 30.0),
-                    || false,
-                    move || session.open(Dialog::Settings),
-                ))
-                .child(leave),
-        )
         .into_element()
 }
 
@@ -62,12 +43,13 @@ fn top(session: Session) -> impl IntoElement {
         })
     };
     header()
-        .child(ui::icon_button(
-            ButtonSize::Small,
+        .child(ui::bare_button(
+            ui::Edge::Left,
             "返回房间列表",
             ui::back(),
-            || false,
-            move || session.show(Page::Rooms),
+            move || {
+                session.show(Page::Rooms);
+            },
         ))
         .child(
             view()
@@ -82,11 +64,10 @@ fn top(session: Session) -> impl IntoElement {
         .child(when(
             move || session.role().manages(),
             move || {
-                ui::icon_button(
-                    ButtonSize::Small,
+                ui::bare_button(
+                    ui::Edge::Right,
                     "房间设置",
                     ui::icon(Icon::Room, 24.0),
-                    || false,
                     move || {
                         if let Some(room) = untracked(|| session.current_room()) {
                             session.open(Dialog::Room(Some(room.id)));

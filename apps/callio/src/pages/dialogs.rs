@@ -178,12 +178,13 @@ fn person(session: Session, sender: u32) -> AnyElement {
                 .items_center()
                 .gap_3()
                 .child(who(session, move || account.get()))
-                .child(ui::icon_button(
-                    ui::ButtonSize::Small,
+                .child(ui::bare_button(
+                    ui::Edge::Right,
                     "关闭",
                     ui::close(),
-                    || false,
-                    move || session.close(),
+                    move || {
+                        session.close();
+                    },
                 )),
         )
         .child(
@@ -257,32 +258,7 @@ fn edit_room(session: Session, room: Option<u32>) -> AnyElement {
     let done = if room.is_some() { "保存" } else { "创建" };
     view()
         .gap_4()
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(ui::heading(title).flex_1().min_w(px(0.0)))
-                // Away from the answers, where a slip would delete the room.
-                .children(room.into_iter().flat_map(|room| {
-                    [
-                        ui::icon_button(
-                            ui::ButtonSize::Small,
-                            "邀请朋友",
-                            ui::icon(Icon::Invite, 24.0),
-                            || false,
-                            move || session.invite(Some(room)),
-                        ),
-                        ui::icon_button(
-                            ui::ButtonSize::Small,
-                            "删除房间",
-                            ui::icon(Icon::Delete, 24.0),
-                            || false,
-                            move || session.open(Dialog::DeleteRoom(room)),
-                        ),
-                    ]
-                })),
-        )
+        .child(ui::modal_title(title, move || session.close()))
         .child(ui::field(
             Icon::Room,
             "房间名",
@@ -310,6 +286,22 @@ fn edit_room(session: Session, room: Option<u32>) -> AnyElement {
             move || private.get(),
             move |on| private.set(on),
         ))
+        .children(room.map(|room| {
+            view()
+                .gap_1()
+                .child(ui::list_action(
+                    Icon::Invite,
+                    Variant::Secondary,
+                    "邀请朋友",
+                    move || session.invite(Some(room)),
+                ))
+                .child(ui::list_action(
+                    Icon::Delete,
+                    Variant::Danger,
+                    "删除房间",
+                    move || session.open(Dialog::DeleteRoom(room)),
+                ))
+        }))
         .child(answers(session, Variant::Primary, done, move || {
             untracked(save);
         }))
@@ -355,7 +347,7 @@ fn confirm(
         .child(
             view()
                 .gap_1()
-                .child(ui::heading(title))
+                .child(ui::modal_title(title, move || session.close()))
                 .child(ui::hint(explanation)),
         )
         .child(answers(session, Variant::Danger, action, act))
@@ -406,7 +398,9 @@ fn use_invite(session: Session) -> AnyElement {
         .child(
             view()
                 .gap_1()
-                .child(ui::heading("加入私有房间"))
+                .child(ui::modal_title("加入私有房间", move || {
+                    session.close()
+                }))
                 .child(ui::hint("粘贴管理员发来的邀请链接，房间就会出现在列表里。")),
         )
         .child(ui::field(

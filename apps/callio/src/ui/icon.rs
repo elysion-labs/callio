@@ -100,6 +100,11 @@ pub(super) fn chevron_down() -> impl IntoElement {
     glyph(include_str!("../../assets/icons/lucide/chevron-down.svg"))
 }
 
+/// The arrow at the end of a line that opens something.
+pub(super) fn chevron_right() -> impl IntoElement {
+    glyph(include_str!("../../assets/icons/lucide/chevron-right.svg"))
+}
+
 fn glyph(markup: &str) -> Svg {
     svg(ImageSrc::svg_markup(markup))
         .size(px(18.0))

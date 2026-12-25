@@ -1,6 +1,7 @@
 //! One file per page, and what surrounds them.
 
 mod account;
+mod call_bar;
 mod dialogs;
 mod onboarding;
 mod room;
@@ -12,7 +13,7 @@ use nsh_core::prelude::*;
 
 use crate::{
     session::{Page, Session},
-    ui::{self, ButtonSize, Icon, Tone, Variant, motion},
+    ui::{self, Icon, Tone, Variant, motion},
 };
 
 /// The current page with the dialogs and messages over it.
@@ -35,6 +36,7 @@ pub(crate) fn shell(session: Session) -> impl IntoElement {
             let content = view().flex_1().min_h(px(0.0)).child(content);
             motion::rise(content, 8.0, motion::SLOW)
         }))
+        .child(call_bar::call_bar(session, page))
         .child(dialogs::host(session))
         .child(when(
             move || !session.dialog_open(),
@@ -116,48 +118,6 @@ fn notices(session: Session) -> impl IntoElement {
             ))
         },
     )
-}
-
-/// The buttons of a running call.
-fn call_buttons(session: Session, size: ButtonSize) -> [AnyElement; 3] {
-    let muted = move || session.snapshot(|s| s.muted);
-    let deafened = move || session.snapshot(|s| s.deafened);
-    let icon = match size {
-        ButtonSize::Small => 24.0,
-        ButtonSize::Large => 30.0,
-    };
-    [
-        ui::icon_button(
-            size,
-            move || if muted() { "取消静音" } else { "静音" },
-            ui::swap(Icon::Mic, Icon::MicOff, icon, muted),
-            muted,
-            move || session.toggle_muted(),
-        )
-        .into_element(),
-        ui::icon_button(
-            size,
-            move || {
-                if deafened() {
-                    "恢复声音"
-                } else {
-                    "关闭声音"
-                }
-            },
-            ui::swap(Icon::Hear, Icon::HearOff, icon, deafened),
-            deafened,
-            move || session.toggle_deafened(),
-        )
-        .into_element(),
-        ui::icon_button(
-            size,
-            "离开房间",
-            ui::icon(Icon::Leave, icon),
-            || false,
-            move || session.leave(),
-        )
-        .into_element(),
-    ]
 }
 
 /// A button with an icon before its text.
