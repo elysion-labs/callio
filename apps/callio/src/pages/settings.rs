@@ -99,8 +99,10 @@ pub(crate) fn chime_button(session: Session) -> impl IntoElement {
 
 fn devices(session: Session) -> View {
     view()
-        // A phone's microphone follows its output.
-        .child(is_desktop().then(|| microphone(session)))
+        .child(microphone(session))
+        .child((!is_desktop()).then(|| {
+            ui::hint("蓝牙耳机用自带麦克风时，声音会变差。选“手机麦克风”可以保持听歌的音质。")
+        }))
         .child(ui::slider(
             Icon::Mic,
             "麦克风音量",
@@ -111,7 +113,6 @@ fn devices(session: Session) -> View {
         ))
         .child(ui::meter(move || session.meter().level, None))
         .child(speaker(session))
-        .child((!is_desktop()).then(|| ui::hint("手机的麦克风会跟随扬声器或耳机。")))
         .child(ui::slider(
             Icon::Speaking,
             "总音量",

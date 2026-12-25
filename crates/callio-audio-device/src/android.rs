@@ -1,4 +1,5 @@
-//! `AudioRecord` and `AudioTrack` streams set up as a phone call.
+//! `AudioRecord` and `AudioTrack` streams set up as a phone call, or as media with the
+//! phone's own microphone.
 //!
 //! The Java API is used instead of `AAudio` because it reports whether the echo
 //! canceller runs, and because it can request voice processing on Android 8, where
@@ -22,11 +23,14 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::{
     AudioBackend, AudioError, AudioSession, Capture, DeviceInfo, DeviceList, OpenRequest, RING,
-    SAMPLE_RATE,
+    Route, SAMPLE_RATE,
 };
 
-/// The microphone belongs to the output: Android routes both ends of a call together.
-const MICROPHONE: &str = "call";
+/// The microphone of the output: Android routes both ends of a call together.
+const CALL_MICROPHONE: &str = "call";
+/// The microphone of the phone, whatever plays the sound. Without a call, Bluetooth
+/// headphones keep the quality they have for music.
+const PHONE_MICROPHONE: &str = "phone";
 
 const SAMPLE_RATE_HZ: i32 = SAMPLE_RATE as i32;
 const ENCODING_PCM_FLOAT: i32 = 4;
@@ -36,6 +40,8 @@ const SOURCE_VOICE_COMMUNICATION: i32 = 7;
 const SOURCE_VOICE_RECOGNITION: i32 = 6;
 const USAGE_VOICE_COMMUNICATION: i32 = 2;
 const CONTENT_TYPE_SPEECH: i32 = 1;
+const USAGE_MEDIA: i32 = 1;
+const CONTENT_TYPE_MUSIC: i32 = 2;
 const PERFORMANCE_MODE_LOW_LATENCY: i32 = 1;
 const MODE_NORMAL: i32 = 0;
 const MODE_IN_COMMUNICATION: i32 = 3;
@@ -45,6 +51,10 @@ const API_COMMUNICATION_DEVICE: i32 = 31;
 
 const TYPE_EARPIECE: i32 = 1;
 const TYPE_SPEAKER: i32 = 2;
+const TYPE_BLUETOOTH_CALL: i32 = 7;
+const TYPE_BLUETOOTH_MEDIA: i32 = 8;
+const TYPE_BUILT_IN_MICROPHONE: i32 = 15;
+const GET_DEVICES_INPUTS: i32 = 1;
 const GET_DEVICES_OUTPUTS: i32 = 2;
 
 /// 10 ms per channel.
@@ -71,12 +81,17 @@ impl AudioBackend for AndroidBackend {
                 .max_by_key(|output| preference(output.kind))
                 .map(|output| output.info.id.clone());
             Ok(DeviceList {
-                inputs: vec![DeviceInfo {
-                    id: MICROPHONE.to_owned(),
-                    name: "跟随输出设备".to_owned(),
-                }],
+                inputs: [
+                    (CALL_MICROPHONE, "跟随扬声器或耳机"),
+                    (PHONE_MICROPHONE, "手机麦克风"),
+                ]
+                .map(|(id, name)| DeviceInfo {
+                    id: id.to_owned(),
+                    name: name.to_owned(),
+                })
+                .into(),
                 outputs: outputs.into_iter().map(|output| output.info).collect(),
-                default_input: Some(MICROPHONE.to_owned()),
+                default_input: Some(CALL_MICROPHONE.to_owned()),
                 default_output,
             })
         })
@@ -87,21 +102,24 @@ impl AudioBackend for AndroidBackend {
         let mut streams: Vec<Box<dyn Any + Send>> = Vec::new();
         // The route must exist before the streams, and end after them. `Vec` drops its
         // elements in order, so the route goes last.
-        let route = CallRoute::start(request.route.output.as_deref());
-        let playback = request.route.output.as_ref().map(|_| {
+        let media = plays_as_media(&request.route);
+        let route = (!media).then(|| CallRoute::start(request.route.output.as_deref()));
+        let playback = request.route.output.clone().map(|output| {
             let (producer, consumer) = RingBuffer::new(RING);
-            let (thread, ()) = StreamThread::start("callio-playback", &lost, |env, run, ready| {
-                play(env, consumer, run, ready)
-            })?;
+            let (thread, ()) =
+                StreamThread::start("callio-playback", &lost, move |env, run, ready| {
+                    play(env, media.then_some(output.as_str()), consumer, run, ready)
+                })?;
             streams.push(Box::new(thread));
             Ok(producer)
         });
-        let system_aec = request.system_aec;
+        // The phone cancels only the echo of a call.
+        let system_aec = request.system_aec && !media;
         let capture = request.route.input.as_ref().map(|_| {
             let (producer, samples) = RingBuffer::new(RING);
             let (thread, system_aec) =
                 StreamThread::start("callio-capture", &lost, move |env, run, ready| {
-                    record(env, system_aec, producer, run, ready)
+                    record(env, system_aec, media, producer, run, ready)
                 })?;
             streams.push(Box::new(thread));
             Ok(Capture {
@@ -118,6 +136,17 @@ impl AudioBackend for AndroidBackend {
             _streams: streams,
         }
     }
+}
+
+/// Whether to play like music instead of like a call. The earpiece exists only in calls.
+fn plays_as_media(route: &Route) -> bool {
+    let earpiece = |output: &String| kind_of(output) == Some(TYPE_EARPIECE);
+    route.input.as_deref() == Some(PHONE_MICROPHONE) && !route.output.as_ref().is_some_and(earpiece)
+}
+
+/// The type in an output's identifier.
+fn kind_of(id: &str) -> Option<i32> {
+    id.split_once(':')?.0.parse().ok()
 }
 
 /// Headsets first, then the speaker, because a group call is usually hands-free.
@@ -218,15 +247,7 @@ fn list_outputs<'a>(env: &mut JNIEnv<'a>) -> JniResult<Vec<(Output, JObject<'a>)
             .l()?;
         elements(env, list)?
     } else {
-        let list = env
-            .call_method(
-                &manager,
-                "getDevices",
-                "(I)[Landroid/media/AudioDeviceInfo;",
-                &[JValue::Int(GET_DEVICES_OUTPUTS)],
-            )?
-            .l()?;
-        elements(env, list)?
+        all_devices(env, &manager, GET_DEVICES_OUTPUTS)?
     };
     let mut outputs: Vec<(Output, JObject<'a>)> = Vec::new();
     for device in devices {
@@ -237,13 +258,7 @@ fn list_outputs<'a>(env: &mut JNIEnv<'a>) -> JniResult<Vec<(Output, JObject<'a>)
         let name = if matches!(kind, TYPE_EARPIECE | TYPE_SPEAKER) {
             name.to_owned()
         } else {
-            let product = env
-                .call_method(&device, "getProductName", "()Ljava/lang/CharSequence;", &[])?
-                .l()?;
-            let product = env
-                .call_method(&product, "toString", "()Ljava/lang/String;", &[])?
-                .l()?;
-            format!("{name}（{}）", string(env, product)?)
+            format!("{name}（{}）", product_name(env, &device)?)
         };
         // Android's own identifiers change each time a device connects.
         let id = format!("{kind}:{name}");
@@ -253,6 +268,69 @@ fn list_outputs<'a>(env: &mut JNIEnv<'a>) -> JniResult<Vec<(Output, JObject<'a>)
         }
     }
     Ok(outputs)
+}
+
+fn all_devices<'a>(
+    env: &mut JNIEnv<'a>,
+    manager: &JObject<'_>,
+    direction: i32,
+) -> JniResult<Vec<JObject<'a>>> {
+    let list = env
+        .call_method(
+            manager,
+            "getDevices",
+            "(I)[Landroid/media/AudioDeviceInfo;",
+            &[JValue::Int(direction)],
+        )?
+        .l()?;
+    elements(env, list)
+}
+
+fn product_name(env: &mut JNIEnv<'_>, device: &JObject<'_>) -> JniResult<String> {
+    let name = env
+        .call_method(device, "getProductName", "()Ljava/lang/CharSequence;", &[])?
+        .l()?;
+    let name = env
+        .call_method(&name, "toString", "()Ljava/lang/String;", &[])?
+        .l()?;
+    string(env, name)
+}
+
+/// Asks for a device. Without it, the system's own choice still carries sound.
+fn prefer(
+    env: &mut JNIEnv<'_>,
+    stream: &JObject<'_>,
+    direction: i32,
+    kind: i32,
+    name: Option<&str>,
+) -> JniResult<()> {
+    let manager = audio_manager(env)?;
+    let mut found = None;
+    for device in all_devices(env, &manager, direction)? {
+        if env.call_method(&device, "getType", "()I", &[])?.i()? != kind {
+            continue;
+        }
+        // Two headphones may be connected. The identifier ends with the name.
+        let named = match name {
+            Some(name) => name.ends_with(&format!("（{}）", product_name(env, &device)?)),
+            None => true,
+        };
+        if named || found.is_none() {
+            found = Some(device);
+        }
+        if named {
+            break;
+        }
+    }
+    if let Some(device) = found {
+        env.call_method(
+            stream,
+            "setPreferredDevice",
+            "(Landroid/media/AudioDeviceInfo;)Z",
+            &[JValue::Object(&device)],
+        )?;
+    }
+    Ok(())
 }
 
 fn elements<'a>(env: &mut JNIEnv<'a>, array: JObject<'a>) -> JniResult<Vec<JObject<'a>>> {
@@ -286,7 +364,7 @@ impl CallRoute {
                 )?;
                 return Ok(());
             }
-            let bluetooth = output.kind == 7;
+            let bluetooth = output.kind == TYPE_BLUETOOTH_CALL;
             if bluetooth {
                 env.call_method(&manager, "startBluetoothSco", "()V", &[])?;
             }
@@ -433,29 +511,24 @@ fn audio_format<'a>(env: &mut JNIEnv<'a>, channel_mask: i32) -> JniResult<JObjec
         .l()
 }
 
+/// Plays as a call, or as media on the output `media`.
 fn play(
     env: &mut JNIEnv<'_>,
+    media: Option<&str>,
     mut samples: Consumer<f32>,
     run: &Run,
     ready: &Ready<()>,
 ) -> JniResult<()> {
     const ATTRIBUTES: &str = "android/media/AudioAttributes$Builder";
     const TRACK: &str = "android/media/AudioTrack$Builder";
+    let (usage, content) = if media.is_some() {
+        (USAGE_MEDIA, CONTENT_TYPE_MUSIC)
+    } else {
+        (USAGE_VOICE_COMMUNICATION, CONTENT_TYPE_SPEECH)
+    };
     let attributes = env.new_object(ATTRIBUTES, "()V", &[])?;
-    builder(
-        env,
-        &attributes,
-        ATTRIBUTES,
-        "setUsage",
-        USAGE_VOICE_COMMUNICATION,
-    )?;
-    builder(
-        env,
-        &attributes,
-        ATTRIBUTES,
-        "setContentType",
-        CONTENT_TYPE_SPEECH,
-    )?;
+    builder(env, &attributes, ATTRIBUTES, "setUsage", usage)?;
+    builder(env, &attributes, ATTRIBUTES, "setContentType", content)?;
     let attributes = env
         .call_method(
             &attributes,
@@ -504,7 +577,18 @@ fn play(
     let track = env
         .call_method(&track, "build", "()Landroid/media/AudioTrack;", &[])?
         .l()?;
-    let result = play_on(env, &track, &mut samples, run, ready);
+    let result = media
+        .and_then(|id| Some((id, kind_of(id)?)))
+        .map_or(Ok(()), |(id, kind)| {
+            // The same headphones have one entry for calls and one for music.
+            let (kind, name) = match kind {
+                TYPE_BLUETOOTH_CALL => (TYPE_BLUETOOTH_MEDIA, Some(id)),
+                TYPE_SPEAKER => (kind, None),
+                _ => (kind, Some(id)),
+            };
+            prefer(env, &track, GET_DEVICES_OUTPUTS, kind, name)
+        })
+        .and_then(|()| play_on(env, &track, &mut samples, run, ready));
     release(env, &track);
     result
 }
@@ -534,6 +618,7 @@ fn play_on(
 fn record(
     env: &mut JNIEnv<'_>,
     system_aec: bool,
+    built_in: bool,
     mut samples: Producer<f32>,
     run: &Run,
     ready: &Ready<bool>,
@@ -574,15 +659,28 @@ fn record(
         .call_method(&record, "build", "()Landroid/media/AudioRecord;", &[])?
         .l()?;
     let mut canceller = JObject::null();
-    let result = record_on(
-        env,
-        &record,
-        system_aec,
-        &mut canceller,
-        &mut samples,
-        run,
-        ready,
-    );
+    let chosen = if built_in {
+        prefer(
+            env,
+            &record,
+            GET_DEVICES_INPUTS,
+            TYPE_BUILT_IN_MICROPHONE,
+            None,
+        )
+    } else {
+        Ok(())
+    };
+    let result = chosen.and_then(|()| {
+        record_on(
+            env,
+            &record,
+            system_aec,
+            &mut canceller,
+            &mut samples,
+            run,
+            ready,
+        )
+    });
     if !canceller.is_null() {
         release(env, &canceller);
     }
