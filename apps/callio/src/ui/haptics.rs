@@ -11,9 +11,9 @@ static FELT: AtomicBool = AtomicBool::new(false);
 /// Why the phone moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Feel {
-    /// Another option was chosen.
-    Choice,
-    /// Something was pressed, switched or put away.
+    /// A slider moved a step. Many phones hardly let it be felt.
+    Step,
+    /// Something was pressed, chosen, switched or put away.
     Switch,
     /// Something important changed, such as the microphone.
     Strong,
@@ -34,7 +34,7 @@ pub(crate) fn feel(what: Feel) {
         return;
     }
     haptic(match what {
-        Feel::Choice => Haptic::Selection,
+        Feel::Step => Haptic::Selection,
         Feel::Switch => Haptic::Impact(HapticImpact::Light),
         Feel::Strong => Haptic::Impact(HapticImpact::Medium),
         Feel::Done => Haptic::Notification(HapticNotification::Success),

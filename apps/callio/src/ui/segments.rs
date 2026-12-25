@@ -20,7 +20,7 @@ pub(crate) fn segments<T: Copy + PartialEq + 'static>(
             .on_press(move |_: &()| {
                 if value() != option {
                     on_change(option);
-                    feel(Feel::Choice);
+                    feel(Feel::Switch);
                 }
             })
             .flex_1()

@@ -1,5 +1,5 @@
 use callio_client::DeviceInfo;
-use nsh_base::{MenuPresentation, SelectEntry, SelectItem, select, theme};
+use nsh_base::{MenuPresentation, SelectEntry, SelectEvent, SelectItem, select, theme};
 use nsh_core::prelude::*;
 
 use super::tokens::Corners;
@@ -68,7 +68,12 @@ pub(crate) fn select_field(
                 .on_change(move |value: &Option<SharedString>| {
                     if let Some(value) = value {
                         on_change(value.to_string());
-                        feel(Feel::Choice);
+                        feel(Feel::Switch);
+                    }
+                })
+                .on_open_change(|event: &SelectEvent| {
+                    if matches!(event, SelectEvent::OpenChange(true, _)) {
+                        feel(Feel::Switch);
                     }
                 })
                 .accessibility_label(label)

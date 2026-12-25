@@ -1,7 +1,7 @@
 use nsh_base::{SliderValue, theme};
 use nsh_core::prelude::*;
 
-use super::{Icon, icon, motion, tokens};
+use super::{Feel, Icon, feel, icon, motion, tokens};
 
 /// A value on a rail, with its name and what it is now above.
 pub(crate) fn slider(
@@ -13,6 +13,8 @@ pub(crate) fn slider(
     on_change: impl Fn(u8) + 'static,
 ) -> impl IntoElement {
     let thumb = 22.0;
+    // Ten parts of the rail, which can be felt while the finger passes them.
+    let notch = move |value: u8| u16::from(value - min) * 10 / u16::from(max - min);
     view()
         .gap_1p5()
         .child(
@@ -40,7 +42,16 @@ pub(crate) fn slider(
                         clippy::cast_sign_loss,
                         reason = "the limits are of this type"
                     )]
-                    on_change(next.end().round() as u8);
+                    let next = next.end().round() as u8;
+                    let last = untracked(value);
+                    if next != last {
+                        feel(if notch(next) == notch(last) && next != min && next != max {
+                            Feel::Step
+                        } else {
+                            Feel::Switch
+                        });
+                        on_change(next);
+                    }
                 })
                 .accessibility_label(label)
                 .h(px(if is_desktop() { 28.0 } else { 44.0 }))
