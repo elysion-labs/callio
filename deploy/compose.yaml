@@ -2,8 +2,7 @@
 name: callio
 services:
   server:
-    build: ..
-    image: callio-server
+    image: ghcr.io/elysion-labs/callio-server:latest
     restart: unless-stopped
     # The server listens on the port that others see, so that its links are right.
     command:
