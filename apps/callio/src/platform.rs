@@ -18,9 +18,11 @@ pub(crate) enum CallEvent {
 }
 
 #[cfg(target_os = "android")]
-pub(crate) use android::{CallService, listen, request_permissions};
+pub(crate) use android::{
+    CallService, ask_unrestricted, listen, request_permissions, unrestricted,
+};
 #[cfg(not(target_os = "android"))]
-pub(crate) use other::{CallService, listen, request_permissions};
+pub(crate) use other::{CallService, ask_unrestricted, listen, request_permissions, unrestricted};
 
 /// Whether [`held`] works here.
 pub(crate) const HAS_TALK_KEYS: bool = cfg!(windows);
@@ -127,6 +129,12 @@ mod other {
     pub(crate) fn listen(_events: UnboundedSender<CallEvent>) {}
 
     pub(crate) async fn request_permissions() {}
+
+    pub(crate) fn unrestricted() -> bool {
+        true
+    }
+
+    pub(crate) fn ask_unrestricted() {}
 }
 
 #[cfg(target_os = "android")]
@@ -211,8 +219,38 @@ mod android {
         }
     }
 
+    /// Whether the system leaves the app alone in the background.
+    pub(crate) fn unrestricted() -> bool {
+        let answer = call_service(|env, class, context| {
+            env.call_static_method(
+                class,
+                "unrestricted",
+                "(Landroid/content/Context;)Z",
+                &[JValue::Object(context)],
+            )?
+            .z()
+        });
+        // Without an answer there is nothing to ask for.
+        answer.unwrap_or(true)
+    }
+
+    /// Asks the user to let the app run in the background without limits.
+    pub(crate) fn ask_unrestricted() {
+        call_service(|env, class, context| {
+            env.call_static_method(
+                class,
+                "askUnrestricted",
+                "(Landroid/content/Context;)V",
+                &[JValue::Object(context)],
+            )?
+            .v()
+        });
+    }
+
     /// Calls the service's class. A failure only costs the background, so it is logged.
-    fn call_service(call: impl FnOnce(&mut JNIEnv<'_>, &JClass<'_>, &JObject<'_>) -> Result<()>) {
+    fn call_service<T>(
+        call: impl FnOnce(&mut JNIEnv<'_>, &JClass<'_>, &JObject<'_>) -> Result<T>,
+    ) -> Option<T> {
         let done = nsh::with_env(|env| {
             // SAFETY: NSH keeps a global reference to the context for the life of the
             // process. `JObject` does not delete references when it is dropped.
@@ -233,9 +271,8 @@ mod android {
                 .l()?;
             call(env, &JClass::from(class), &context)
         });
-        if let Err(error) = done {
-            log::error!("the call service failed: {error}");
-        }
+        done.inspect_err(|error| log::error!("the call service failed: {error}"))
+            .ok()
     }
 
     /// Forwards the notification's buttons and the system's needs to `events`.
