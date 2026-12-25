@@ -4,7 +4,7 @@ use callio_client::{MAX_ROOM_NAME, Role, RoomSettings};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::{icon_text, message, settings, who};
+use super::{message, settings, who};
 use crate::{
     session::{Dialog, Session},
     ui::{self, Icon, Variant, motion},
@@ -257,7 +257,32 @@ fn edit_room(session: Session, room: Option<u32>) -> AnyElement {
     let done = if room.is_some() { "保存" } else { "创建" };
     view()
         .gap_4()
-        .child(ui::heading(title))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(ui::heading(title).flex_1().min_w(px(0.0)))
+                // Away from the answers, where a slip would delete the room.
+                .children(room.into_iter().flat_map(|room| {
+                    [
+                        ui::icon_button(
+                            ui::ButtonSize::Small,
+                            "邀请朋友",
+                            ui::icon(Icon::Invite, 24.0),
+                            || false,
+                            move || session.invite(Some(room)),
+                        ),
+                        ui::icon_button(
+                            ui::ButtonSize::Small,
+                            "删除房间",
+                            ui::icon(Icon::Delete, 24.0),
+                            || false,
+                            move || session.open(Dialog::DeleteRoom(room)),
+                        ),
+                    ]
+                })),
+        )
         .child(ui::field(
             Icon::Room,
             "房间名",
@@ -287,28 +312,6 @@ fn edit_room(session: Session, room: Option<u32>) -> AnyElement {
         ))
         .child(answers(session, Variant::Primary, done, move || {
             untracked(save);
-        }))
-        .children(room.map(|room| {
-            view()
-                .flex_row()
-                .gap_3()
-                .child(
-                    icon_text(
-                        Icon::Invite,
-                        "邀请朋友",
-                        Variant::Secondary,
-                        move || session.invite(Some(room)),
-                    )
-                    .flex_1()
-                    .min_w(px(0.0)),
-                )
-                .child(
-                    icon_text(Icon::Delete, "删除房间", Variant::Danger, move || {
-                        session.open(Dialog::DeleteRoom(room))
-                    })
-                    .flex_1()
-                    .min_w(px(0.0)),
-                )
         }))
         .into_element()
 }
