@@ -3,35 +3,43 @@ use nsh_core::{element::ImageSrc, prelude::*};
 
 use super::{Icon, felt, icon, motion, tokens};
 
-/// Someone's picture, or the first letter of their name.
+/// Someone's picture over the first letter of their name.
+///
+/// `nsh_base::avatar` keeps a picture transparent until it has loaded and fades it in.
+/// On Android a picture that was not in memory yet could stay invisible that way, so
+/// this one is opaque from the start and covers the letter once it is there.
 pub(crate) fn avatar(
     side: f32,
     name: impl Fn() -> String + Copy + 'static,
     picture: impl Fn() -> Option<ImageSrc> + 'static,
 ) -> View {
+    let picture = computed(picture);
     view()
         .size(px(side))
         .flex_shrink_0()
+        .items_center()
+        .justify_center()
         .rounded_full()
         .bg(move || theme().secondary)
         .shadow(tokens::raised())
         // The name stands beside it.
         .accessibility_elements_hidden(true)
         .child(
-            nsh_base::avatar()
-                .src(picture)
-                .size_full()
-                .rounded_full()
-                .overflow_hidden()
-                .image_style(|s| s.size_full().rounded_full())
-                .fallback_style(|s| s.items_center().justify_center())
-                .fallback(
-                    text(move || initial(&name()))
-                        .text_size(px(side * 0.4))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || theme().secondary_foreground),
-                ),
+            text(move || initial(&name()))
+                .text_size(px(side * 0.4))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme().secondary_foreground),
         )
+        .child(dynamic(move || {
+            picture.get().map(|source| {
+                image(source)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .rounded_full()
+                    .fade_duration(0.0)
+            })
+        }))
 }
 
 /// The user's own picture. A press anywhere on it changes it.
