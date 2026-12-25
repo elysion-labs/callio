@@ -13,4 +13,5 @@ Android 构建需要 `ANDROID_HOME`、`ANDROID_NDK_HOME`、`JAVA_HOME`，
 `CMAKE_GENERATOR_aarch64_linux_android=Ninja`，并且 `PATH` 里有 SDK 自带的 Ninja。
 
 修改 `android/java` 后运行 `sh android/build-java.sh`，并提交新的 `android/callio.jar`。
-图标来自 Kubai Icons（MIT，`assets/icons/LICENSE`），名称和颜色写在 `assets/icons/import.sh`，改完运行它重新下载。
+彩色图标来自 Kubai Icons（MIT，`assets/icons/kubai/LICENSE`），名称和颜色写在 `assets/icons/kubai/import.sh`，改完运行它重新下载。
+控件里的单色符号来自 Lucide（`assets/icons/lucide/LICENSE`）。

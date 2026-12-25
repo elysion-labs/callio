@@ -104,7 +104,8 @@ pub(crate) fn device_select(
                                 .min_w(px(0.0))
                                 .number_of_lines(1),
                         )
-                        .child(icon(Icon::ChevronDown)),
+                        .child(
+ view().text_color(move || theme().muted_foreground).child(icon::chevron_down())),
                 ),
         )
 }

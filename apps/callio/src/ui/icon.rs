@@ -1,4 +1,5 @@
-//! Kubai icons, in their own colors.
+//! Colored Kubai icons for things and states, and plain Lucide glyphs for the parts
+//! of controls.
 
 use nsh_core::{
     element::{Image, ImageSrc},
@@ -13,10 +14,8 @@ const SIZE: Points = px(24.0);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Icon {
     Alert,
-    ChevronDown,
     Fingerprint,
     Leave,
-    Loading,
     Mic,
     MicOff,
     Name,
@@ -30,19 +29,17 @@ pub(crate) enum Icon {
 impl Icon {
     fn source(self) -> ImageSrc {
         ImageSrc::svg_markup(match self {
-            Self::Alert => include_str!("../../assets/icons/alert.svg"),
-            Self::ChevronDown => include_str!("../../assets/icons/chevron-down.svg"),
-            Self::Fingerprint => include_str!("../../assets/icons/fingerprint.svg"),
-            Self::Leave => include_str!("../../assets/icons/leave.svg"),
-            Self::Loading => include_str!("../../assets/icons/loading.svg"),
-            Self::Mic => include_str!("../../assets/icons/mic.svg"),
-            Self::MicOff => include_str!("../../assets/icons/mic-off.svg"),
-            Self::Name => include_str!("../../assets/icons/name.svg"),
-            Self::Room => include_str!("../../assets/icons/room.svg"),
-            Self::Server => include_str!("../../assets/icons/server.svg"),
-            Self::Speaker => include_str!("../../assets/icons/speaker.svg"),
-            Self::Speaking => include_str!("../../assets/icons/speaking.svg"),
-            Self::Warning => include_str!("../../assets/icons/warning.svg"),
+            Self::Alert => include_str!("../../assets/icons/kubai/alert.svg"),
+            Self::Fingerprint => include_str!("../../assets/icons/kubai/fingerprint.svg"),
+            Self::Leave => include_str!("../../assets/icons/kubai/leave.svg"),
+            Self::Mic => include_str!("../../assets/icons/kubai/mic.svg"),
+            Self::MicOff => include_str!("../../assets/icons/kubai/mic-off.svg"),
+            Self::Name => include_str!("../../assets/icons/kubai/name.svg"),
+            Self::Room => include_str!("../../assets/icons/kubai/room.svg"),
+            Self::Server => include_str!("../../assets/icons/kubai/server.svg"),
+            Self::Speaker => include_str!("../../assets/icons/kubai/speaker.svg"),
+            Self::Speaking => include_str!("../../assets/icons/kubai/speaking.svg"),
+            Self::Warning => include_str!("../../assets/icons/kubai/warning.svg"),
         })
     }
 }
@@ -52,6 +49,18 @@ pub(crate) fn icon(icon: Icon) -> Image {
     // `svg()` would leave out the filters and masks that these icons are made of.
     image(icon.source())
         .size(SIZE)
+        .flex_shrink_0()
+        .accessibility_elements_hidden(true)
+}
+
+/// The arrow of a control that opens a list, in the color of the text around it.
+pub(crate) fn chevron_down() -> impl IntoElement {
+    glyph(include_str!("../../assets/icons/lucide/chevron-down.svg"))
+}
+
+fn glyph(markup: &str) -> Svg {
+    svg(ImageSrc::svg_markup(markup))
+        .size(px(18.0))
         .flex_shrink_0()
         .accessibility_elements_hidden(true)
 }
@@ -69,7 +78,7 @@ pub(crate) fn label(shape: Icon, name: &'static str) -> impl IntoElement {
 
 /// Shows that something goes on.
 pub(crate) fn spinner() -> impl IntoElement {
-    icon(Icon::Loading).map(|icon| {
+    glyph(include_str!("../../assets/icons/lucide/loader-circle.svg")).map(|icon| {
         if reduce_motion() {
             icon
         } else {
