@@ -1,7 +1,7 @@
 //! What differs between systems: the audio backend, permissions, and staying alive in
 //! the background.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use callio_client::AudioBackend;
 use serde::{Deserialize, Serialize};
@@ -19,10 +19,12 @@ pub(crate) enum CallEvent {
 
 #[cfg(target_os = "android")]
 pub(crate) use android::{
-    CallService, ask_unrestricted, listen, request_permissions, unrestricted,
+    CallService, ask_unrestricted, listen, request_permissions, share, system, unrestricted,
 };
 #[cfg(not(target_os = "android"))]
-pub(crate) use other::{CallService, ask_unrestricted, listen, request_permissions, unrestricted};
+pub(crate) use other::{
+    CallService, ask_unrestricted, listen, request_permissions, system, unrestricted,
+};
 
 /// Whether [`held`] works here.
 pub(crate) const HAS_TALK_KEYS: bool = cfg!(windows);
@@ -86,6 +88,57 @@ pub(crate) fn held(_: TalkKey) -> bool {
     false
 }
 
+/// How long the processor has worked for the app.
+#[cfg(windows)]
+pub(crate) fn processor_time() -> Option<Duration> {
+    use windows_sys::Win32::{
+        Foundation::FILETIME,
+        System::Threading::{GetCurrentProcess, GetProcessTimes},
+    };
+    let mut times = [FILETIME::default(); 4];
+    let [created, ended, kernel, user] = &mut times;
+    // SAFETY: the handle always means this process, and each time is written to its own
+    // place, which outlives the call.
+    let done = unsafe { GetProcessTimes(GetCurrentProcess(), created, ended, kernel, user) };
+    let time = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    // Windows counts in units of 100 ns.
+    (done != 0).then(|| Duration::from_nanos((time(times[2]) + time(times[3])) * 100))
+}
+
+/// The bytes of memory that the app takes up.
+#[cfg(windows)]
+pub(crate) fn memory() -> Option<u64> {
+    use windows_sys::Win32::System::{
+        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+        Threading::GetCurrentProcess,
+    };
+    let mut counters = PROCESS_MEMORY_COUNTERS::default();
+    let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    // SAFETY: the handle always means this process, and `size` is that of `counters`.
+    let done = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &raw mut counters, size) };
+    (done != 0).then_some(counters.WorkingSetSize as u64)
+}
+
+/// How long the processor has worked for the app.
+#[cfg(not(windows))]
+pub(crate) fn processor_time() -> Option<Duration> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // The name before the last parenthesis may hold spaces. After it, the times are the
+    // 12th and 13th fields, in the 100 ticks a second of every kernel.
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(11);
+    let mut ticks = || fields.next()?.parse::<u64>().ok();
+    Some(Duration::from_millis((ticks()? + ticks()?) * 10))
+}
+
+/// The bytes of memory that the app takes up.
+#[cfg(not(windows))]
+pub(crate) fn memory() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find_map(|l| l.strip_prefix("VmRSS:"))?;
+    let kilobytes: u64 = line.split_whitespace().next()?.parse().ok()?;
+    Some(kilobytes * 1024)
+}
+
 /// The system's audio devices.
 pub(crate) fn audio_backend() -> Arc<dyn AudioBackend> {
     #[cfg(target_os = "android")]
@@ -138,13 +191,21 @@ mod other {
     }
 
     pub(crate) fn ask_unrestricted() {}
+
+    /// What the app runs on, for the log.
+    pub(crate) fn system() -> String {
+        let (major, minor) = nsh_core::prelude::os_version();
+        let (os, processor) = (std::env::consts::OS, std::env::consts::ARCH);
+        format!("{os} {major}.{minor} {processor}")
+    }
 }
 
 #[cfg(target_os = "android")]
 mod android {
-    use std::cell::RefCell;
+    use std::{cell::RefCell, path::Path};
 
     use nsh::{
+        activity,
         jni::{
             JNIEnv,
             errors::Result,
@@ -285,6 +346,83 @@ mod android {
         });
     }
 
+    /// The device's model and the system, for the log.
+    pub(crate) fn system() -> String {
+        let known = nsh::with_env(|env| {
+            let model = env
+                .get_static_field("android/os/Build", "MODEL", "Ljava/lang/String;")?
+                .l()?;
+            let model = String::from(env.get_string(&JString::from(model))?);
+            let api = env
+                .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?
+                .i()?;
+            Ok(format!("{model}, Android API {api}"))
+        });
+        known.unwrap_or_else(|_| "Android".to_owned())
+    }
+
+    /// Lets the user choose an app to hand a file of the app's own storage to.
+    pub(crate) fn share(path: &Path) -> bool {
+        const READ: i32 = 1;
+        const NEW_TASK: i32 = 0x1000_0000;
+        let shown = nsh::with_env(|env| {
+            let Ok(Some(file)) = activity::content_uri(env, path) else {
+                return Ok(false);
+            };
+            // SAFETY: as in `call_service`.
+            let context =
+                unsafe { JObject::from_raw(ndk_context::android_context().context().cast()) };
+            let intent = "android/content/Intent";
+            let action = env.new_string("android.intent.action.SEND")?;
+            let send =
+                env.new_object(intent, "(Ljava/lang/String;)V", &[JValue::Object(&action)])?;
+            let mime = env.new_string(&file.mime)?;
+            env.call_method(
+                &send,
+                "setType",
+                "(Ljava/lang/String;)Landroid/content/Intent;",
+                &[JValue::Object(&mime)],
+            )?;
+            let stream = env.new_string("android.intent.extra.STREAM")?;
+            env.call_method(
+                &send,
+                "putExtra",
+                "(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;",
+                &[JValue::Object(&stream), JValue::Object(file.uri.as_obj())],
+            )?;
+            env.call_method(
+                &send,
+                "addFlags",
+                "(I)Landroid/content/Intent;",
+                &[JValue::Int(READ)],
+            )?;
+            let chooser = env
+                .call_static_method(
+                    intent,
+                    "createChooser",
+                    "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;",
+                    &[JValue::Object(&send), JValue::Object(&JObject::null())],
+                )?
+                .l()?;
+            env.call_method(
+                &chooser,
+                "addFlags",
+                "(I)Landroid/content/Intent;",
+                &[JValue::Int(READ | NEW_TASK)],
+            )?;
+            env.call_method(
+                &context,
+                "startActivity",
+                "(Landroid/content/Intent;)V",
+                &[JValue::Object(&chooser)],
+            )?;
+            Ok(true)
+        });
+        shown
+            .inspect_err(|error| tracing::error!("cannot share: {error}"))
+            .unwrap_or(false)
+    }
+
     /// Calls the service's class. A failure only costs the background, so it is logged.
     fn call_service<T>(
         call: impl FnOnce(&mut JNIEnv<'_>, &JClass<'_>, &JObject<'_>) -> Result<T>,
@@ -309,7 +447,7 @@ mod android {
                 .l()?;
             call(env, &JClass::from(class), &context)
         });
-        done.inspect_err(|error| log::error!("the call service failed: {error}"))
+        done.inspect_err(|error| tracing::error!("the call service failed: {error}"))
             .ok()
     }
 
@@ -341,7 +479,7 @@ mod android {
         });
         match registered {
             Ok(receiver) => nsh_core::prelude::cleanup(move || drop(receiver)),
-            Err(error) => log::error!("notification buttons do not work: {error}"),
+            Err(error) => tracing::error!("notification buttons do not work: {error}"),
         }
     }
 
@@ -352,7 +490,7 @@ mod android {
             "android.permission.POST_NOTIFICATIONS",
         ];
         if let Err(error) = permissions::request(&PERMISSIONS).await {
-            log::error!("could not ask for permissions: {error}");
+            tracing::error!("could not ask for permissions: {error}");
         }
     }
 }

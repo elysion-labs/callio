@@ -470,6 +470,7 @@ fn the_shown_version_is_the_packages() {
     })
     .unwrap();
     app.wait_for("label:项目主页").unwrap();
+    app.wait_for("label:导出日志").unwrap();
 }
 
 #[test]

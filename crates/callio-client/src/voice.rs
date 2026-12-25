@@ -20,11 +20,12 @@ use callio_voice::{
 };
 use quinn::Connection;
 use tokio::sync::watch;
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::{
     AecKind, AecMode, AudioState, ClientConfig, Shared, Talk, VoiceSettings,
     sound::{Player, Sound},
+    stats::Stats,
     update,
 };
 
@@ -119,6 +120,9 @@ pub(crate) struct Worker {
     /// Samples captured so far. It never goes back, also when the device changes.
     timeline: u32,
     speaking: HashMap<u32, Instant>,
+    stats: Stats,
+    /// Whether the output device got something to play since it was opened.
+    filled: bool,
 }
 
 impl Worker {
@@ -153,6 +157,8 @@ impl Worker {
             seq: 0,
             timeline: 0,
             speaking: HashMap::new(),
+            stats: Stats::default(),
+            filled: false,
         }
     }
 
@@ -177,18 +183,34 @@ impl Worker {
                 Ok(command) => self.handle(command),
                 Err(RecvTimeoutError::Timeout) => {}
             }
+            self.stats.turn(Instant::now());
             self.send_microphone();
             self.fill_playback();
             self.show_speakers();
             if self.closing.is_some_and(|end| Instant::now() >= end) {
                 self.open();
             }
+            if self.stats.is_due() {
+                self.report();
+            }
+        }
+    }
+
+    /// Writes to the log how the call went lately.
+    fn report(&mut self) {
+        if self.link.is_some() {
+            let concealed = self.mixer.take_concealed_ms();
+            self.stats
+                .report(self.speakers.len(), self.mixer.delay_ms(), concealed);
+        } else {
+            self.stats = Stats::default();
         }
     }
 
     fn handle(&mut self, command: Command) {
         match command {
             Command::Link(link) => {
+                self.report();
                 self.link = link;
                 self.sounds.end_effects();
                 self.mixer.clear();
@@ -297,6 +319,7 @@ impl Worker {
     fn receive(&mut self, datagram: &[u8]) {
         let Some(link) = &self.link else { return };
         let Ok(packet) = VoicePacket::decode(datagram) else {
+            self.stats.refused += 1;
             return;
         };
         let header = packet.header;
@@ -305,6 +328,7 @@ impl Worker {
             self.mixer
                 .insert(header.sender, header.seq, header.timestamp, packet.payload);
             self.speaking.insert(header.sender, Instant::now());
+            self.stats.received += 1;
         }
     }
 
@@ -368,6 +392,7 @@ impl Worker {
         self.microphone = None;
         self.session = None;
         self.closing = None;
+        self.filled = false;
         let mut audio = AudioState::default();
         let mut last = Route::default();
         update(&self.shared, |s| {
@@ -391,6 +416,7 @@ impl Worker {
             update(&self.shared, |s| s.audio = audio);
             return;
         }
+        let started = Instant::now();
         let mut session = self.backend.open(&request);
         match session.capture.take() {
             Some(Ok(capture)) => match self.microphone(capture) {
@@ -413,6 +439,19 @@ impl Worker {
         if let Some(Err(error)) = &session.playback {
             audio.output_error = Some(error.clone());
         }
+        // The names of devices may tell who owns them.
+        info!(
+            took_ms = started.elapsed().as_millis(),
+            chosen_input = self.selection.input.is_some(),
+            chosen_output = self.selection.output.is_some(),
+            channels = self.microphone.as_ref().map(|m| m.capture.channels),
+            input_error = ?audio.input_error,
+            output_error = ?audio.output_error,
+            quality = ?self.settings.quality,
+            aec = ?audio.aec,
+            noise = ?self.settings.noise_suppression,
+            "devices opened"
+        );
         self.session = Some(session);
         update(&self.shared, |s| s.audio = audio);
     }
@@ -450,7 +489,10 @@ impl Worker {
             let _ = microphone.capture.samples.pop_entire_slice(&mut frame);
             self.timeline = self.timeline.wrapping_add(FRAME_SAMPLES as u32);
             // Processing goes on while muted, so the echo canceller stays adapted.
-            let encoded = match microphone.pipeline.process(frame) {
+            let started = Instant::now();
+            let encoded = microphone.pipeline.process(frame);
+            self.stats.capture.add(started.elapsed());
+            let encoded = match encoded {
                 Ok(encoded) => encoded,
                 Err(error) => {
                     warn!("could not process the microphone: {error}");
@@ -480,7 +522,10 @@ impl Worker {
                 let payload = &frame.payload;
                 if let Ok(datagram) = (VoicePacket { header, payload }).encode() {
                     // Voice is best effort. A broken connection is noticed elsewhere.
-                    let _ = link.connection.send_datagram(datagram.into());
+                    match link.connection.send_datagram(datagram.into()) {
+                        Ok(()) => self.stats.sent += 1,
+                        Err(_) => self.stats.refused += 1,
+                    }
                 }
                 self.speaking.insert(link.me, Instant::now());
             }
@@ -492,9 +537,15 @@ impl Worker {
             return;
         };
         let capacity = playback.buffer().capacity();
+        if self.filled && playback.slots() == capacity {
+            self.stats.underruns += 1;
+        }
+        self.filled = true;
         while capacity - playback.slots() < PLAYBACK_AHEAD {
             let mut frame = [0.0; PLAYBACK_FRAME];
+            let started = Instant::now();
             self.mixer.mix(&mut frame);
+            self.stats.playback.add(started.elapsed());
             if self.deafened {
                 frame.fill(0.0);
             }

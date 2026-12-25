@@ -72,6 +72,20 @@ impl Mixer {
         }
     }
 
+    /// The longest delay that a speaker's buffer aims for.
+    #[must_use]
+    pub fn delay_ms(&self) -> u32 {
+        let delays = self.speakers.values().map(|s| s.playout.target_delay_ms());
+        delays.max().unwrap_or(0)
+    }
+
+    /// How much sound was made up for missing packets since the last call, of all
+    /// speakers together. The end of a sentence counts too.
+    pub fn take_concealed_ms(&mut self) -> u64 {
+        let speakers = self.speakers.values_mut();
+        speakers.map(|s| s.playout.take_concealed_ms()).sum()
+    }
+
     /// Writes the next 20 ms of interleaved stereo.
     ///
     /// # Panics

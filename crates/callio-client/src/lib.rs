@@ -7,6 +7,7 @@ mod emoji;
 mod greeting;
 mod impact;
 mod sound;
+mod stats;
 mod synth;
 mod voice;
 

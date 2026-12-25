@@ -1,5 +1,6 @@
 //! Callio's user interface.
 
+mod journal;
 mod pages;
 mod picture;
 mod platform;
@@ -30,6 +31,9 @@ fn native(registry: &mut Registry) {
 /// The application's root component.
 #[component]
 pub fn App() -> impl IntoElement {
+    if let Some(data) = nsh_core::data_dir() {
+        journal::start(&data);
+    }
     app_with(platform::audio_backend())
 }
 
@@ -38,7 +42,7 @@ pub fn app_with(audio: Arc<dyn AudioBackend>) -> impl IntoElement {
     // Also a build without `nsh.json`, such as `cargo run`, gets Callio's look.
     match nsh_base::tokens_of(Some(include_str!("../theme.json"))) {
         Ok(tokens) => set_tokens(tokens),
-        Err(error) => log::error!("the theme does not load: {error}"),
+        Err(error) => tracing::error!("the theme does not load: {error}"),
     }
     set_color_scheme(Appearance::Dark);
     let session = Session::new(audio);

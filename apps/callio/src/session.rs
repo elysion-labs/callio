@@ -21,6 +21,7 @@ use nsh_core::{
 use tokio::sync::watch;
 
 use crate::{
+    journal::{self, Load},
     pages::acts::{Act, Scene},
     picture,
     platform::{self, CallEvent, CallService},
@@ -209,6 +210,7 @@ impl Session {
         session.follow_client();
         session.follow_talk_key();
         session.follow_system();
+        session.follow_load();
         // The microphone is measured only where a meter shows.
         effect(move || {
             let measures = session.page.get() == Page::CheckSound
@@ -284,6 +286,17 @@ impl Session {
                         self.command(Command::SetPushed(now));
                     }
                 });
+            }
+        });
+    }
+
+    /// Measures the app while a call runs.
+    fn follow_load(self) {
+        let calls = computed(move || self.snapshot.with(|s| s.room.is_some()));
+        effect(move || {
+            if calls.get() {
+                let load = stored(Load::new());
+                set_interval(Load::TURN, move || load.with(Load::turn));
             }
         });
     }
@@ -1044,10 +1057,51 @@ impl Session {
             match avatar {
                 Ok(Ok(avatar)) => session.command(Command::SetAvatar(Some(avatar))),
                 Ok(Err(error)) => {
-                    log::warn!("the picture does not decode: {error}");
+                    tracing::warn!("the picture does not decode: {error}");
                     session.say(Icon::Alert, refusal(ErrorCode::InvalidImage));
                 }
-                Err(error) => log::error!("preparing the picture failed: {error}"),
+                Err(error) => tracing::error!("preparing the picture failed: {error}"),
+            }
+        });
+    }
+
+    /// Hands the log to the user, who decides where it goes.
+    pub(crate) fn export_log(&self) {
+        let session = *self;
+        session.run(async move {
+            #[cfg(target_os = "android")]
+            let place = nsh_core::cache_dir()
+                .map(|cache| cache.join("callio-log.txt"))
+                .ok_or_else(|| "there is no cache".to_owned());
+            #[cfg(not(target_os = "android"))]
+            let place = match file_dialog().file_name("callio.log").save_file().await {
+                // The user changed their mind.
+                Ok(None) => return,
+                Ok(Some(place)) => Ok(place),
+                Err(error) => Err(error),
+            };
+            let written = match place {
+                Ok(place) => background(async move {
+                    let done = journal::export(&place).map(|()| place);
+                    done.map_err(|error| error.to_string())
+                })
+                .await
+                .unwrap_or_else(|error| Err(error.to_string())),
+                Err(error) => Err(error),
+            };
+            match written {
+                #[cfg(target_os = "android")]
+                Ok(place) if !platform::share(&place) => {
+                    session.say(Icon::Alert, "日志没有导出");
+                }
+                #[cfg(target_os = "android")]
+                Ok(_) => {}
+                #[cfg(not(target_os = "android"))]
+                Ok(_) => session.say(Icon::Log, "日志已保存"),
+                Err(error) => {
+                    tracing::warn!("the log cannot be exported: {error}");
+                    session.say(Icon::Alert, "日志没有导出");
+                }
             }
         });
     }

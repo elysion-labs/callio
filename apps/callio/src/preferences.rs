@@ -193,7 +193,7 @@ fn load<T: Default + DeserializeOwned>(key: &str) -> T {
     match saved {
         Some(Ok(value)) => value,
         Some(Err(error)) => {
-            log::warn!("{key} does not load, using the defaults: {error}");
+            tracing::warn!("{key} does not load, using the defaults: {error}");
             T::default()
         }
         None => T::default(),
@@ -204,6 +204,6 @@ fn save<T: Serialize>(key: &str, value: &T) {
     match serde_json::to_string(value) {
         // Losing it costs only choosing it again.
         Ok(text) => drop(Storage::set_item(key, text.as_str())),
-        Err(error) => log::error!("{key} cannot be saved: {error}"),
+        Err(error) => tracing::error!("{key} cannot be saved: {error}"),
     }
 }

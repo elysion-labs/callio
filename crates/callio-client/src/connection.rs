@@ -19,7 +19,7 @@ use tokio::{
     task::{JoinSet, spawn_blocking},
     time::{sleep, timeout},
 };
-use tracing::debug;
+use tracing::{debug, info};
 
 use crate::{
     Avatars, ClientConfig, ConnectionState, Event, Invite, Link, NewPassword, Played, Problem,
@@ -29,7 +29,7 @@ use crate::{
     greeting::{Greeted, Welcome, greet},
     impact,
     sound::Sound,
-    update,
+    stats, update,
     voice::{self, VoiceLink},
 };
 
@@ -153,6 +153,7 @@ impl Connector {
             let end = match connected {
                 None => End::Closed,
                 Some(Ok((greeted, welcome))) => {
+                    info!(attempt, "connected");
                     attempt = 0;
                     let end = self.serve(greeted, welcome, &mut requests).await;
                     if self.inside.get().is_some() {
@@ -166,6 +167,7 @@ impl Connector {
                     End::Lost
                 }
                 Some(Err(error)) => {
+                    info!(?error, "cannot sign in");
                     self.tell(voice::Command::Link(None));
                     self.tell(voice::Command::Active(false));
                     update(&self.shared, |s| {
@@ -184,6 +186,7 @@ impl Connector {
                 return;
             }
             attempt += 1;
+            info!(attempt, "not connected");
             update(&self.shared, |s| {
                 if s.connection != ConnectionState::Connecting {
                     s.connection = ConnectionState::Reconnecting { attempt };
@@ -364,12 +367,16 @@ impl Connector {
             }
         };
         let end = tokio::select! {
+            end = watch_path(&session) => end,
             end = requests => end,
             end = replies => end,
             end = voice => end,
             end = transfers => end,
             end = notices => end,
         };
+        if let Some(reason) = connection.close_reason() {
+            info!(%reason, "the connection ended");
+        }
         connection.close(0_u32.into(), b"");
         if matches!(end, End::Closed) {
             let _ = timeout(CLOSE_TIMEOUT, endpoint.wait_idle()).await;
@@ -740,6 +747,28 @@ async fn transfer(connection: &Connection, request: &FileRequest) -> anyhow::Res
     control_out.finish();
     let reply = ControlReceiver::new(recv).recv().await?;
     reply.ok_or_else(|| anyhow::anyhow!("no reply"))
+}
+
+/// Writes to the log how the network does during a call.
+async fn watch_path(session: &Session) -> End {
+    let mut last = session.connection.stats();
+    loop {
+        sleep(stats::PERIOD).await;
+        let now = session.connection.stats();
+        if session.linked.get().is_some() {
+            info!(
+                rtt_ms = now.path.rtt.as_millis(),
+                sent = now.path.sent_packets - last.path.sent_packets,
+                lost = now.path.lost_packets - last.path.lost_packets,
+                sent_bytes = now.udp_tx.bytes - last.udp_tx.bytes,
+                received_bytes = now.udp_rx.bytes - last.udp_rx.bytes,
+                window = now.path.cwnd,
+                mtu = now.path.current_mtu,
+                "network"
+            );
+        }
+        last = now;
+    }
 }
 
 /// Doubles from 250 ms to 10 s. `random`, from 0 to 1, shortens the delay by up to half

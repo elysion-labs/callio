@@ -63,6 +63,7 @@ icons! {
     Leave = "leave",
     Limiter = "limiter",
     Lock = "lock",
+    Log = "log",
     Members = "members",
     Mic = "mic",
     MicOff = "mic-off",

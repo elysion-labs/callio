@@ -12,6 +12,8 @@ const MAX_DELAY_MS: i32 = 400;
 pub struct Playout {
     neteq: NetEq,
     block: AudioFrame,
+    /// Samples that were made up when they were last asked for.
+    concealed: u64,
 }
 
 impl Default for Playout {
@@ -33,6 +35,7 @@ impl Default for Playout {
         Self {
             neteq,
             block: AudioFrame::new(),
+            concealed: 0,
         }
     }
 }
@@ -84,6 +87,17 @@ impl Playout {
     #[must_use]
     pub fn target_delay_ms(&self) -> u32 {
         u32::try_from(self.neteq.target_delay_ms()).unwrap_or(0)
+    }
+
+    /// How much audible sound was made up for missing packets since the last call.
+    pub fn take_concealed_ms(&mut self) -> u64 {
+        let lifetime = self.neteq.lifetime_statistics();
+        let total = lifetime
+            .concealed_samples
+            .saturating_sub(lifetime.silent_concealed_samples);
+        let new = total.saturating_sub(self.concealed);
+        self.concealed = total;
+        new * 1_000 / u64::from(SAMPLE_RATE)
     }
 }
 

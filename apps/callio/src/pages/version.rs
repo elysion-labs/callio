@@ -30,6 +30,12 @@ pub(super) fn version(session: Session) -> View {
                 Variant::Secondary,
                 "项目主页",
                 || drop(open_url(PROJECT)),
+            ))
+            .child(ui::list_action(
+                Icon::Log,
+                Variant::Secondary,
+                "导出日志",
+                move || session.export_log(),
             )),
     )
 }

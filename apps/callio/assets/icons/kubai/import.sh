@@ -46,6 +46,7 @@ kick user-minus F97316
 leave phone-x F43F5E
 limiter activity F43F5E
 lock lock F97316
+log file-text EC4899
 members users 06B6D4
 mic mic 5393FF
 mic-off mic-off F97316

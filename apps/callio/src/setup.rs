@@ -144,7 +144,7 @@ impl Setup {
         let answer = match look_up(server.clone()) {
             Ok(answer) => answer.await.unwrap_or(Err(SignInError::Unreachable)),
             Err(error) => {
-                log::error!("cannot look for the server: {error}");
+                tracing::error!("cannot look for the server: {error}");
                 Err(SignInError::Unreachable)
             }
         };
@@ -291,7 +291,7 @@ async fn request(server: &ServerAddress, auth: Auth) -> Result<(Account, Token),
     match sign_in(server.clone(), auth) {
         Ok(answer) => answer.await.unwrap_or(Err(SignInError::Unreachable)),
         Err(error) => {
-            log::error!("cannot sign in: {error}");
+            tracing::error!("cannot sign in: {error}");
             Err(SignInError::Unreachable)
         }
     }
