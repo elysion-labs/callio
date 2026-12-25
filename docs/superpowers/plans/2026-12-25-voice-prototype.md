@@ -79,22 +79,23 @@
 **Files:** Create `crates/callio-client/`、`crates/callio-cli/`；Test `crates/callio-client/tests/call.rs`
 
 **Interfaces — Produces:**
-- `Client::connect(ClientConfig) -> Client`；`Client::{command(Command), subscribe() -> watch::Receiver<Snapshot>}`
-- `ConnectionState::{Connecting, Online, Reconnecting { attempt }, Failed { reason }}`
+- `Client::start(ClientConfig, Arc<dyn AudioBackend>) -> io::Result<Client>`；`Client::{command(Command), subscribe() -> watch::Receiver<Snapshot>}`
+- `ConnectionState::{Connecting, Online, Reconnecting { attempt }, Failed(Failure)}`
 - 重连间隔 250 ms 起指数增长，上限 10 秒，带抖动；重连后自动回到原房间
 
-- [ ] 写测试：两个客户端用假设备互通；服务器重启后 2 秒内恢复；`Snapshot` 有双方延迟
-- [ ] 实现并通过；用 `callio-cli` 在本机互通
+- [x] 写测试：两个客户端用假设备互通；服务器重启后 2 秒内恢复；`Snapshot` 有双方延迟
+- [x] 实现并通过；用 `callio-cli` 在本机互通
 
 ### Task 5: Windows 音频设备
 
 **Files:** Create `crates/callio-audio-device/src/{lib,fake,windows}.rs`
 
-**Interfaces — Produces:** trait `AudioBackend::{devices(), open(AudioSelection) -> AudioSession}`；`AecKind::{Hardware, Software}` 由会话如实报告；`DeviceEvent::{Changed, Lost}`
+**Interfaces — Produces:** trait `AudioBackend::{devices(), open(&OpenRequest) -> AudioSession}`；`Capture::system_aec` 如实报告系统 AEC 是否生效；`AudioSession::is_lost()`；`AudioSelection::resolve(&DeviceList) -> Route`
 
-- [ ] WASAPI 通话类采集；仅当系统报告 AEC 生效时返回 `Hardware`
-- [ ] 假设备测试：设备丢失后回到默认，重新出现后恢复用户选择
+- [x] WASAPI 通话类采集；仅当系统报告 AEC 生效时返回 `Hardware`
+- [x] 假设备测试：设备丢失后回到默认，重新出现后恢复用户选择
 - [ ] 真机：切换、插拔、外放回声
+- 已用 VB-Cable 验证真实 WASAPI 播放和采集（`cargo test -p callio-audio-device -- --ignored`）；系统 AEC 尚无支持的麦克风可测
 
 ### Task 6: Android 音频与后台
 

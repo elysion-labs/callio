@@ -172,12 +172,16 @@ impl State {
         }
     }
 
+    /// Sends link quality to every room. Clients in no room get an empty list, so that
+    /// everyone can tell a silent link from a dead one.
     pub(crate) fn broadcast_stats(&self) {
         let mut inner = self.lock();
         let mut rooms: HashMap<u32, Vec<LinkStats>> = HashMap::new();
         for (sender, peer) in &mut inner.peers {
             if let Some(room) = peer.room {
                 rooms.entry(room).or_default().push(peer.sample(*sender));
+            } else {
+                peer.push(ServerMessage::Stats(Vec::new()));
             }
         }
         for (room, mut stats) in rooms {

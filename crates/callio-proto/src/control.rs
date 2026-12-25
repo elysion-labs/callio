@@ -49,7 +49,8 @@ pub enum ServerMessage {
         /// Who left.
         sender: u32,
     },
-    /// Link quality of the room's members.
+    /// Link quality of the room's members, or nothing outside a room. Sent every two
+    /// seconds, so its absence means that the link is dead.
     Stats(Vec<LinkStats>),
     /// The request was refused.
     Error {

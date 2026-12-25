@@ -8,7 +8,8 @@ use callio_proto::{
 };
 use callio_server::{MAX_ROOM_MEMBERS, Server};
 use callio_transport::{
-    ControlReceiver, ControlSender, Fingerprint, ServerIdentity, client_endpoint, connect,
+    ConnectError, ControlReceiver, ControlSender, Fingerprint, ServerIdentity, client_endpoint,
+    connect,
 };
 use quinn::{Connection, Endpoint};
 use tokio::time::timeout;
@@ -171,7 +172,8 @@ async fn a_different_fingerprint_is_refused() {
     let (addr, _) = start();
     let other = ServerIdentity::generate().unwrap().fingerprint();
     let endpoint = client_endpoint(addr).unwrap();
-    assert!(connect(&endpoint, addr, other).await.is_err());
+    let result = connect(&endpoint, addr, other).await;
+    assert!(matches!(result, Err(ConnectError::FingerprintMismatch)));
 }
 
 #[tokio::test]

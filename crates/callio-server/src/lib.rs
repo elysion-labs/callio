@@ -7,7 +7,7 @@ use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
 use callio_transport::{ServerIdentity, server_endpoint};
 use quinn::Endpoint;
-use tokio::time::MissedTickBehavior;
+use tokio::{task::JoinSet, time::MissedTickBehavior};
 
 use crate::state::State;
 
@@ -44,16 +44,18 @@ impl Server {
         self.endpoint.local_addr()
     }
 
-    /// Serves connections until the future is dropped.
+    /// Serves connections until the future is dropped, which disconnects every client.
     pub async fn run(self) {
         let mut stats = tokio::time::interval(STATS_INTERVAL);
         stats.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut sessions = JoinSet::new();
         loop {
             tokio::select! {
                 incoming = self.endpoint.accept() => {
                     let Some(incoming) = incoming else { return };
-                    tokio::spawn(session::serve(incoming, Arc::clone(&self.state)));
+                    sessions.spawn(session::serve(incoming, Arc::clone(&self.state)));
                 }
+                Some(_) = sessions.join_next() => {}
                 _ = stats.tick() => self.state.broadcast_stats(),
             }
         }

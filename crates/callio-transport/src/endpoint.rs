@@ -3,7 +3,10 @@
 use std::{
     io,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -25,6 +28,8 @@ use crate::{Fingerprint, ServerIdentity};
 const ALPN: &[u8] = b"callio/1";
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
 const IDLE_TIMEOUT_MS: u32 = 15_000;
+/// First guess of the round-trip time, which paces handshake retries.
+const INITIAL_RTT: Duration = Duration::from_millis(100);
 /// About 100 ms of high-fidelity voice for several speakers. When the link stalls,
 /// the oldest datagrams are dropped instead of building up delay.
 const DATAGRAM_SEND_BUFFER: usize = 32 * 1024;
@@ -38,7 +43,10 @@ pub enum ConnectError {
     /// The connection could not be started.
     #[error("could not start the connection")]
     Start(#[from] quinn::ConnectError),
-    /// The handshake failed, for example because the fingerprint differs.
+    /// The server has another certificate than the pinned one.
+    #[error("the server's certificate does not match the fingerprint")]
+    FingerprintMismatch,
+    /// The handshake failed.
     #[error("the connection failed")]
     Handshake(#[from] quinn::ConnectionError),
 }
@@ -87,11 +95,13 @@ pub async fn connect(
     fingerprint: Fingerprint,
 ) -> Result<Connection, ConnectError> {
     let provider = Arc::new(aws_lc_rs::default_provider());
+    let mismatch = Arc::new(AtomicBool::new(false));
     let mut tls = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_protocol_versions(&[&TLS13])?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(PinnedCertificate {
             fingerprint,
+            mismatch: Arc::clone(&mismatch),
             provider,
         }))
         .with_no_client_auth();
@@ -100,12 +110,22 @@ pub async fn connect(
         .map_err(|error| rustls::Error::General(error.to_string()))?;
     let mut config = ClientConfig::new(Arc::new(crypto));
     config.transport_config(transport_config());
-    Ok(endpoint.connect_with(config, server, "callio")?.await?)
+    endpoint
+        .connect_with(config, server, "callio")?
+        .await
+        .map_err(|error| {
+            if mismatch.load(Ordering::Relaxed) {
+                ConnectError::FingerprintMismatch
+            } else {
+                error.into()
+            }
+        })
 }
 
 fn transport_config() -> Arc<TransportConfig> {
     let mut config = TransportConfig::default();
     config
+        .initial_rtt(INITIAL_RTT)
         .keep_alive_interval(Some(KEEP_ALIVE))
         .max_idle_timeout(Some(IdleTimeout::from(VarInt::from_u32(IDLE_TIMEOUT_MS))))
         .datagram_send_buffer_size(DATAGRAM_SEND_BUFFER);
@@ -117,6 +137,7 @@ fn transport_config() -> Arc<TransportConfig> {
 #[derive(Debug)]
 struct PinnedCertificate {
     fingerprint: Fingerprint,
+    mismatch: Arc<AtomicBool>,
     provider: Arc<CryptoProvider>,
 }
 
@@ -132,6 +153,7 @@ impl ServerCertVerifier for PinnedCertificate {
         if Fingerprint::of(end_entity) == self.fingerprint {
             Ok(ServerCertVerified::assertion())
         } else {
+            self.mismatch.store(true, Ordering::Relaxed);
             Err(CertificateError::ApplicationVerificationFailure.into())
         }
     }

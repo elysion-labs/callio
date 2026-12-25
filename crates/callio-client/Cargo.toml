@@ -1,0 +1,26 @@
+[package]
+name = "callio-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes.workspace = true
+callio-audio-device.workspace = true
+callio-proto.workspace = true
+callio-transport.workspace = true
+callio-voice.workspace = true
+fastrand.workspace = true
+quinn.workspace = true
+rtrb.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+callio-server.workspace = true
+
+[lints]
+workspace = true

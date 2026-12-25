@@ -1,0 +1,18 @@
+[package]
+name = "callio-audio-device"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rtrb.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.28"
+windows = { version = "0.62", features = ["Win32_Media_Audio", "Win32_Media_KernelStreaming", "Win32_System_Threading"] }
+
+[lints]
+workspace = true
