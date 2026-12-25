@@ -178,19 +178,6 @@ fn noise(session: Session) -> View {
             },
         ))
         .child(ui::hint(hint))
-        .child(when(
-            move || chosen().is_some(),
-            move || {
-                view().pt_2().child(ui::slider(
-                    Icon::Noise,
-                    "降噪强度",
-                    (5, 100, 5),
-                    "%",
-                    move || session.preferences(|p| p.denoise_strength),
-                    move |strength| session.prefer(|p| p.denoise_strength = strength),
-                ))
-            },
-        ))
 }
 
 fn sound(session: Session) -> View {

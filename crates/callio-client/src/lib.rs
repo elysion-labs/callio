@@ -23,7 +23,7 @@ pub use callio_proto::{
     Presence, Role, Room, RoomSettings, ServerInfo, Token,
 };
 pub use callio_transport::{Fingerprint, Link as Invite, ParseLinkError as ParseInviteError};
-pub use callio_voice::{Meter, NoiseSuppression, Quality, Suppressor};
+pub use callio_voice::{Meter, Quality, Suppressor};
 pub use effect::Effect;
 pub use greeting::{ServerAddress, SignInError, look_up, sign_in};
 use tokio::sync::{mpsc, watch};
@@ -82,7 +82,7 @@ pub struct VoiceSettings {
     /// Echo cancellation.
     pub aec: AecMode,
     /// Take out background noise.
-    pub noise_suppression: Option<NoiseSuppression>,
+    pub noise_suppression: Option<Suppressor>,
     /// Even out the speaker's level.
     pub automatic_gain: bool,
     /// Hold down sudden loud sounds.
@@ -102,7 +102,7 @@ impl Default for VoiceSettings {
         Self {
             quality: Quality::Voice,
             aec: AecMode::System,
-            noise_suppression: Some(NoiseSuppression::default()),
+            noise_suppression: Some(Suppressor::default()),
             automatic_gain: true,
             limiter: true,
             talk: Talk::Voice(0.5),

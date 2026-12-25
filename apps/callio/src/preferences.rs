@@ -2,9 +2,7 @@
 
 use std::collections::HashMap;
 
-use callio_client::{
-    AecMode, AudioSelection, NoiseSuppression, Quality, Sounds, Suppressor, Talk, VoiceSettings,
-};
+use callio_client::{AecMode, AudioSelection, Quality, Sounds, Suppressor, Talk, VoiceSettings};
 use nsh_core::storage::Storage;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -53,8 +51,6 @@ pub(crate) struct Preferences {
     /// Off keeps the choice below for later.
     pub(crate) noise_suppression: bool,
     pub(crate) denoise: Denoise,
-    /// How much of the noise goes, in percent.
-    pub(crate) denoise_strength: u8,
     pub(crate) automatic_gain: bool,
     pub(crate) limiter: bool,
     /// Short sounds for what the user does.
@@ -82,7 +78,6 @@ impl Default for Preferences {
             echo: Echo::default(),
             noise_suppression: true,
             denoise: Denoise::default(),
-            denoise_strength: 100,
             automatic_gain: true,
             limiter: true,
             own_sounds: true,
@@ -129,13 +124,10 @@ impl Preferences {
                 Echo::Software => AecMode::Software,
                 Echo::Off => AecMode::Off,
             },
-            noise_suppression: self.noise_suppression.then(|| NoiseSuppression {
-                suppressor: match self.denoise {
-                    Denoise::Steady => Suppressor::Steady,
-                    Denoise::Light => Suppressor::Light,
-                    Denoise::Deep => Suppressor::Deep,
-                },
-                strength: f32::from(self.denoise_strength) / 100.0,
+            noise_suppression: self.noise_suppression.then_some(match self.denoise {
+                Denoise::Steady => Suppressor::Steady,
+                Denoise::Light => Suppressor::Light,
+                Denoise::Deep => Suppressor::Deep,
             }),
             automatic_gain: self.automatic_gain,
             limiter: self.limiter,

@@ -4,14 +4,14 @@ use opus::Encoder;
 use sonora::{
     AudioProcessing, Config, StreamConfig,
     config::{
-        self, AdaptiveDigital, EchoCanceller, GainController2, HighPassFilter, MaxProcessingRate,
-        NoiseSuppressionLevel, Pipeline,
+        AdaptiveDigital, EchoCanceller, GainController2, HighPassFilter, MaxProcessingRate,
+        NoiseSuppression, NoiseSuppressionLevel, Pipeline,
     },
 };
 
 use crate::{
-    BLOCK_SAMPLES, Channels, FRAME_SAMPLES, Limiter, NoiseSuppression, PLAYBACK_FRAME, Quality,
-    SAMPLE_RATE, Suppressor, VoiceError, check_len, codec,
+    BLOCK_SAMPLES, Channels, FRAME_SAMPLES, Limiter, PLAYBACK_FRAME, Quality, SAMPLE_RATE,
+    Suppressor, VoiceError, check_len, codec,
     denoise::Denoiser,
     vad::{Gate, SpeechDetector},
 };
@@ -26,7 +26,7 @@ pub struct CaptureConfig {
     /// Cancel echo in software. Leave it off when the device already does.
     pub echo_cancellation: bool,
     /// Take out background noise.
-    pub noise_suppression: Option<NoiseSuppression>,
+    pub noise_suppression: Option<Suppressor>,
     /// Even out the speaker's level.
     pub automatic_gain: bool,
     /// Hold down sudden loud sounds.
@@ -46,7 +46,7 @@ impl CaptureConfig {
             quality,
             channels,
             echo_cancellation: true,
-            noise_suppression: voice.then(NoiseSuppression::default),
+            noise_suppression: voice.then(Suppressor::default),
             automatic_gain: voice,
             limiter: true,
             gain: 1.0,
@@ -105,7 +105,7 @@ impl CapturePipeline {
             processing: processing(&config),
             denoiser: config
                 .noise_suppression
-                .and_then(|noise| Denoiser::new(noise, config.channels)),
+                .and_then(|suppressor| Denoiser::new(suppressor, config.channels)),
             leveling: config.automatic_gain.then(|| leveling(config.channels)),
             detector: SpeechDetector::new(),
             threshold: config.voice_threshold,
@@ -118,27 +118,11 @@ impl CapturePipeline {
         })
     }
 
-    /// Changes what [`CaptureConfig::voice_threshold`], [`CaptureConfig::gain`] and
-    /// [`NoiseSuppression::strength`] set without interrupting the audio.
-    pub fn adjust(
-        &mut self,
-        voice_threshold: Option<f32>,
-        gain: f32,
-        noise: Option<NoiseSuppression>,
-    ) {
+    /// Changes what [`CaptureConfig::voice_threshold`] and [`CaptureConfig::gain`] set
+    /// without interrupting the audio.
+    pub fn adjust(&mut self, voice_threshold: Option<f32>, gain: f32) {
         self.threshold = voice_threshold;
         self.gain = valid_gain(gain);
-        let Some(noise) = noise else { return };
-        if let Some(denoiser) = &mut self.denoiser {
-            denoiser.adjust(noise);
-        } else if let Some(processing) = &mut self.processing {
-            let mut settings = processing.config().clone();
-            let level = steady(noise);
-            if settings.noise_suppression.is_some() && settings.noise_suppression != level {
-                settings.noise_suppression = level;
-                processing.apply_config(settings);
-            }
-        }
     }
 
     /// What the last frame held.
@@ -231,7 +215,11 @@ fn loudness(frame: &[f32]) -> f32 {
 }
 
 fn processing(config: &CaptureConfig) -> Option<AudioProcessing> {
-    let noise_suppression = config.noise_suppression.and_then(steady);
+    let steady = config.noise_suppression == Some(Suppressor::Steady);
+    let noise_suppression = steady.then(|| NoiseSuppression {
+        level: NoiseSuppressionLevel::VeryHigh,
+        ..NoiseSuppression::default()
+    });
     let high_pass = config.quality == Quality::Voice;
     if !(config.echo_cancellation || high_pass || noise_suppression.is_some()) {
         return None;
@@ -258,20 +246,6 @@ fn leveling(channels: Channels) -> AudioProcessing {
         },
         channels,
     )
-}
-
-/// WebRTC's own noise suppression, when it is chosen. It has four levels.
-fn steady(noise: NoiseSuppression) -> Option<config::NoiseSuppression> {
-    let level = match noise.strength() {
-        ..=0.25 => NoiseSuppressionLevel::Low,
-        ..=0.5 => NoiseSuppressionLevel::Moderate,
-        ..=0.75 => NoiseSuppressionLevel::High,
-        _ => NoiseSuppressionLevel::VeryHigh,
-    };
-    (noise.suppressor == Suppressor::Steady).then(|| config::NoiseSuppression {
-        level,
-        ..config::NoiseSuppression::default()
-    })
 }
 
 fn webrtc(config: Config, channels: Channels) -> AudioProcessing {

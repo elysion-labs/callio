@@ -8,8 +8,8 @@ use callio_audio_device::{
 };
 use callio_client::{
     AecMode, Auth, Client, ClientConfig, Command, ConnectionState, Effect, ErrorCode, Meter,
-    NoiseSuppression, Problem, Quality, Role, Room, RoomSettings, ServerAddress, SignInError,
-    Snapshot, Sounds, Suppressor, Talk, Token, VoiceSettings, look_up, sign_in,
+    Problem, Quality, Role, Room, RoomSettings, ServerAddress, SignInError, Snapshot, Sounds,
+    Suppressor, Talk, Token, VoiceSettings, look_up, sign_in,
 };
 use callio_server::{Options, Server, Store};
 use callio_transport::ServerIdentity;
@@ -28,10 +28,7 @@ const TONE: VoiceSettings = VoiceSettings {
     quality: Quality::Voice,
     aec: AecMode::System,
     // A network would take the tones for noise.
-    noise_suppression: Some(NoiseSuppression {
-        suppressor: Suppressor::Steady,
-        strength: 0.5,
-    }),
+    noise_suppression: Some(Suppressor::Steady),
     automatic_gain: true,
     limiter: true,
     talk: Talk::Always,

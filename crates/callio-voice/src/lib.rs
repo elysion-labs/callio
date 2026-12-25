@@ -15,7 +15,7 @@ use thiserror::Error;
 
 pub use capture::{CaptureConfig, CapturePipeline, EncodedFrame, Meter};
 pub use codec::{Channels, Quality};
-pub use denoise::{NoiseSuppression, Suppressor};
+pub use denoise::Suppressor;
 pub use limiter::Limiter;
 pub use mixer::Mixer;
 pub use playout::Playout;
