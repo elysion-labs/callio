@@ -8,19 +8,16 @@ use super::motion;
 const GAP: f32 = 32.0;
 /// Where it fades at both ends.
 const FADE: f32 = 8.0;
-/// Two lines hold less than twice one, as words stay whole.
-const FILL: f32 = 0.8;
 
-/// Text that `style` draws on at most `lines` lines. When that is not enough it passes
-/// by on one line, without end. Without motion it is cut.
+/// One line of text that `style` draws. Without enough room it passes by, without end.
+/// Without motion it is cut.
 pub(crate) fn marquee(
     content: Memo<SharedString>,
-    lines: u8,
     style: impl Fn(Text) -> Text + Clone + 'static,
 ) -> View {
     let room = signal(0.0_f32);
     let needed = signal(0.0_f32);
-    let way = computed(move || way(room.get(), needed.get(), lines));
+    let way = computed(move || way(room.get(), needed.get()));
     let copy = {
         let style = style.clone();
         move || {
@@ -32,13 +29,7 @@ pub(crate) fn marquee(
     // It takes the place, and is seen while it fits.
     let still = style(text(move || content.get()))
         .w_full()
-        .number_of_lines(move || {
-            if way.get().is_some() {
-                1
-            } else {
-                u32::from(lines)
-            }
-        })
+        .number_of_lines(1)
         .style_when(move || way.get().is_some(), |s| s.opacity(0.0));
     let place = view()
         .min_w(px(0.0))
@@ -93,14 +84,9 @@ pub(crate) fn marquee(
 }
 
 /// How far the text goes until its next copy is where it began, if it needs to.
-fn way(room: f32, needed: f32, lines: u8) -> Option<f32> {
-    let holds = if lines > 1 {
-        room * f32::from(lines) * FILL
-    } else {
-        // Widths are rounded.
-        room + 1.0
-    };
-    (room > 0.0 && needed > holds).then_some(needed + GAP)
+fn way(room: f32, needed: f32) -> Option<f32> {
+    // Widths are rounded.
+    (room > 0.0 && needed > room + 1.0).then_some(needed + GAP)
 }
 
 #[cfg(test)]
@@ -109,10 +95,8 @@ mod tests {
 
     #[test]
     fn only_text_without_room_moves() {
-        assert_eq!(way(100.0, 100.4, 1), None);
-        assert_eq!(way(100.0, 140.0, 1), Some(140.0 + GAP));
-        assert_eq!(way(100.0, 140.0, 2), None);
-        assert_eq!(way(100.0, 190.0, 2), Some(190.0 + GAP));
-        assert_eq!(way(0.0, 190.0, 1), None, "not laid out yet");
+        assert_eq!(way(100.0, 100.4), None);
+        assert_eq!(way(100.0, 140.0), Some(140.0 + GAP));
+        assert_eq!(way(0.0, 190.0), None, "not laid out yet");
     }
 }

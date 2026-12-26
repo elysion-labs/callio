@@ -6,7 +6,7 @@ use nsh_core::{Checked, prelude::*};
 
 use super::tokens::Corners;
 
-use super::{felt, marquee, motion, tokens};
+use super::{felt, motion, tip::tip, tokens};
 
 const PADDING: f32 = 6.0;
 const CORNERS: f32 = 16.0;
@@ -37,17 +37,20 @@ pub(crate) fn tray_option(
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
     let spoken = name.clone();
-    let name = SharedString::from(name);
-    let name = marquee(computed(move || name.clone()), 2, move |name| {
-        name.text_xs().text_center().text_color(move || {
+    let whole = SharedString::from(name);
+    let name = text(whole.clone())
+        // Else it is as wide as it needs.
+        .w_full()
+        .text_xs()
+        .text_center()
+        .number_of_lines(1)
+        .text_color(move || {
             if chosen() {
                 theme().foreground
             } else {
                 tokens::muted()
             }
-        })
-    })
-    .w_full();
+        });
     let animated = !reduce_motion();
     // It comes forward when it is chosen.
     let drawing = motion::smooth(
@@ -76,7 +79,7 @@ pub(crate) fn tray_option(
         .min_w(px(0.0))
         .items_center()
         .gap_1p5()
-        .px_1()
+        .px_2p5()
         .py_3()
         .corners(px(CORNERS - PADDING))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
@@ -99,6 +102,7 @@ pub(crate) fn tray_option(
         .style_when(chosen, |s| {
             s.bg(move || theme().secondary).shadow(tokens::raised())
         })
+        .when(is_desktop(), |b| b.tooltip(tip(whole)))
         .child(drawing)
         .child(name);
     motion::smooth(button, motion::FAST)

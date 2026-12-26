@@ -49,7 +49,6 @@ icons! {
     Echo = "echo",
     Effects = "effects",
     Emoji = "emoji",
-    Exclusive = "exclusive",
     Fanfare = "effect-fanfare",
     Fart = "effect-fart",
     Fingerprint = "fingerprint",

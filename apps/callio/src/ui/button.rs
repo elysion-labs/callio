@@ -5,7 +5,7 @@ use nsh_core::prelude::*;
 use super::tokens::Corners;
 
 use super::icon::{chevron_right, icon_of, label_of};
-use super::{Icon, emoji as emoji_drawing, felt, label, motion, tokens};
+use super::{Icon, emoji as emoji_drawing, felt, label, motion, tip::tip, tokens};
 
 /// What a button means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,9 +145,11 @@ pub(crate) fn quiet_button(label: &'static str, on_press: impl Fn() + 'static) -
         .child(text(label).text_sm().text_color(tokens::muted))
 }
 
-/// A square button with only an icon. `off` marks something that is switched off.
+/// A square button with only an icon. `off` marks something that is switched off. Its
+/// name shows at a `distance` above it.
 pub(crate) fn icon_button(
     label: impl IntoReactive<SharedString>,
+    distance: impl Fn() -> Points + 'static,
     content: impl IntoElement,
     off: impl Fn() -> bool + 'static,
     on_press: impl Fn() + 'static,
@@ -159,7 +161,7 @@ pub(crate) fn icon_button(
         .corners(move || theme().radius)
         .style_when(off, |s| s.bg(|| tokens::named("secondary-off")))
         .accessibility_label(label.clone().map(Some))
-        .when(is_desktop(), |b| b.tooltip(text(label)))
+        .when(is_desktop(), |b| b.tooltip(tip(label).offset(distance)))
         .child(content)
 }
 
@@ -198,7 +200,7 @@ pub(crate) fn emoji_key(
         .when(shows_name, |b| {
             b.child(text(name).text_xs().number_of_lines(1))
         })
-        .when(is_desktop() && !shows_name, |b| b.tooltip(text(name)))
+        .when(is_desktop() && !shows_name, |b| b.tooltip(tip(name)))
 }
 
 /// An icon beside a title, with no key around it. At an `edge`, it lines up with the
@@ -227,7 +229,7 @@ pub(crate) fn bare_button(
         })
         .active(|s| s.opacity(0.6))
         .accessibility_label(label)
-        .when(is_desktop(), |b| b.tooltip(text(label)))
+        .when(is_desktop(), |b| b.tooltip(tip(label)))
         .child(content);
     let button = match edge {
         Edge::None => button,

@@ -44,6 +44,8 @@ pub(crate) const ON_AVATAR_MS: f32 = 3_000.0;
 const METER_INTERVAL: Duration = Duration::from_millis(50);
 /// A held key opens the microphone this fast.
 const KEY_INTERVAL: Duration = Duration::from_millis(20);
+/// How long a phone may share its sound without playing it to the room.
+const UNUSED: Duration = Duration::from_secs(3);
 /// How often a running app looks for a newer version.
 const UPDATE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// Looking more often than this finds nothing new.
@@ -188,6 +190,8 @@ pub(crate) struct Session {
     bands: Signal<Bands>,
     /// This device can play to the room.
     can_play: Signal<bool>,
+    /// The system lets this phone play its sound to the room.
+    shares: Signal<bool>,
     /// What the user plays to the room, or did last.
     source: Signal<Option<Source>>,
     /// The end of what the user plays needs no message.
@@ -232,6 +236,11 @@ pub(crate) struct Session {
     looked: Stored<Option<Instant>>,
 }
 
+/// Whether there is nothing to choose from: Android gives the sound of all apps at once.
+pub(crate) fn plays_all_at_once() -> bool {
+    os() == nsh_core::platform::Os::Android
+}
+
 impl Session {
     pub(crate) fn new(audio: Arc<dyn AudioBackend>) -> Self {
         let session = Self {
@@ -249,6 +258,7 @@ impl Session {
             meter: signal(Meter::default()),
             bands: signal([0.0; BANDS]),
             can_play: signal(false),
+            shares: signal(false),
             source: signal(None),
             ends_playing: stored(false),
             preferences: signal(Preferences::load()),
@@ -430,6 +440,7 @@ impl Session {
     fn follow_system(self) {
         let (events, mut requests) = tokio::sync::mpsc::unbounded_channel();
         platform::listen(events);
+        self.unshare_when_unused();
         spawn(async move {
             while let Some(event) = requests.recv().await {
                 match event {
@@ -837,9 +848,8 @@ impl Session {
             // Without the microphone the user can still listen.
             platform::request_permissions().await;
             session.command(Command::Join(room));
-            let exclusive = session.preferences.with_untracked(|p| p.exclusive);
             session.service.with(|service| {
-                service.get_or_insert_with(|| CallService::start(&name, exclusive));
+                service.get_or_insert_with(|| CallService::start(&name));
             });
             session.show(Page::Room);
         });
@@ -848,6 +858,8 @@ impl Session {
     pub(crate) fn leave(&self) {
         self.command(Command::Leave);
         feel(Feel::Strong);
+        // It ends with the service.
+        self.shares.set(false);
         self.service.replace(None);
         if self.page.get_untracked() == Page::Room {
             self.show(Page::Rooms);
@@ -948,11 +960,61 @@ impl Session {
         self.command(Command::Play { source, title });
     }
 
+    /// Opens what there is to do about listening together. A phone has only one thing to
+    /// play, and the system asks before it does.
+    pub(crate) fn listen(&self) {
+        if !plays_all_at_once() || untracked(|| self.player()).is_some() {
+            return self.open(Dialog::Listen);
+        }
+        let session = *self;
+        session.run(async move {
+            if !platform::share_sound().await {
+                return;
+            }
+            session.shares.set(true);
+            let source = Source::Everything;
+            session.source.set(Some(source.clone()));
+            session.command(Command::Play {
+                source,
+                title: None,
+            });
+        });
+    }
+
+    /// Gives the system's permission back once nothing is played with it.
+    fn unshare_when_unused(self) {
+        let unused = move || {
+            let online = self.snapshot(|s| s.connection == ConnectionState::Online);
+            self.shares.get() && online && !self.plays_to_room()
+        };
+        let unused = computed(unused);
+        effect(move || {
+            if unused.get() {
+                // The server takes a moment to agree, also after a lost connection.
+                set_timeout(UNUSED, move || {
+                    if unused.get_untracked() {
+                        self.unshare();
+                    }
+                });
+            }
+        });
+    }
+
+    fn unshare(&self) {
+        if self.shares.get_untracked() {
+            self.shares.set(false);
+            platform::unshare_sound();
+        }
+    }
+
     /// Stops what the user or, for a manager, someone else plays.
     pub(crate) fn stop_playing(&self) {
         if let Some(player) = untracked(|| self.player()) {
             self.ends_playing.replace(true);
             self.command(Command::StopPlaying(player));
+            if untracked(|| self.plays_to_room()) {
+                self.unshare();
+            }
             feel(Feel::Strong);
         }
         self.close();
@@ -1145,11 +1207,6 @@ impl Session {
         if before.voice() != after.voice() {
             self.command(Command::SetVoice(after.voice()));
         }
-        self.service.with(|service| {
-            if let Some(service) = service {
-                service.set_exclusive(after.exclusive);
-            }
-        });
     }
 
     // Rooms and people.
@@ -1612,7 +1669,10 @@ impl Session {
                         "当前密码不对"
                     }
                     Problem::Refused(code) => refusal(code),
-                    Problem::NoSource => "播放停止了，那个程序或设备已经不在",
+                    Problem::NoSource if !plays_all_at_once() => {
+                        "播放停止了，那个程序或设备已经不在"
+                    }
+                    Problem::NoSource => "系统停止了播放",
                     Problem::Offline => "没有连接到服务器，请稍后再试",
                 },
             );

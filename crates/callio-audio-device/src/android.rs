@@ -8,8 +8,8 @@
 use std::{
     any::Any,
     sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc,
     },
     thread::{self, JoinHandle},
@@ -17,13 +17,13 @@ use std::{
 
 use jni::{
     JNIEnv, JavaVM,
-    objects::{JFloatArray, JObject, JObjectArray, JString, JValue},
+    objects::{GlobalRef, JFloatArray, JObject, JObjectArray, JString, JValue},
 };
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::{
     AudioBackend, AudioError, AudioSession, Capture, DeviceInfo, DeviceList, OpenRequest, RING,
-    Route, SAMPLE_RATE,
+    Route, SAMPLE_RATE, Source, Tap,
 };
 
 /// The microphone of the output: Android routes both ends of a call together.
@@ -35,12 +35,15 @@ const PHONE_MICROPHONE: &str = "phone";
 const SAMPLE_RATE_HZ: i32 = SAMPLE_RATE as i32;
 const ENCODING_PCM_FLOAT: i32 = 4;
 const CHANNEL_IN_MONO: i32 = 16;
+const CHANNEL_IN_STEREO: i32 = 12;
 const CHANNEL_OUT_STEREO: i32 = 12;
 const SOURCE_VOICE_COMMUNICATION: i32 = 7;
 const SOURCE_VOICE_RECOGNITION: i32 = 6;
 const USAGE_VOICE_COMMUNICATION: i32 = 2;
 const CONTENT_TYPE_SPEECH: i32 = 1;
+const USAGE_UNKNOWN: i32 = 0;
 const USAGE_MEDIA: i32 = 1;
+const USAGE_GAME: i32 = 14;
 const CONTENT_TYPE_MUSIC: i32 = 2;
 const PERFORMANCE_MODE_LOW_LATENCY: i32 = 1;
 const MODE_NORMAL: i32 = 0;
@@ -57,10 +60,31 @@ const TYPE_BUILT_IN_MICROPHONE: i32 = 15;
 const GET_DEVICES_INPUTS: i32 = 1;
 const GET_DEVICES_OUTPUTS: i32 = 2;
 
+/// Apps can take what others play from Android 10.
+const API_PLAYBACK_CAPTURE: i32 = 29;
+
 /// 10 ms per channel.
 const BLOCK: usize = 480;
 
 type JniResult<T> = jni::errors::Result<T>;
+
+/// The user's permission to take what other apps play.
+static PROJECTION: Mutex<Option<GlobalRef>> = Mutex::new(None);
+/// Counts the permissions, so that a [`Tap`] notices that its own is gone.
+static PROJECTIONS: AtomicU32 = AtomicU32::new(0);
+
+/// Sets the `MediaProjection` that [`AndroidBackend`] listens to other apps with. What
+/// listened with the one before is lost.
+///
+/// # Errors
+///
+/// Fails when Java is out of references.
+pub fn set_projection(env: &mut JNIEnv<'_>, projection: Option<&JObject<'_>>) -> JniResult<()> {
+    let projection = projection.map(|p| env.new_global_ref(p)).transpose()?;
+    *PROJECTION.lock().unwrap_or_else(PoisonError::into_inner) = projection;
+    PROJECTIONS.fetch_add(1, Ordering::Relaxed);
+    Ok(())
+}
 
 /// The Android audio system. It needs `ndk-context` to be initialized, and the
 /// `RECORD_AUDIO` and `MODIFY_AUDIO_SETTINGS` permissions.
@@ -137,6 +161,34 @@ impl AudioBackend for AndroidBackend {
             lost,
             _streams: streams,
         }
+    }
+
+    fn can_listen(&self) -> bool {
+        with_env(|env| Ok(api_level(env)? >= API_PLAYBACK_CAPTURE)).unwrap_or(false)
+    }
+
+    /// Everything is all there is, and only while [`set_projection`] allows it.
+    fn listen(&self, source: Source) -> Result<Tap, AudioError> {
+        if source != Source::Everything {
+            return Err(AudioError("a phone has only one source".to_owned()));
+        }
+        // Counted first: a change right after shows as one.
+        let count = PROJECTIONS.load(Ordering::Relaxed);
+        let projection = PROJECTION
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| AudioError("the user did not allow it".to_owned()))?;
+        let lost = Arc::new(AtomicBool::new(false));
+        let (producer, samples) = RingBuffer::new(RING);
+        let (thread, ()) = StreamThread::start("callio-listen", &lost, move |env, run, ready| {
+            record_others(env, &projection, count, producer, run, ready)
+        })?;
+        Ok(Tap {
+            samples,
+            lost,
+            _stream: Box::new(thread),
+        })
     }
 }
 
@@ -738,6 +790,87 @@ fn record_on<'a>(
         env.get_float_array_region(&array, 0, &mut block[..count])?;
         // A full ring means that the reader stalled. The audio is out of date then.
         let _ = samples.push_entire_slice(&block[..count]);
+    }
+    Ok(())
+}
+
+/// Takes what other apps play for as long as the permission numbered `count` lasts.
+fn record_others(
+    env: &mut JNIEnv<'_>,
+    projection: &GlobalRef,
+    count: u32,
+    mut samples: Producer<f32>,
+    run: &Run,
+    ready: &Ready<()>,
+) -> JniResult<()> {
+    const CONFIG: &str = "android/media/AudioPlaybackCaptureConfiguration$Builder";
+    const RECORD: &str = "android/media/AudioRecord$Builder";
+    let config = env.new_object(
+        CONFIG,
+        "(Landroid/media/projection/MediaProjection;)V",
+        &[JValue::Object(projection.as_obj())],
+    )?;
+    for usage in [USAGE_MEDIA, USAGE_GAME, USAGE_UNKNOWN] {
+        builder(env, &config, CONFIG, "addMatchingUsage", usage)?;
+    }
+    // The others must not hear themselves, also when this app plays as media.
+    let own = env
+        .call_static_method("android/os/Process", "myUid", "()I", &[])?
+        .i()?;
+    builder(env, &config, CONFIG, "excludeUid", own)?;
+    let config = env
+        .call_method(
+            &config,
+            "build",
+            "()Landroid/media/AudioPlaybackCaptureConfiguration;",
+            &[],
+        )?
+        .l()?;
+    let format = audio_format(env, CHANNEL_IN_STEREO)?;
+    let record = env.new_object(RECORD, "()V", &[])?;
+    env.call_method(
+        &record,
+        "setAudioFormat",
+        format!("(Landroid/media/AudioFormat;)L{RECORD};"),
+        &[JValue::Object(&format)],
+    )?;
+    env.call_method(
+        &record,
+        "setAudioPlaybackCaptureConfig",
+        format!("(Landroid/media/AudioPlaybackCaptureConfiguration;)L{RECORD};"),
+        &[JValue::Object(&config)],
+    )?;
+    // 80 ms of two channels.
+    let size = 8 * BLOCK * 2 * size_of::<f32>();
+    builder(env, &record, RECORD, "setBufferSizeInBytes", size as i32)?;
+    let record = env
+        .call_method(&record, "build", "()Landroid/media/AudioRecord;", &[])?
+        .l()?;
+    let result = record_others_on(env, &record, count, &mut samples, run, ready);
+    release(env, &record);
+    result
+}
+
+fn record_others_on(
+    env: &mut JNIEnv<'_>,
+    record: &JObject<'_>,
+    count: u32,
+    samples: &mut Producer<f32>,
+    run: &Run,
+    ready: &Ready<()>,
+) -> JniResult<()> {
+    env.call_method(record, "startRecording", "()V", &[])?;
+    let array = env.new_float_array(BLOCK as i32 * 2)?;
+    ready.send(());
+    while run.goes_on() {
+        // Without the permission the system goes on with silence.
+        if PROJECTIONS.load(Ordering::Relaxed) != count {
+            return Err(fail(env, "the permission is gone"));
+        }
+        let mut block = [0.0; BLOCK * 2];
+        let read = transfer(env, record, "read", &array, block.len())?;
+        env.get_float_array_region(&array, 0, &mut block[..read])?;
+        let _ = samples.push_entire_slice(&block[..read]);
     }
     Ok(())
 }

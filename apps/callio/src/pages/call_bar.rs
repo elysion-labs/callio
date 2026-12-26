@@ -202,7 +202,7 @@ fn playing(session: Session, inside: Memo<bool>) -> impl IntoElement {
             .active(|s| s.bg(move || theme().secondary).opacity(0.7))
             .child(motion::revolve(ui::icon(Icon::Disc, sizes.disc)))
             .child(
-                ui::marquee(who, 1, |who| {
+                ui::marquee(who, |who| {
                     who.text_size(px(if is_desktop() { 12.0 } else { 13.0 }))
                 })
                 .flex_shrink_0()
@@ -305,14 +305,27 @@ fn place_inside(inside: Memo<bool>, content: impl IntoElement) -> impl IntoEleme
     motion::smooth(place, motion::FAST)
 }
 
+/// From a button to what shows above the whole bar.
+fn over_bar(session: Session) -> Points {
+    let sizes = Sizes::now();
+    let row = if session.player().is_some() {
+        sizes.row + UNDER_ROW
+    } else {
+        0.0
+    };
+    px(sizes.padding + row + 8.0)
+}
+
 /// One of the bar's buttons.
 fn key(
+    session: Session,
     label: impl IntoReactive<SharedString>,
     content: impl IntoElement,
     off: impl Fn() -> bool + 'static,
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
-    ui::icon_button(label, content, off, on_press).size(|| px(Sizes::now().button))
+    ui::icon_button(label, move || over_bar(session), content, off, on_press)
+        .size(|| px(Sizes::now().button))
 }
 
 fn gap() -> Points {
@@ -322,6 +335,7 @@ fn gap() -> Points {
 fn mute(session: Session) -> ButtonElement {
     let muted = move || session.snapshot(|s| s.muted);
     key(
+        session,
         move || if muted() { "取消静音" } else { "静音" },
         ui::swap(Icon::Mic, Icon::MicOff, Sizes::now().icon, muted),
         muted,
@@ -332,6 +346,7 @@ fn mute(session: Session) -> ButtonElement {
 fn deafen(session: Session) -> ButtonElement {
     let deafened = move || session.snapshot(|s| s.deafened);
     key(
+        session,
         move || {
             if deafened() {
                 "恢复声音"
@@ -350,6 +365,7 @@ fn deafen(session: Session) -> ButtonElement {
 fn emojis(session: Session, inside: Memo<bool>) -> impl IntoElement {
     let held = computed(move || session.in_hand());
     let button = key(
+        session,
         move || match held.get() {
             Some(emoji) => format!("放下{}", emojis::name(emoji)),
             None => "表情".to_owned(),
@@ -377,6 +393,7 @@ fn emojis(session: Session, inside: Memo<bool>) -> impl IntoElement {
 
 fn effects(session: Session) -> ButtonElement {
     key(
+        session,
         "音效",
         ui::icon(Icon::Effects, Sizes::now().icon),
         || false,
@@ -386,6 +403,7 @@ fn effects(session: Session) -> ButtonElement {
 
 fn leave(session: Session) -> ButtonElement {
     key(
+        session,
         "离开房间",
         ui::icon(Icon::Leave, Sizes::now().icon),
         || false,
@@ -395,10 +413,11 @@ fn leave(session: Session) -> ButtonElement {
 
 fn listen(session: Session) -> ButtonElement {
     key(
+        session,
         "一起听",
         ui::icon(Icon::Listen, Sizes::now().icon),
         || false,
-        move || session.open(Dialog::Listen),
+        move || session.listen(),
     )
 }
 
@@ -408,21 +427,12 @@ fn more(session: Session) -> impl IntoElement {
         "更多",
         ui::icon(Icon::More, Sizes::now().icon),
         || px(Sizes::now().button),
-        // Over the whole bar.
-        move || {
-            let sizes = Sizes::now();
-            let row = if session.player().is_some() {
-                sizes.row + UNDER_ROW
-            } else {
-                0.0
-            };
-            px(sizes.padding + row + 8.0)
-        },
+        move || over_bar(session),
         [
             Choice {
                 icon: Icon::Listen,
                 name: "一起听",
-                on_choose: Box::new(move || session.open(Dialog::Listen)),
+                on_choose: Box::new(move || session.listen()),
             },
             Choice {
                 icon: Icon::RoomSettings,
@@ -441,6 +451,7 @@ fn open_settings(session: Session) {
 
 fn room_settings(session: Session) -> ButtonElement {
     key(
+        session,
         "房间设置",
         ui::icon(Icon::RoomSettings, Sizes::now().icon),
         || false,

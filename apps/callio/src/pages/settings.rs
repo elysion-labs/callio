@@ -118,16 +118,6 @@ fn devices(session: Session) -> View {
             move |volume| session.prefer(|p| p.output_volume = volume),
         ))
         .child(chime_button(session))
-        // Only phones pause other apps for a call.
-        .child((!is_desktop()).then(|| {
-            ui::switch(
-                Icon::Exclusive,
-                "独占音频",
-                "关掉后，可以一边看视频一边聊天",
-                move || session.preferences(|p| p.exclusive),
-                move |on| session.prefer(|p| p.exclusive = on),
-            )
-        }))
         .child((!is_desktop()).then(background_calls))
 }
 

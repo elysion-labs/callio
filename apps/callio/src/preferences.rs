@@ -57,8 +57,6 @@ pub(crate) struct Preferences {
     pub(crate) output: Option<String>,
     pub(crate) input_volume: u8,
     pub(crate) output_volume: u8,
-    /// Other apps pause during a call. Only phones can choose.
-    pub(crate) exclusive: bool,
     pub(crate) music: bool,
     pub(crate) echo: Echo,
     /// Off keeps the choice below for later.
@@ -92,7 +90,6 @@ impl Default for Preferences {
             output: None,
             input_volume: 100,
             output_volume: 100,
-            exclusive: true,
             music: false,
             echo: Echo::default(),
             noise_suppression: true,

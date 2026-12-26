@@ -7,7 +7,7 @@ use nsh_core::prelude::*;
 
 use super::dialogs::framed;
 use crate::{
-    session::{Playable, Playables, Session},
+    session::{Playable, Playables, Session, plays_all_at_once},
     ui::{self, Icon, Variant, motion},
 };
 
@@ -41,6 +41,11 @@ pub(super) fn listen(session: Session) -> AnyElement {
     let shown = computed(move || shown.get());
     dynamic(move || match shown.get() {
         Shown::Nobody => choose(session, false),
+        Shown::Me if plays_all_at_once() => framed(
+            ui::modal_title("你正在播放", move || session.close()),
+            shared_volume(session),
+            Some(stop(session).into_element()),
+        ),
         Shown::Me => choose(session, true),
         Shown::Other(title) => hear(session, title),
     })
@@ -152,14 +157,7 @@ fn choose(session: Session, plays: bool) -> AnyElement {
     let bottom = if plays {
         view()
             .gap_4()
-            .child(ui::slider(
-                Icon::Speaker,
-                "发给大家的音量",
-                (0, 100, 5),
-                "%",
-                move || session.preferences(|p| p.share_volume),
-                move |volume| session.prefer(|p| p.share_volume = volume),
-            ))
+            .child(shared_volume(session))
             .child(stop(session))
     } else {
         let start = ui::button(Variant::Primary, "开始", move || {
@@ -272,6 +270,18 @@ fn hear(session: Session, title: String) -> AnyElement {
         view().child(volume),
         Some(when(move || session.role().manages(), move || stop(session)).into_element()),
     )
+}
+
+/// How loud the others get it.
+fn shared_volume(session: Session) -> View {
+    view().child(ui::slider(
+        Icon::Speaker,
+        "发给大家的音量",
+        (0, 100, 5),
+        "%",
+        move || session.preferences(|p| p.share_volume),
+        move |volume| session.prefer(|p| p.share_volume = volume),
+    ))
 }
 
 fn stop(session: Session) -> impl IntoElement {

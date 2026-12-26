@@ -19,6 +19,7 @@ mod slider;
 mod spectrum;
 mod switch;
 mod tile;
+mod tip;
 mod title_bar;
 mod toast;
 mod tokens;

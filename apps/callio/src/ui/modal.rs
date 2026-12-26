@@ -158,7 +158,7 @@ pub(crate) fn modal_title(
         .items_center()
         .gap_3()
         .child(
-            marquee(computed(move || title.get()), 1, |title| {
+            marquee(computed(move || title.get()), |title| {
                 tokens::as_heading(title).text_base()
             })
             .flex_1(),

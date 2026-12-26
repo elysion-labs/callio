@@ -36,7 +36,6 @@ effect-suspense ghost 8B5CF6
 effect-wrong circle-x F43F5E
 effects party-popper EC4899
 emoji smile F59E0B
-exclusive music EC4899
 fingerprint shield-check 22C55E
 haptics smartphone EC4899
 hear headphones 06B6D4

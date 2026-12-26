@@ -28,13 +28,14 @@
       "FOREGROUND_SERVICE",
       "FOREGROUND_SERVICE_MICROPHONE",
       "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+      "FOREGROUND_SERVICE_MEDIA_PROJECTION",
       "POST_NOTIFICATIONS",
       "WAKE_LOCK",
       "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
     ],
     "libraries": ["android/callio.jar"],
     "application": [
-      "<service android:name=\"dev.elysionlabs.callio.CallService\" android:exported=\"false\" android:foregroundServiceType=\"microphone|mediaPlayback\"/>"
+      "<service android:name=\"dev.elysionlabs.callio.CallService\" android:exported=\"false\" android:foregroundServiceType=\"microphone|mediaPlayback|mediaProjection\"/>"
     ]
   }
 }

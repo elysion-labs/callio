@@ -22,7 +22,7 @@ use rtrb::{Consumer, Producer};
 use thiserror::Error;
 
 #[cfg(target_os = "android")]
-pub use android::AndroidBackend;
+pub use android::{AndroidBackend, set_projection};
 #[cfg(windows)]
 pub use windows::WasapiBackend;
 
