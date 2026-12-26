@@ -1,6 +1,6 @@
 {
   "name": "callio",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Holds the version of Callio for Changesets. See docs/releasing.md.",
   "type": "module",
