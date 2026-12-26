@@ -5,7 +5,9 @@ use nsh_core::prelude::*;
 
 use super::tokens::Corners;
 
-use super::{Edge, bare_button, close, drawer::drawer, motion, title_bar::drag_strip, tokens};
+use super::{
+    Edge, bare_button, close, drawer::drawer, marquee, motion, title_bar::drag_strip, tokens,
+};
 
 /// A dialog that just changed its height may have moved away from the pointer. A press
 /// beside it was then meant for it.
@@ -150,16 +152,16 @@ pub(crate) fn modal_title(
     title: impl IntoReactive<SharedString>,
     on_close: impl Fn() + 'static,
 ) -> impl IntoElement {
+    let title = title.into_reactive();
     view()
         .flex_row()
         .items_center()
         .gap_3()
         .child(
-            tokens::heading(title)
-                .text_base()
-                .flex_1()
-                .min_w(px(0.0))
-                .number_of_lines(1),
+            marquee(computed(move || title.get()), 1, |title| {
+                tokens::as_heading(title).text_base()
+            })
+            .flex_1(),
         )
         .child(bare_button(Edge::Right, "关闭", close(), on_close))
 }

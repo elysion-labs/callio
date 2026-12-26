@@ -6,7 +6,7 @@ use nsh_core::{Checked, prelude::*};
 
 use super::tokens::Corners;
 
-use super::{felt, motion, tokens};
+use super::{felt, marquee, motion, tokens};
 
 const PADDING: f32 = 6.0;
 const CORNERS: f32 = 16.0;
@@ -38,19 +38,17 @@ pub(crate) fn tray_option(
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
     let spoken = name.clone();
-    let name = text(name)
-        // A long name without spaces would else be as wide as it is.
-        .w_full()
-        .text_xs()
-        .text_center()
-        .number_of_lines(2)
-        .text_color(move || {
+    let name = SharedString::from(name);
+    let name = marquee(computed(move || name.clone()), 2, move |name| {
+        name.text_xs().text_center().text_color(move || {
             if chosen() {
                 theme().foreground
             } else {
                 tokens::muted()
             }
-        });
+        })
+    })
+    .w_full();
     let bars = when(heard, || {
         let bars = [(8.0, 700.0), (12.0, 900.0), (6.0, 1_100.0)].map(|(height, time)| {
             let bar = view()

@@ -148,7 +148,7 @@ fn playing(session: Session, inside: Memo<bool>) -> impl IntoElement {
     let shown = computed(move || inside.get() && session.player().is_some());
     let row = when(shown, move || {
         let sizes = Sizes::now();
-        let who = computed(move || session.who_plays().unwrap_or_default());
+        let who = computed(move || SharedString::from(session.who_plays().unwrap_or_default()));
         let button = nsh_base::button()
             .on_press(ui::felt(move || session.open(Dialog::Listen)))
             .accessibility_label(move || {
@@ -172,12 +172,11 @@ fn playing(session: Session, inside: Memo<bool>) -> impl IntoElement {
             .active(|s| s.bg(move || theme().secondary).opacity(0.7))
             .child(motion::revolve(ui::icon(Icon::Disc, sizes.disc)))
             .child(
-                text(move || who.get())
-                    .text_size(px(if is_desktop() { 12.0 } else { 13.0 }))
-                    .flex_shrink(1.0)
-                    .min_w(px(0.0))
-                    .mr_1()
-                    .number_of_lines(1),
+                ui::marquee(who, 1, |who| {
+                    who.text_size(px(if is_desktop() { 12.0 } else { 13.0 }))
+                })
+                .flex_shrink(1.0)
+                .mr_1(),
             );
         // A long name leaves some of it.
         let waves = view().flex_1().min_w(px(40.0));
