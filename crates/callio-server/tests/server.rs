@@ -945,12 +945,16 @@ async fn a_full_server_makes_no_account_and_keeps_the_invite() {
     let mut owner = Client::owner(&server).await;
     let code = owner.invite(None).await;
     let token = owner.token.unwrap();
-    let mut others = tokio::task::JoinSet::new();
-    for _ in 1..callio_server::MAX_CLIENTS {
-        let server = server.clone();
-        others.spawn(async move { Client::sign_in(&server, Auth::Token(token)).await });
+    // Not all at once: a busy machine would take too long for some of them.
+    let mut others = Vec::new();
+    while others.len() < callio_server::MAX_CLIENTS - 1 {
+        let mut some = tokio::task::JoinSet::new();
+        for _ in others.len()..(others.len() + 23).min(callio_server::MAX_CLIENTS - 1) {
+            let server = server.clone();
+            some.spawn(async move { Client::sign_in(&server, Auth::Token(token)).await });
+        }
+        others.extend(some.join_all().await);
     }
-    let mut others = others.join_all().await;
     assert!(others.iter().all(Result::is_ok));
 
     let auth = || register("alice", &code);
