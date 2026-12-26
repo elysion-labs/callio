@@ -70,11 +70,7 @@ pub(crate) fn host(session: Session) -> AnyElement {
                             None,
                         ),
                         Dialog::Listen => listen::listen(session),
-                        Dialog::Emojis => framed(
-                            ui::modal_title("表情", move || session.close()),
-                            emojis::board(session),
-                            None,
-                        ),
+                        Dialog::Emojis => emojis::emojis(session),
                     });
                     let content = view().flex_shrink(1.0).min_h(px(0.0)).child(content);
                     if opened.replace(true) {
@@ -125,82 +121,73 @@ fn person(session: Session, sender: u32) -> AnyElement {
     let link = move || session.snapshot(|s| s.links.get(&sender).copied());
     let silenced = move || session.hearing(user).silenced;
     let is_admin = move || account.with(|account| account.role == Role::Admin);
-    let theirs = move || {
+    let volume = move || {
         view()
-            .gap_4()
-            .child(
-                view()
-                    .gap_1p5()
-                    .child(ui::slider(
-                        Icon::Speaking,
-                        "音量",
-                        (0, 200, 5),
-                        "%",
-                        move || session.hearing(user).volume,
-                        move |volume| session.hear(user, |hearing| hearing.volume = volume),
-                    ))
-                    .child(ui::hint("只影响你听到的声音，下次还会记得。")),
-            )
-            .child(
-                view()
-                    .gap_1()
-                    .child(ui::list_action_of(
+            .gap_1p5()
+            .child(ui::slider(
+                Icon::Speaking,
+                "音量",
+                (0, 200, 5),
+                "%",
+                move || session.hearing(user).volume,
+                move |volume| session.hear(user, |hearing| hearing.volume = volume),
+            ))
+            .child(ui::hint("只影响你听到的声音，下次还会记得。"))
+    };
+    let actions = move || {
+        view()
+            .gap_1()
+            .child(ui::list_action_of(
+                move || {
+                    if silenced() {
+                        Icon::Speaking
+                    } else {
+                        Icon::VolumeOff
+                    }
+                },
+                move || {
+                    if silenced() {
+                        "恢复声音"
+                    } else {
+                        "只对我静音"
+                    }
+                },
+                move || session.hear(user, |hearing| hearing.silenced = !hearing.silenced),
+            ))
+            .child(when(
+                move || {
+                    session.role() == Role::Owner
+                        && account.with(|account| account.role != Role::Owner)
+                },
+                move || {
+                    ui::list_action_of(
+                        || Icon::Admin,
                         move || {
-                            if silenced() {
-                                Icon::Speaking
+                            if is_admin() {
+                                "取消管理员"
                             } else {
-                                Icon::VolumeOff
+                                "设为管理员"
                             }
                         },
                         move || {
-                            if silenced() {
-                                "恢复声音"
+                            let role = if untracked(is_admin) {
+                                Role::Member
                             } else {
-                                "只对我静音"
-                            }
+                                Role::Admin
+                            };
+                            session.set_role(user, role);
                         },
-                        move || session.hear(user, |hearing| hearing.silenced = !hearing.silenced),
-                    ))
-                    .child(when(
-                        move || {
-                            session.role() == Role::Owner
-                                && account.with(|account| account.role != Role::Owner)
-                        },
-                        move || {
-                            ui::list_action_of(
-                                || Icon::Admin,
-                                move || {
-                                    if is_admin() {
-                                        "取消管理员"
-                                    } else {
-                                        "设为管理员"
-                                    }
-                                },
-                                move || {
-                                    let role = if untracked(is_admin) {
-                                        Role::Member
-                                    } else {
-                                        Role::Admin
-                                    };
-                                    session.set_role(user, role);
-                                },
-                            )
-                        },
-                    ))
-                    .child(when(
-                        move || session.outranks(account.with(|account| account.role)),
-                        move || {
-                            ui::list_action(
-                                Icon::Kick,
-                                Variant::Danger,
-                                "移出房间",
-                                move || {
-                                    session.open(Dialog::Kick(sender));
-                                },
-                            )
-                        },
-                    )),
-            )
+                    )
+                },
+            ))
+            .child(when(
+                move || session.outranks(account.with(|account| account.role)),
+                move || {
+                    ui::list_action(Icon::Kick, Variant::Danger, "移出房间", move || {
+                        session.open(Dialog::Kick(sender));
+                    })
+                },
+            ))
     };
     let top = view()
         .flex_row()
@@ -216,6 +203,7 @@ fn person(session: Session, sender: u32) -> AnyElement {
             },
         ));
     let body = view()
+        .children((!me).then(volume))
         .child(
             view()
                 .gap_1()
@@ -226,7 +214,7 @@ fn person(session: Session, sender: u32) -> AnyElement {
                     link().map_or("—".to_owned(), |l| format!("{}%", l.loss_permille / 10))
                 })),
         )
-        .children((!me).then(theirs));
+        .children((!me).then(actions));
     framed(top, body, None)
 }
 
