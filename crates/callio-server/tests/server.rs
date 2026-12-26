@@ -4,9 +4,9 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use callio_proto::{
-    Account, Auth, AvatarId, ClientMessage, ErrorCode, FileReply, FileRequest, MAX_AVATAR, Notice,
-    PROTOCOL_VERSION, Presence, Role, Room, RoomSettings, Secret, ServerInfo, ServerMessage, Token,
-    VoiceFlags, VoiceHeader, VoicePacket,
+    Account, Auth, AvatarId, ClientMessage, ErrorCode, FileReply, FileRequest, MAX_AVATAR,
+    MAX_TITLE, Notice, PROTOCOL_VERSION, Player, Presence, Role, Room, RoomSettings, Secret,
+    ServerInfo, ServerMessage, Token, VoiceFlags, VoiceHeader, VoicePacket,
 };
 use callio_server::{Options, Server, Store};
 use callio_transport::{
@@ -200,7 +200,7 @@ impl Client {
         self.transmit(HALL, self.sender, VoiceFlags::MUSIC, payload);
     }
 
-    async fn told_player(&mut self) -> Option<u32> {
+    async fn told_player(&mut self) -> Option<Player> {
         self.until(|message| match message {
             ServerMessage::Playing(player) => Some(player),
             _ => None,
@@ -665,12 +665,29 @@ async fn one_at_a_time_plays_to_those_who_listen_together() {
 
     alice.play(b"too early");
     bob.hears_nothing().await;
-    alice.send(ClientMessage::StartPlaying).await;
+    let start = |title: &str| ClientMessage::StartPlaying {
+        title: Some(title.to_owned()),
+    };
+    alice
+        .send(start(&format!(" a\nsong{}", "!".repeat(99))))
+        .await;
     let sender = alice.sender;
     for client in [&mut owner, &mut alice, &mut bob, &mut quiet] {
-        assert_eq!(client.told_player().await, Some(sender));
+        let player = client.told_player().await.unwrap();
+        assert_eq!(player.sender, sender);
+        let title = player.title.unwrap();
+        assert!(title.starts_with("asong!") && title.len() < MAX_TITLE);
     }
-    let start = ClientMessage::StartPlaying;
+    // Something else is told too, even without a name.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    alice
+        .send(ClientMessage::StartPlaying { title: None })
+        .await;
+    for client in [&mut owner, &mut alice, &mut bob, &mut quiet] {
+        let player = client.told_player().await.unwrap();
+        assert_eq!((player.title, player.turn), (None, 1));
+    }
+    let start = start("mine");
     assert_eq!(bob.refused(start).await, ErrorCode::AlreadyPlaying);
     bob.play(b"forged");
     alice.play(b"song");
@@ -686,12 +703,12 @@ async fn one_at_a_time_plays_to_those_who_listen_together() {
     }
 
     // Who comes later is told, and leaving ends it.
-    bob.send(ClientMessage::StartPlaying).await;
-    assert_eq!(alice.told_player().await, Some(bob.sender));
+    bob.send(ClientMessage::StartPlaying { title: None }).await;
+    assert_eq!(alice.told_player().await.unwrap().sender, bob.sender);
     let mut late = Client::guest(&server, "late").await;
     late.send(ClientMessage::ListenTogether { hear: true })
         .await;
-    assert_eq!(late.told_player().await, Some(bob.sender));
+    assert_eq!(late.told_player().await.unwrap().sender, bob.sender);
     bob.send(ClientMessage::Leave).await;
     assert_eq!(late.told_player().await, None);
 }

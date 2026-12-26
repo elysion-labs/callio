@@ -134,7 +134,7 @@ async fn run(incoming: Incoming, shared: &Shared) -> anyhow::Result<()> {
                     state.listen_together(sender, hear);
                     Ok(())
                 }
-                ClientMessage::StartPlaying => state.start_playing(sender),
+                ClientMessage::StartPlaying { title } => state.start_playing(sender, title),
                 ClientMessage::StopPlaying { sender: player } => state.stop_playing(sender, player),
                 ClientMessage::ListPeople => state.list_people(sender),
                 ClientMessage::Kick { sender: target } => state.kick(sender, target),

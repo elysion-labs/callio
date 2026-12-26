@@ -1,6 +1,6 @@
 //! What someone plays to everyone: encoded as it is, without what makes speech clear.
 
-use opus::Encoder;
+use opus::{Bitrate, Encoder};
 
 use crate::{
     Channels, EncodedFrame, FRAME_SAMPLES, Limiter, PLAYBACK_FRAME, Quality, VoiceError, check_len,
@@ -11,6 +11,28 @@ use crate::{
 const SILENCE: f32 = 1e-5;
 /// Silence is sent for half a second, so that the end of a note is not cut.
 const SILENT_FRAMES: u32 = 25;
+
+/// How good what someone plays sounds, and how much traffic it takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MusicQuality {
+    /// 64 kbps.
+    Saving,
+    /// 128 kbps.
+    #[default]
+    High,
+    /// 192 kbps, which can hardly be told from the original.
+    Best,
+}
+
+impl MusicQuality {
+    fn bitrate(self) -> Bitrate {
+        Bitrate::Bits(match self {
+            Self::Saving => 64_000,
+            Self::High => 128_000,
+            Self::Best => 192_000,
+        })
+    }
+}
 
 /// Encodes stereo music. Nothing is sent while it is silent.
 pub struct MusicEncoder {
@@ -24,14 +46,25 @@ impl MusicEncoder {
     /// # Errors
     ///
     /// Fails when the codec does not start.
-    pub fn new() -> Result<Self, VoiceError> {
+    pub fn new(quality: MusicQuality) -> Result<Self, VoiceError> {
+        let mut encoder = codec::encoder(Quality::HighFidelity, Channels::Stereo)?;
+        encoder.set_bitrate(quality.bitrate())?;
         Ok(Self {
-            encoder: codec::encoder(Quality::HighFidelity, Channels::Stereo)?,
+            encoder,
             limiter: Limiter::default(),
             timestamp: 0,
             // What did not begin needs no end.
             silent: SILENT_FRAMES,
         })
+    }
+
+    /// Changes how good the next frames sound.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the codec refuses it.
+    pub fn set_quality(&mut self, quality: MusicQuality) -> Result<(), VoiceError> {
+        Ok(self.encoder.set_bitrate(quality.bitrate())?)
     }
 
     /// Encodes the next 20 ms of interleaved stereo, as loud as `gain` makes it. `frame`
@@ -71,7 +104,7 @@ mod tests {
 
     #[test]
     fn sends_nothing_during_silence_but_counts_its_time() {
-        let mut encoder = MusicEncoder::new().unwrap();
+        let mut encoder = MusicEncoder::new(MusicQuality::High).unwrap();
         let mut encode = |level: f32| encoder.encode(&mut [level; PLAYBACK_FRAME], 1.0).unwrap();
         assert_eq!(encode(0.0), None, "nothing began");
         assert_eq!(encode(0.1).unwrap().timestamp, 960);
@@ -81,8 +114,34 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::cast_precision_loss, reason = "a second of samples")]
+    fn a_better_quality_takes_more_traffic_and_fits_in_a_packet() {
+        let mut encoder = MusicEncoder::new(MusicQuality::Saving).unwrap();
+        let mut random = fastrand::Rng::with_seed(1);
+        let mut second = |quality| {
+            encoder.set_quality(quality).unwrap();
+            let frames = (0..50).map(|_| {
+                let mut frame = [0.0; PLAYBACK_FRAME];
+                frame.fill_with(|| random.f32() * 0.4 - 0.2);
+                encoder.encode(&mut frame, 1.0).unwrap().unwrap().payload
+            });
+            let sizes: Vec<_> = frames.map(|frame| frame.len()).collect();
+            assert!(sizes.iter().all(|size| *size <= 1_000));
+            sizes.iter().sum::<usize>() as f32 * 8.0 / 1_000.0
+        };
+        for (quality, kbps) in [
+            (MusicQuality::Saving, 64.0),
+            (MusicQuality::High, 128.0),
+            (MusicQuality::Best, 192.0),
+        ] {
+            let sent = second(quality);
+            assert!((0.7..1.4).contains(&(sent / kbps)), "{quality:?}: {sent}");
+        }
+    }
+
+    #[test]
     fn frames_have_one_length() {
-        let mut encoder = MusicEncoder::new().unwrap();
+        let mut encoder = MusicEncoder::new(MusicQuality::High).unwrap();
         assert!(encoder.encode(&mut [0.0; 960], 1.0).is_err());
     }
 }

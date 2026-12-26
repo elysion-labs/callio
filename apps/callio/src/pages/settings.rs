@@ -7,7 +7,7 @@ use nsh_core::prelude::*;
 use super::{account, version};
 use crate::{
     platform::{self, HAS_TALK_KEYS, TalkKey},
-    preferences::{Denoise, Echo, TalkMode},
+    preferences::{Denoise, Echo, ShareQuality, TalkMode},
     session::{Session, Tab},
     ui::{self, Icon, Variant, motion},
 };
@@ -187,6 +187,30 @@ fn noise(session: Session) -> View {
         .child(ui::hint(hint))
 }
 
+/// Whoever plays decides it for everyone.
+fn share_quality(session: Session) -> View {
+    let chosen = move || session.preferences(|p| p.share_quality);
+    let hint = move || match chosen() {
+        ShareQuality::Saving => "64 kbps，网速慢时用。",
+        ShareQuality::High => "128 kbps，适合大多数音乐。",
+        ShareQuality::Best => "192 kbps，几乎和原声一样。",
+    };
+    view()
+        .gap_1p5()
+        .child(ui::label(Icon::Listen, "一起听音质"))
+        .child(ui::segments(
+            "一起听音质",
+            [
+                (ShareQuality::Saving, "省流量"),
+                (ShareQuality::High, "高"),
+                (ShareQuality::Best, "极高"),
+            ],
+            chosen,
+            move |quality| session.prefer(|p| p.share_quality = quality),
+        ))
+        .child(ui::hint(hint))
+}
+
 fn sound(session: Session) -> View {
     // One line each on a phone: what is below must not move with the choice.
     let quality_hint = move || {
@@ -224,6 +248,10 @@ fn sound(session: Session) -> View {
                 ))
                 .child(ui::hint(quality_hint)),
         )
+        .child(when(
+            move || session.can_play(),
+            move || share_quality(session),
+        ))
         .child(
             view()
                 .gap_1p5()

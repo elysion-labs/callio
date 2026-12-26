@@ -2,6 +2,7 @@
 //! automatic reconnection.
 
 mod connection;
+mod cue;
 mod effect;
 mod emoji;
 mod greeting;
@@ -30,13 +31,16 @@ pub use callio_proto::{
     OpenInvite, Person, Presence, Role, Room, RoomSettings, Secret, ServerInfo, Token,
 };
 pub use callio_transport::{Fingerprint, Link as Invite, ParseLinkError as ParseInviteError};
-pub use callio_voice::{BANDS, Bands, Meter, Quality, Suppressor};
+pub use callio_voice::{BANDS, Bands, Meter, MusicQuality, Quality, Suppressor};
 pub use effect::Effect;
 pub use emoji::Emoji;
 pub use greeting::{ServerAddress, SignInError, look_up, sign_in};
 use tokio::sync::{mpsc, watch};
 
-use crate::{connection::Request, sound::Sound};
+use crate::{
+    connection::{Request, Wish},
+    sound::Sound,
+};
 
 /// Who removes the echo of the speakers from the microphone.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -105,6 +109,8 @@ pub struct VoiceSettings {
     pub music_volume: f32,
     /// How loud the others get what this client plays, from 0 to 2.
     pub share_volume: f32,
+    /// How good it sounds.
+    pub share_quality: MusicQuality,
     /// Short sounds for what happens. Turning some on plays one of them.
     pub sounds: Sounds,
 }
@@ -122,6 +128,7 @@ impl Default for VoiceSettings {
             output_volume: 1.0,
             music_volume: 1.0,
             share_volume: 1.0,
+            share_quality: MusicQuality::default(),
             sounds: Sounds::default(),
         }
     }
@@ -179,8 +186,13 @@ pub enum Command {
     },
     /// Play what other programs play to everyone in the room. Only when
     /// [`Snapshot::music`]. [`Snapshot::player`] tells when it runs, and it goes on after a
-    /// reconnection.
-    Play(Source),
+    /// reconnection. Whoever plays already changes to it.
+    Play {
+        /// Where it comes from.
+        source: Source,
+        /// What the others are told that plays.
+        title: Option<String>,
+    },
     /// End what someone plays, by sender. Only managers may end what others play.
     StopPlaying(u32),
     /// Measure what is played, see [`Client::bands`].
@@ -406,6 +418,8 @@ pub struct Snapshot {
     pub music: bool,
     /// Who plays something to this client's room, maybe itself.
     pub player: Option<u32>,
+    /// What they play, if it has a name.
+    pub title: Option<String>,
     /// The microphone is not sent.
     pub muted: bool,
     /// The others are not played.
@@ -542,7 +556,7 @@ impl Client {
                 self.tell(voice::Command::Settings(settings));
                 self.ask(Request::Hear(settings.music_volume > 0.0));
             }
-            Command::Play(source) => self.ask(Request::Play(source)),
+            Command::Play { source, title } => self.ask(Request::Play(Wish { source, title })),
             Command::StopPlaying(sender) => self.ask(Request::StopPlaying(sender)),
             Command::SetWatching(on) => self.tell(voice::Command::Watch(on)),
             Command::Join(room) => self.ask(Request::Join(room)),

@@ -66,15 +66,17 @@ fn message(session: Session) -> impl IntoElement {
 }
 
 /// The top of a page in one row: a title, something about it, and icons at the ends.
-/// The window buttons of the desktops stand in the same row.
+/// The window buttons of the desktops stand in the same row. What stands `beside` the title
+/// belongs to it.
 fn header(
     back: Option<AnyElement>,
     title: impl IntoReactive<SharedString>,
     about: impl IntoReactive<SharedString>,
+    beside: Option<AnyElement>,
     actions: View,
 ) -> View {
     let names = view()
-        .flex_1()
+        .flex_shrink(1.0)
         .min_w(px(0.0))
         .flex_row()
         .items_baseline()
@@ -99,6 +101,14 @@ fn header(
     } else {
         bar.px_4().pt_safe_area_plus(px(4.0))
     };
+    let names = view()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(names)
+        .children(beside);
     bar.children(back).child(names).child(actions.flex_row())
 }
 

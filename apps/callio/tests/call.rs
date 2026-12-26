@@ -227,9 +227,8 @@ fn an_owner_sets_up_the_server_and_makes_a_room() {
     app.wait_for_within("text:开黑", WAIT).unwrap();
 
     app.press("text:开黑").unwrap();
-    app.wait_for_within("label:更多", WAIT).unwrap();
-    app.press("label:更多").unwrap();
-    app.press("text:房间设置").unwrap();
+    app.wait_for_within("label:房间设置", WAIT).unwrap();
+    app.press("label:房间设置").unwrap();
     app.wait_for("role:button[删除房间]").unwrap();
     app.press("label:关闭").unwrap();
     app.press("label:返回房间列表").unwrap();
@@ -338,32 +337,45 @@ fn a_member_plays_and_hears_music() {
     // What is heard is chosen from the start.
     app.wait_for_within("label:一起听", WAIT).unwrap();
     app.press("role:button[一起听]").unwrap();
-    app.wait_for_within("text:正在出声", WAIT).unwrap();
+    app.wait_for_within("label:/正在出声/", WAIT).unwrap();
     app.press("role:button[开始]").unwrap();
-    app.wait_for_within("text:你正在播放", WAIT).unwrap();
+    app.wait_for_within("text:你正在播放 player", WAIT).unwrap();
     server.until(&friend, "the friend hears of it", |s| s.player.is_some());
 
-    app.press("label:你正在播放，调节音量").unwrap();
+    app.press("label:你正在播放 player，切换或停止").unwrap();
     app.wait_for("label:发给大家的音量").unwrap();
+    // Something else takes its place, and the box stays.
+    app.press("text:输出设备").unwrap();
+    app.press("label:speakers").unwrap();
+    app.wait_for("text:停止播放").unwrap();
+    server.until(&friend, "a device has no name", |s| {
+        s.player.is_some() && s.title.is_none()
+    });
     app.press("text:停止播放").unwrap();
-    app.wait_for_gone("text:你正在播放", WAIT).unwrap();
+    app.wait_for_gone("label:/^你正在播放/", WAIT).unwrap();
     server.until(&friend, "it stopped", |s| s.player.is_none());
 
     // A member can only set how loud others are.
-    friend.command(Command::Play(Source::Everything));
-    app.wait_for_within("text:小红 正在播放", WAIT).unwrap();
+    friend.command(Command::Play {
+        source: Source::Everything,
+        title: Some("哔哩哔哩".to_owned()),
+    });
+    app.wait_for_within("text:小红 正在播放 哔哩哔哩", WAIT)
+        .unwrap();
     app.press("role:button[一起听]").unwrap();
     app.wait_for("label:音量").unwrap();
     assert!(app.screen().id("text:停止播放").is_err());
     app.press("label:关闭").unwrap();
     app.press("label:返回房间列表").unwrap();
-    app.wait_for_gone("text:小红 正在播放", WAIT).unwrap();
+    app.wait_for_gone("text:小红 正在播放 哔哩哔哩", WAIT)
+        .unwrap();
     app.wait_for("text:通话中").unwrap();
     app.press("label:回到 大厅").unwrap();
-    app.wait_for_within("text:小红 正在播放", WAIT).unwrap();
+    app.wait_for_within("text:小红 正在播放 哔哩哔哩", WAIT)
+        .unwrap();
 
     // The box goes with the music.
-    app.press("label:小红 正在播放，调节音量").unwrap();
+    app.press("label:小红 正在播放 哔哩哔哩，调节音量").unwrap();
     app.wait_for("label:音量").unwrap();
     let player = friend.subscribe().borrow().me.unwrap();
     friend.command(Command::StopPlaying(player));
@@ -378,18 +390,20 @@ fn a_manager_stops_what_others_play() {
     friend.command(Command::Join(1));
     let mut app = server.app(token);
     app.press("text:大厅").unwrap();
-    friend.command(Command::Play(Source::Everything));
-    app.wait_for_within("text:小红 正在播放", WAIT).unwrap();
+    friend.command(Command::Play {
+        source: Source::Everything,
+        title: Some("哔哩哔哩".to_owned()),
+    });
+    app.wait_for_within("text:小红 正在播放 哔哩哔哩", WAIT)
+        .unwrap();
 
-    app.press("label:更多").unwrap();
-    app.wait_for("text:房间设置").unwrap();
-    app.press("text:一起听").unwrap();
+    app.press("role:button[一起听]").unwrap();
     app.press("text:停止播放").unwrap();
-    app.wait_for_gone("text:小红 正在播放", WAIT).unwrap();
+    app.wait_for_gone("text:小红 正在播放 哔哩哔哩", WAIT)
+        .unwrap();
     server.until(&friend, "it stopped", |s| s.player.is_none());
 
-    app.press("label:更多").unwrap();
-    app.press("text:房间设置").unwrap();
+    app.press("label:房间设置").unwrap();
     app.wait_for("text:删除房间").unwrap();
 }
 
@@ -954,7 +968,7 @@ const OVER_THE_ROOMS: &[Dialogs] = &[
 
 const OVER_A_ROOM: &[Dialogs] = &[
     &[
-        (&["label:更多", "text:房间设置"], "label:房间名"),
+        (&["label:房间设置"], "label:房间名"),
         (&["role:button[删除房间]"], "text:/^删除“/"),
     ],
     &[
@@ -962,8 +976,7 @@ const OVER_A_ROOM: &[Dialogs] = &[
         (&["role:button[移出房间]"], "role:button[取消]"),
     ],
     &[(&["label:音效"], "text:掌声")],
-    &[(&["label:更多"], "text:一起听")],
-    &[(&["label:更多", "text:一起听"], "text:输出设备")],
+    &[(&["role:button[一起听]"], "text:输出设备")],
     &[(&["label:表情"], "label:爱心")],
     &[(&["label:设置", "text:设备"], "label:扬声器")],
 ];

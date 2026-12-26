@@ -11,7 +11,7 @@ use bytes::Bytes;
 use callio_audio_device::{AudioBackend, AudioError, Source, Tap};
 use callio_proto::{
     Account, Auth, AvatarId, ClientMessage, ErrorCode, FileReply, FileRequest, LinkStats, Notice,
-    Presence, Room, ServerMessage,
+    Player, Presence, Room, ServerMessage,
 };
 use callio_transport::{ControlError, ControlReceiver, ControlSender};
 use quinn::Connection;
@@ -25,6 +25,7 @@ use tracing::{debug, info};
 use crate::{
     Avatars, ClientConfig, ConnectionState, Event, Invite, Link, NewInvite, NewPassword, Played,
     Problem, Sent, ServerAddress, Shared, SignInError, Snapshot, Token,
+    cue::Cue,
     effect::Effect,
     emoji::{Applause, Emoji},
     greeting::{Greeted, Welcome, greet},
@@ -54,7 +55,7 @@ pub(crate) enum Request {
     SetAvatar(Option<Vec<u8>>),
     /// Whether to get what others play.
     Hear(bool),
-    Play(Source),
+    Play(Wish),
     StopPlaying(u32),
     /// What this client plays ended by itself.
     SourceEnded,
@@ -70,12 +71,22 @@ enum End {
     Lost,
 }
 
+/// Who comes to a room learns within this time what already plays there.
+const SETTLED: Duration = Duration::from_secs(1);
+
+/// What this client is to play to its room.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Wish {
+    pub(crate) source: Source,
+    pub(crate) title: Option<String>,
+}
+
 /// The result of a transfer on its own stream.
 enum Transfer {
     Fetched(AvatarId, Bytes),
     NotFetched(AvatarId),
     Stored(Result<(), Problem>),
-    Tapped(Result<Tap, AudioError>),
+    Tapped(Source, Result<Tap, AudioError>),
 }
 
 /// What is true for one connection only.
@@ -99,12 +110,17 @@ struct Session {
     passes_music: Cell<bool>,
     /// Whether to get what others play, as the server was told.
     hears: Cell<Option<bool>>,
+    /// When the voice of the room began.
+    linked_at: Cell<Instant>,
     /// Asked to play, until the server answers.
     asked_to_play: Cell<bool>,
+    /// What the server was told that this client plays.
+    told: RefCell<Option<Wish>>,
     /// The server still has to be told that nothing comes.
     failed_to_play: Cell<bool>,
     /// Who plays to the room, as the server told last.
     player: Cell<Option<u32>>,
+    turn: Cell<Option<u32>>,
     /// Tells that `transfers` is no longer empty.
     started: Notify,
     /// Avatars asked for on this connection.
@@ -120,7 +136,7 @@ pub(crate) struct Connector {
     arrivals: Arc<Arrivals>,
     audio: Arc<dyn AudioBackend>,
     /// What this client plays to the room, also kept across connections.
-    source: RefCell<Option<Source>>,
+    source: RefCell<Option<Wish>>,
     hears: Cell<bool>,
     /// The room to be in, kept across connections.
     wanted: Cell<Option<u32>>,
@@ -222,6 +238,7 @@ impl Connector {
                 }
                 s.joined = false;
                 s.player = None;
+                s.title = None;
                 s.links.clear();
                 s.speaking.clear();
             });
@@ -324,6 +341,7 @@ impl Connector {
             s.room = None;
             s.joined = false;
             s.player = None;
+            s.title = None;
             s.links.clear();
         });
     }
@@ -348,9 +366,12 @@ impl Connector {
             transfers: RefCell::default(),
             passes_music: Cell::new(false),
             hears: Cell::new(None),
+            linked_at: Cell::new(Instant::now()),
             asked_to_play: Cell::new(false),
+            told: RefCell::default(),
             failed_to_play: Cell::new(false),
             player: Cell::new(None),
+            turn: Cell::new(None),
             started: Notify::new(),
             asked: RefCell::default(),
         };
@@ -499,8 +520,10 @@ impl Connector {
                     self.hears.set(hears);
                     continue;
                 }
-                Request::Play(source) => {
-                    self.source.replace(Some(source));
+                Request::Play(wish) => {
+                    self.source.replace(Some(wish));
+                    // It may play already and only change what it plays.
+                    self.tap(session);
                     continue;
                 }
                 Request::StopPlaying(sender) if session.passes_music.get() => {
@@ -552,37 +575,101 @@ impl Connector {
         }
         let ready = session.linked.get().is_some() && session.moving.get().is_none();
         let plays = session.asked_to_play.get() || session.player.get() == Some(session.me);
-        if ready && !plays && self.source.borrow().is_some() {
-            session.asked_to_play.set(true);
-            return Some(ClientMessage::StartPlaying);
+        let wish = self.source.borrow();
+        let wish = wish.as_ref().filter(|_| ready)?;
+        if plays && session.told.borrow().as_ref() == Some(wish) {
+            return None;
         }
-        None
+        session
+            .asked_to_play
+            .set(!plays || session.asked_to_play.get());
+        session.told.replace(Some(wish.clone()));
+        let title = wish.title.clone();
+        Some(ClientMessage::StartPlaying { title })
     }
 
-    /// The server told who plays to the room.
-    fn played_by(&self, player: Option<u32>, session: &Session) {
-        let before = session.player.replace(player);
+    fn wants(&self, source: &Source) -> bool {
+        let wish = self.source.borrow();
+        wish.as_ref().is_some_and(|wish| wish.source == *source)
+    }
+
+    /// Starts to listen to what the user chose, if this client is the one that plays.
+    fn tap(&self, session: &Session) {
+        if session.player.get() != Some(session.me) {
+            return;
+        }
+        let source = self
+            .source
+            .borrow()
+            .as_ref()
+            .map(|wish| wish.source.clone());
+        if let Some(source) = source {
+            let audio = Arc::clone(&self.audio);
+            session.start(async move {
+                let chosen = source.clone();
+                // It takes too long for the threads of a call.
+                let tap = spawn_blocking(move || audio.listen(source)).await;
+                let gone = |_| Err(AudioError("the thread stopped".to_owned()));
+                Transfer::Tapped(chosen, tap.unwrap_or_else(gone))
+            });
+        }
+    }
+
+    /// The server told who plays to the room, and what.
+    fn played_by(&self, player: Option<Player>, session: &Session) {
+        let sender = player.as_ref().map(|player| player.sender);
+        let turn = player.as_ref().map(|player| player.turn);
+        let before = session.player.replace(sender);
+        let turned = session.turn.replace(turn) != turn;
+        update(&self.shared, |s| {
+            // Someone who left does not wait for the answer.
+            let player = player.filter(|_| s.room.is_some());
+            s.player = sender.filter(|_| s.room.is_some());
+            s.title = player.and_then(|player| player.title);
+        });
+        self.cue(before, sender, turned, session);
         let me = Some(session.me);
-        if player == me {
+        if sender == me {
             session.asked_to_play.set(false);
-            if let Some(source) = self.source.borrow().clone() {
-                let audio = Arc::clone(&self.audio);
-                session.start(async move {
-                    // It takes too long for the threads of a call.
-                    let tap = spawn_blocking(move || audio.listen(source)).await;
-                    let gone = |_| Err(AudioError("the thread stopped".to_owned()));
-                    Transfer::Tapped(tap.unwrap_or_else(gone))
-                });
+        }
+        if sender == before {
+            return;
+        }
+        if sender == me {
+            if self.source.borrow().is_none() {
+                // It was stopped before the server knew that it runs.
+                session.failed_to_play.set(true);
+                session.changed.notify_one();
             }
+            self.tap(session);
         } else if before == me {
             // A manager stopped it, or this client is in another room.
             self.source.replace(None);
         }
-        self.tell(voice::Command::Player(player));
-        update(&self.shared, |s| {
-            // Someone who left does not wait for the answer.
-            s.player = player.filter(|_| s.room.is_some());
-        });
+        self.tell(voice::Command::Player(sender));
+    }
+
+    /// Lets the user hear that something begins, changes or ends. Not what was already so
+    /// when they came.
+    fn cue(&self, before: Option<u32>, after: Option<u32>, turned: bool, session: &Session) {
+        let cue = match (before, after) {
+            (None, Some(_)) => Cue::Begin,
+            (Some(_), None) => Cue::End,
+            (Some(_), Some(_)) if turned => Cue::Change,
+            _ => return,
+        };
+        let here = session.linked.get().is_some();
+        if !here || session.linked_at.get().elapsed() < SETTLED {
+            return;
+        }
+        if let Some(sender) = after.or(before) {
+            let voice = self.voice.clone();
+            // Making the sound takes too long for the threads of a call.
+            spawn_blocking(move || {
+                let samples = cue.samples();
+                let _ = voice.send(voice::Command::Effect { sender, samples });
+            });
+        }
     }
 
     fn handle(&self, message: ServerMessage, session: &Session) {
@@ -750,6 +837,7 @@ impl Connector {
                 if new {
                     session.unlink();
                     session.linked.set(placed);
+                    session.linked_at.set(Instant::now());
                     self.tell(voice::Command::Active(true));
                     self.tell(voice::Command::Link(Some(VoiceLink {
                         connection: session.connection.clone(),
@@ -857,13 +945,14 @@ impl Connector {
             Transfer::NotFetched(id) => debug!("no avatar {id:?}"),
             Transfer::Stored(Ok(())) => {}
             Transfer::Stored(Err(problem)) => self.report(problem),
-            Transfer::Tapped(Ok(tap)) => {
-                // It may have been stopped meanwhile.
-                if self.source.borrow().is_some() && session.player.get() == Some(session.me) {
+            // It was stopped or changed meanwhile.
+            Transfer::Tapped(source, _) if !self.wants(&source) => {}
+            Transfer::Tapped(_, Ok(tap)) => {
+                if session.player.get() == Some(session.me) {
                     self.tell(voice::Command::Tapped(tap));
                 }
             }
-            Transfer::Tapped(Err(error)) => {
+            Transfer::Tapped(_, Err(error)) => {
                 info!(%error, "nothing to play");
                 self.report(Problem::NoSource);
                 session.failed_to_play.set(true);

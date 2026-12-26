@@ -1,6 +1,6 @@
 use callio_client::Emoji;
 use nsh_base::{ButtonElement, theme};
-use nsh_core::{Checked, prelude::*};
+use nsh_core::prelude::*;
 
 use super::tokens::Corners;
 
@@ -179,38 +179,6 @@ pub(crate) fn pad(
         .style_when(live, |s| s.outline(px(2.0)).outline_color(tokens::success))
         .child(drawing)
         .child(text(name).text_xs().number_of_lines(1))
-}
-
-/// One of a few things to choose from, with something `about` it. A ring marks the chosen
-/// one.
-pub(crate) fn option_pad(
-    drawing: impl IntoElement,
-    name: String,
-    about: impl IntoElement,
-    chosen: impl Fn() -> bool + Copy + 'static,
-    on_press: impl Fn() + 'static,
-) -> ButtonElement {
-    key(Variant::Secondary, 0.97, on_press)
-        .min_w(px(0.0))
-        .px_2()
-        .py_3()
-        .gap_1()
-        .corners(px(14.0))
-        .role(AccessibilityRole::Radio)
-        .accessibility_state(move || AccessibilityState {
-            checked: Some(if chosen() {
-                Checked::True
-            } else {
-                Checked::False
-            }),
-            ..AccessibilityState::default()
-        })
-        .style_when(chosen, |s| {
-            s.outline(px(2.0)).outline_color(move || theme().ring)
-        })
-        .child(drawing)
-        .child(text(name).text_xs().text_center().number_of_lines(2))
-        .child(about)
 }
 
 /// One of a board of emoji. A `held` one waits for whom it is thrown at.

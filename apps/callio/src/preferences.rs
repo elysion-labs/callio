@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 
-use callio_client::{AecMode, AudioSelection, Quality, Sounds, Suppressor, Talk, VoiceSettings};
+use callio_client::{
+    AecMode, AudioSelection, MusicQuality, Quality, Sounds, Suppressor, Talk, VoiceSettings,
+};
 use nsh_core::storage::Storage;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -27,6 +29,15 @@ pub(crate) enum Denoise {
     #[default]
     Light,
     Deep,
+}
+
+/// How good what the user plays to the room sounds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum ShareQuality {
+    Saving,
+    #[default]
+    High,
+    Best,
 }
 
 /// When the microphone is sent.
@@ -65,6 +76,7 @@ pub(crate) struct Preferences {
     pub(crate) listen_volume: u8,
     /// How loud the others get what the user plays, in percent.
     pub(crate) share_volume: u8,
+    pub(crate) share_quality: ShareQuality,
     /// The phone moves when something is pressed or happens.
     pub(crate) haptics: bool,
     pub(crate) talk: TalkMode,
@@ -92,6 +104,7 @@ impl Default for Preferences {
             effect_volume: 70,
             listen_volume: 70,
             share_volume: 100,
+            share_quality: ShareQuality::default(),
             haptics: true,
             talk: TalkMode::default(),
             sensitivity: 50,
@@ -154,6 +167,11 @@ impl Preferences {
             },
             music_volume: f32::from(self.listen_volume) / 100.0,
             share_volume: f32::from(self.share_volume) / 100.0,
+            share_quality: match self.share_quality {
+                ShareQuality::Saving => MusicQuality::Saving,
+                ShareQuality::High => MusicQuality::High,
+                ShareQuality::Best => MusicQuality::Best,
+            },
         }
     }
 }

@@ -77,6 +77,7 @@ fn top(session: Session, manages: Memo<bool>) -> impl IntoElement {
         None,
         move || session.server_name(),
         move || format!("{} 人", present()),
+        None,
         actions,
     )
 }

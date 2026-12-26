@@ -12,6 +12,8 @@ pub const MAX_FRAME: usize = 65_536;
 pub const MAX_NAME: usize = 8;
 /// Longest room name in characters.
 pub const MAX_ROOM_NAME: usize = 24;
+/// Most characters of the name of what someone plays.
+pub const MAX_TITLE: usize = 32;
 /// Shortest password in characters.
 pub const MIN_PASSWORD: usize = 8;
 /// Largest avatar in bytes. It fits in one frame.
@@ -209,7 +211,13 @@ pub enum ClientMessage {
     },
     /// Begins to play something to everyone in the room. One at a time may. Everyone is
     /// told by [`ServerMessage::Playing`].
-    StartPlaying,
+    ///
+    /// Whoever plays already sends it again when something else plays.
+    StartPlaying {
+        /// What plays, if it has a name for the others. The server cuts it to
+        /// [`MAX_TITLE`].
+        title: Option<String>,
+    },
     /// Ends what this client plays, or, for managers, what someone else plays.
     StopPlaying {
         /// Who plays, so that the next one is not stopped by mistake.
@@ -274,9 +282,9 @@ pub enum ServerMessage {
     PasswordChanged,
     /// The invites that still work, the newest first.
     Invites(Vec<OpenInvite>),
-    /// Who plays something to this client's room, by sender. Only for those who sent
+    /// Who plays something to this client's room. Only for those who sent
     /// [`ClientMessage::ListenTogether`].
-    Playing(Option<u32>),
+    Playing(Option<Player>),
 }
 
 /// What the server tells a client that signed in, each on a stream of its own that only
@@ -426,6 +434,17 @@ pub struct Presence {
     pub muted: bool,
     /// The sound is off.
     pub deafened: bool,
+}
+
+/// Someone who plays something to their room.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Player {
+    /// Their number on the server.
+    pub sender: u32,
+    /// What plays, if it has a name.
+    pub title: Option<String>,
+    /// Another number each time that they change what plays.
+    pub turn: u32,
 }
 
 /// A participant in a room.

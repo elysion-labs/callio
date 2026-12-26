@@ -8,8 +8,8 @@ use std::{
 
 use bytes::Bytes;
 use callio_proto::{
-    Account, ErrorCode, LinkStats, MAX_ROOM_NAME, Member, Person, Presence, Role, Room,
-    RoomSettings, ServerMessage, Token, VoiceFlags, VoicePacket,
+    Account, ErrorCode, LinkStats, MAX_ROOM_NAME, MAX_TITLE, Member, Person, Player, Presence,
+    Role, Room, RoomSettings, ServerMessage, Token, VoiceFlags, VoicePacket,
 };
 use quinn::Connection;
 use tokio::sync::mpsc;
@@ -51,7 +51,7 @@ struct Inner {
 struct Entry {
     settings: RoomSettings,
     /// Who plays something to the room.
-    player: Option<u32>,
+    player: Option<Player>,
     /// Accounts that a private room lets in.
     guests: HashSet<u32>,
 }
@@ -96,7 +96,7 @@ struct Listener {
     /// Wants to get what is played.
     hear: bool,
     /// The player it was told last.
-    told: Option<u32>,
+    told: Option<Player>,
 }
 
 struct Peer {
@@ -209,19 +209,20 @@ impl Inner {
     /// when that changed.
     fn tell_players(&mut self) {
         for (id, room) in &mut self.rooms {
-            let peer = room.player.and_then(|player| self.peers.get(&player));
+            let peer = room.player.as_ref();
+            let peer = peer.and_then(|player| self.peers.get(&player.sender));
             if peer.is_none_or(|peer| peer.room != Some(*id)) {
                 room.player = None;
             }
         }
         for peer in self.peers.values_mut() {
             let room = peer.room.and_then(|room| self.rooms.get(&room));
-            let player = room.and_then(|room| room.player);
+            let player = room.and_then(|room| room.player.as_ref());
             if let Some(listener) = &mut peer.listener
-                && listener.told != player
+                && listener.told.as_ref() != player
             {
-                listener.told = player;
-                peer.push(ServerMessage::Playing(player));
+                listener.told = player.cloned();
+                peer.push(ServerMessage::Playing(player.cloned()));
             }
         }
     }
@@ -578,7 +579,8 @@ impl State {
         let room = packet.header.room;
         let music = packet.header.flags.contains(VoiceFlags::MUSIC);
         let mut inner = self.lock();
-        let plays = inner.rooms.get(&room).and_then(|room| room.player) == Some(sender);
+        let player = inner.rooms.get(&room).and_then(|room| room.player.as_ref());
+        let plays = player.is_some_and(|player| player.sender == sender);
         let Some(peer) = inner.peers.get_mut(&sender) else {
             return;
         };
@@ -607,22 +609,39 @@ impl State {
     pub(crate) fn listen_together(&self, sender: u32, hear: bool) {
         let mut inner = self.lock();
         if let Some(peer) = inner.peers.get_mut(&sender) {
-            let told = peer.listener.as_ref().and_then(|listener| listener.told);
+            let told = peer
+                .listener
+                .as_ref()
+                .and_then(|listener| listener.told.clone());
             peer.listener = Some(Listener { hear, told });
         }
         inner.tell_players();
     }
 
-    /// Makes the sender the one who plays to their room.
-    pub(crate) fn start_playing(&self, sender: u32) -> Outcome<()> {
+    /// Makes the sender the one who plays to their room, or changes what they play.
+    pub(crate) fn start_playing(&self, sender: u32, title: Option<String>) -> Outcome<()> {
         let mut inner = self.lock();
-        let room = inner.peers.get(&sender).and_then(|peer| peer.room);
+        let peer = inner.peers.get_mut(&sender);
+        // The others hear every change, which nobody should make them hear all the time.
+        let (room, heard) = peer.map_or((None, false), |peer| (peer.room, peer.may_play()));
         let entry = room.and_then(|room| inner.rooms.get_mut(&room));
         let entry = entry.ok_or(ErrorCode::NoSuchRoom)?;
-        if entry.player.is_some_and(|player| player != sender) {
-            return Err(ErrorCode::AlreadyPlaying);
-        }
-        entry.player = Some(sender);
+        let turn = match &entry.player {
+            Some(player) if player.sender != sender => return Err(ErrorCode::AlreadyPlaying),
+            Some(player) => player.turn.wrapping_add(u32::from(heard)),
+            None => 0,
+        };
+        let title = title.and_then(|title| {
+            let title = title.chars().filter(|c| !c.is_control());
+            let title: String = title.take(MAX_TITLE).collect();
+            let title = title.trim();
+            (!title.is_empty()).then(|| title.to_owned())
+        });
+        entry.player = Some(Player {
+            sender,
+            title,
+            turn,
+        });
         inner.tell_players();
         Ok(())
     }
@@ -635,7 +654,10 @@ impl State {
         }
         let mut rooms = inner.rooms.values_mut();
         // They may have stopped just now.
-        if let Some(room) = rooms.find(|room| room.player == Some(player)) {
+        if let Some(room) = rooms.find(|room| {
+            let playing = room.player.as_ref();
+            playing.is_some_and(|playing| playing.sender == player)
+        }) {
             room.player = None;
         }
         inner.tell_players();

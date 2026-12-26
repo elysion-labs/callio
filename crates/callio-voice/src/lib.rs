@@ -20,7 +20,7 @@ pub use codec::{Channels, Quality};
 pub use denoise::Suppressor;
 pub use limiter::Limiter;
 pub use mixer::Mixer;
-pub use music::MusicEncoder;
+pub use music::{MusicEncoder, MusicQuality};
 pub use playout::Playout;
 pub use spectrum::{BANDS, Bands, Spectrum};
 

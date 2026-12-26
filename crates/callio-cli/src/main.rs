@@ -117,7 +117,12 @@ async fn main() -> anyhow::Result<()> {
                         let source = id.map_or(Source::Everything, |id| {
                             id.parse().map_or(Source::Output(id), Source::Program)
                         });
-                        client.command(Command::Play(source));
+                        let programs = backend.sources().map(|all| all.programs);
+                        let mut programs = programs.into_iter().flatten();
+                        let title = programs
+                            .find(|program| source == Source::Program(program.id))
+                            .map(|program| program.name);
+                        client.command(Command::Play { source, title });
                     }
                     "s" => {
                         let player = snapshots.borrow().player;

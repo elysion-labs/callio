@@ -183,7 +183,7 @@ mod tests {
 
     #[test]
     fn music_has_its_own_volume() {
-        let mut encoder = crate::MusicEncoder::new().unwrap();
+        let mut encoder = crate::MusicEncoder::new(crate::MusicQuality::High).unwrap();
         let mut mixer = Mixer::default();
         mixer.set_music(true);
         let mut out = [0.0; PLAYBACK_FRAME];

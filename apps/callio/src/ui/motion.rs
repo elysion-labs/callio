@@ -63,6 +63,19 @@ pub(crate) fn revolve<E: Element>(element: E) -> E {
     element.bind_motion(&motion().entering(spec))
 }
 
+/// Goes up and down without end, once in `time_ms`, like the level of a sound.
+pub(crate) fn sway<E: Element>(element: E, time_ms: f32) -> E {
+    if reduce_motion() {
+        return element;
+    }
+    let timing = KeyframeTiming::new(time_ms)
+        .easing(Easing::EaseInOut)
+        .infinite()
+        .frame_rate(30.0);
+    let spec = MotionSpec::new(timing).values(MotionChannel::ScaleY, [1.0, 0.4, 1.0]);
+    element.bind_motion(&motion().entering(spec))
+}
+
 /// Follows the `moves` once, evenly spread over `time_ms`, and stays where they end.
 pub(crate) fn act<E: Element>(
     element: E,

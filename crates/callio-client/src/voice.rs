@@ -399,17 +399,7 @@ impl Worker {
             }
             Command::Settings(settings) => self.change(settings),
             Command::Player(player) => self.set_player(player),
-            Command::Tapped(tap) => match MusicEncoder::new() {
-                Ok(encoder) => {
-                    self.playing = Some(Playing {
-                        tap,
-                        encoder,
-                        seq: 0,
-                        aloud: VecDeque::new(),
-                    });
-                }
-                Err(error) => warn!("could not play to the others: {error}"),
-            },
+            Command::Tapped(tap) => self.play_from(tap),
             Command::Watch(watching) => self.watching = watching,
             Command::Devices(Ok(devices)) => {
                 let mut changed = false;
@@ -434,6 +424,12 @@ impl Worker {
         let before = std::mem::replace(&mut self.settings, settings);
         self.mixer.set_master(settings.output_volume);
         self.mixer.set_music_volume(settings.music_volume);
+        if let Some(playing) = &mut self.playing
+            && before.share_quality != settings.share_quality
+            && let Err(error) = playing.encoder.set_quality(settings.share_quality)
+        {
+            warn!("could not change the quality of what plays: {error}");
+        }
         if settings.sounds.own && !before.sounds.own {
             self.play(Sound::On);
         }
@@ -744,6 +740,26 @@ impl Worker {
         self.mixer.set_music(player.is_some() && player != me);
         self.spectrum = Spectrum::default();
         self.bands.send_replace([0.0; BANDS]);
+    }
+
+    /// Plays `tap` to the room. For the others, something else is the same stream.
+    fn play_from(&mut self, tap: Tap) {
+        if let Some(playing) = &mut self.playing {
+            playing.tap = tap;
+            playing.aloud.clear();
+            return;
+        }
+        match MusicEncoder::new(self.settings.share_quality) {
+            Ok(encoder) => {
+                self.playing = Some(Playing {
+                    tap,
+                    encoder,
+                    seq: 0,
+                    aloud: VecDeque::new(),
+                });
+            }
+            Err(error) => warn!("could not play to the others: {error}"),
+        }
     }
 
     /// Sends what other programs play.

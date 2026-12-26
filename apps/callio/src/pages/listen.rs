@@ -8,13 +8,13 @@ use nsh_core::prelude::*;
 use super::dialogs::framed;
 use crate::{
     session::{Playable, Playables, Session},
-    ui::{self, Icon, Variant},
+    ui::{self, Icon, Variant, motion},
 };
 
 /// How often it looks which programs play something.
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
 const COLUMNS: u16 = 3;
-const ICON: f32 = 32.0;
+const ICON: f32 = 36.0;
 
 /// Who plays, as the dialog shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,9 +40,9 @@ pub(super) fn listen(session: Session) -> AnyElement {
     });
     let shown = computed(move || shown.get());
     dynamic(move || match shown.get() {
-        Shown::Nobody => choose(session),
-        Shown::Me => playing(session, "你正在播放".to_owned(), true),
-        Shown::Other(title) => playing(session, title, false),
+        Shown::Nobody => choose(session, false),
+        Shown::Me => choose(session, true),
+        Shown::Other(title) => hear(session, title),
     })
     .into_element()
 }
@@ -54,15 +54,21 @@ enum From {
     Outputs,
 }
 
-fn choose(session: Session) -> AnyElement {
+/// What to play. While the user `plays`, a press on something else changes to it at once.
+fn choose(session: Session, plays: bool) -> AnyElement {
     let found = signal(None::<Playables>);
     let look = move || {
         spawn(async move {
             let mut now = session.playables().await;
+            let current = untracked(|| session.source());
             found.with_untracked(|known| {
                 if let Some(known) = known {
                     keep_order(&mut now.programs, &known.programs);
                     keep_order(&mut now.outputs, &known.outputs);
+                } else {
+                    let is_other = |option: &Playable| Some(&option.source) != current.as_ref();
+                    now.programs.sort_by_key(is_other);
+                    now.outputs.sort_by_key(is_other);
                 }
             });
             if found.with_untracked(|known| known.as_ref() != Some(&now)) {
@@ -73,7 +79,10 @@ fn choose(session: Session) -> AnyElement {
     look();
     set_interval(LOOK_INTERVAL, look);
 
-    let from = signal(From::Programs);
+    let from = signal(match untracked(|| session.source()) {
+        Some(Source::Output(_)) => From::Outputs,
+        _ => From::Programs,
+    });
     let options = computed(move || {
         found.with(|found| {
             let found = found.as_ref()?;
@@ -83,10 +92,22 @@ fn choose(session: Session) -> AnyElement {
             })
         })
     });
+    let play = move |source: &Source| {
+        let playable = options.with_untracked(|options| {
+            let mut options = options.iter().flatten();
+            options.find(|option| option.source == *source).cloned()
+        });
+        if let Some(playable) = playable {
+            session.play(playable);
+        }
+    };
     let picked = signal(None::<Source>);
     // What is heard is most likely meant. Nothing else is chosen for the user, so that
     // nobody shares something by accident.
     let chosen = computed(move || {
+        if plays {
+            return session.source();
+        }
         options.with(|options| {
             let mut options = options.iter().flatten();
             let picked = picked.get();
@@ -96,43 +117,90 @@ fn choose(session: Session) -> AnyElement {
             option.map(|option| option.source.clone())
         })
     });
-    let board = view()
-        .role(AccessibilityRole::Radiogroup)
-        .label("播放哪里的声音")
-        .grid()
-        .grid_cols(COLUMNS)
-        .gap_2()
-        .children([each(
-            move || options.get().unwrap_or_default(),
-            |option: &Playable| option.source.clone(),
-            move |option, _| pad(option, chosen, move |source| picked.set(Some(source))),
-        )]);
-    let nothing = when(
-        move || options.with(|options| options.as_ref().is_some_and(Vec::is_empty)),
-        || ui::hint("先打开要播放的程序"),
-    );
-    let start = ui::button(Variant::Primary, "开始", move || {
-        if let Some(source) = chosen.get_untracked() {
-            session.play(source);
-        }
-    })
-    .disabled(move || chosen.with(Option::is_none));
+    let board = move || {
+        view()
+            .role(AccessibilityRole::Radiogroup)
+            .label("播放哪里的声音")
+            .grid()
+            .grid_cols(COLUMNS)
+            .gap_1()
+            .children([each(
+                move || options.get().unwrap_or_default(),
+                |option: &Playable| option.source.clone(),
+                move |option, _| {
+                    choice(option, chosen, move |source| {
+                        if !plays {
+                            picked.set(Some(source));
+                        } else if untracked(|| session.source()).as_ref() != Some(&source) {
+                            play(&source);
+                        }
+                    })
+                },
+            )])
+    };
+    let nothing = move || {
+        when(
+            move || options.with(|options| options.as_ref().is_some_and(Vec::is_empty)),
+            || {
+                view()
+                    .py_8()
+                    .items_center()
+                    .child(ui::hint("先打开要播放的程序"))
+            },
+        )
+    };
+    let bottom = if plays {
+        view()
+            .gap_4()
+            .child(ui::slider(
+                Icon::Speaker,
+                "发给大家的音量",
+                (0, 100, 5),
+                "%",
+                move || session.preferences(|p| p.share_volume),
+                move |volume| session.prefer(|p| p.share_volume = volume),
+            ))
+            .child(stop(session))
+    } else {
+        let start = ui::button(Variant::Primary, "开始", move || {
+            if let Some(source) = chosen.get_untracked() {
+                play(&source);
+                session.close();
+            }
+        });
+        view().child(start.disabled(move || chosen.with(Option::is_none)))
+    };
+    let title = if plays {
+        "你正在播放"
+    } else {
+        "一起听"
+    };
     // Only the board scrolls, however much there is to choose from.
-    let top = view()
+    view()
         .gap_4()
-        .flex_shrink_0()
-        .child(ui::modal_title("一起听", move || session.close()))
+        .flex_shrink(1.0)
+        .min_h(px(0.0))
+        .child(ui::modal_title(title, move || session.close()))
         .child(ui::segments(
             "播放哪里的声音",
             [(From::Programs, "程序"), (From::Outputs, "输出设备")],
             move || from.get(),
-            move |value| from.set(value),
-        ));
-    framed(
-        top,
-        view().child(board).child(nothing),
-        Some(start.into_element()),
-    )
+            move |value| {
+                motion::glide();
+                from.set(value);
+            },
+        ))
+        // Another tab starts at its top.
+        .child(dynamic(move || {
+            from.get();
+            ui::tray(motion::rise(
+                view().child(board()).child(nothing()),
+                4.0,
+                motion::BASE,
+            ))
+        }))
+        .child(bottom)
+        .into_element()
 }
 
 /// What starts or stops to sound stays where it is, so that nothing moves under the
@@ -145,7 +213,7 @@ fn keep_order(now: &mut [Playable], known: &[Playable]) {
     });
 }
 
-fn pad(
+fn choice(
     option: ReadSignal<Playable>,
     chosen: Memo<Option<Source>>,
     on_choose: impl Fn(Source) + 'static,
@@ -161,71 +229,55 @@ fn pad(
         None => {
             let shape = match source {
                 Source::Program(_) => Icon::Listen,
+                Source::Output(_) if is_worn(&name) => Icon::Hear,
                 Source::Output(_) | Source::Everything => Icon::Speaker,
             };
             ui::icon(shape, ICON).into_element()
         }
     };
     let sounds = move || option.with(|option| option.sounds);
-    let about = text(move || {
-        if sounds() {
-            "正在出声"
-        } else {
-            "没有声音"
-        }
-    })
-    .text_xs()
-    .number_of_lines(1)
-    .text_color(move || if sounds() { ui::success() } else { ui::muted() });
     let is_chosen = computed({
         let source = source.clone();
         move || chosen.with(|chosen| chosen.as_ref() == Some(&source))
     });
-    ui::option_pad(
+    ui::tray_option(
         drawing,
         name,
-        about,
+        sounds,
         move || is_chosen.get(),
         move || on_choose(source.clone()),
     )
 }
 
-/// How loud it is, and the end of it for those who may.
-fn playing(session: Session, title: String, mine: bool) -> AnyElement {
-    let volume = if mine {
-        ui::slider(
-            Icon::Speaker,
-            "发给大家的音量",
-            (0, 100, 5),
-            "%",
-            move || session.preferences(|p| p.share_volume),
-            move |volume| session.prefer(|p| p.share_volume = volume),
-        )
-        .into_element()
-    } else {
-        ui::slider(
-            Icon::Speaker,
-            "音量",
-            (0, 100, 5),
-            "%",
-            move || session.preferences(|p| p.listen_volume),
-            move |volume| session.prefer(|p| p.listen_volume = volume),
-        )
-        .into_element()
-    };
-    let stop = when(
-        move || mine || session.role().manages(),
-        move || {
-            ui::button(Variant::Danger, "停止播放", move || {
-                session.stop_playing()
-            })
-        },
+/// Whether an output is worn on the head, as far as its name tells.
+fn is_worn(name: &str) -> bool {
+    let name = name.to_lowercase();
+    ["耳机", "耳麦", "headphone", "headset", "earphone"]
+        .iter()
+        .any(|word| name.contains(word))
+}
+
+/// How loud the user hears what someone else plays, and the end of it for managers.
+fn hear(session: Session, title: String) -> AnyElement {
+    let volume = ui::slider(
+        Icon::Speaker,
+        "音量",
+        (0, 100, 5),
+        "%",
+        move || session.preferences(|p| p.listen_volume),
+        move |volume| session.prefer(|p| p.listen_volume = volume),
     );
     framed(
         ui::modal_title(title, move || session.close()),
         view().child(volume),
-        Some(stop.into_element()),
+        Some(when(move || session.role().manages(), move || stop(session)).into_element()),
     )
+}
+
+fn stop(session: Session) -> impl IntoElement {
+    ui::button(Variant::Danger, "停止播放", move || {
+        session.stop_playing()
+    })
 }
 
 #[cfg(test)]

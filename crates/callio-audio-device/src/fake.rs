@@ -193,7 +193,13 @@ impl AudioBackend for FakeBackend {
         })
     }
 
-    fn listen(&self, _: Source) -> Result<Tap, AudioError> {
+    fn listen(&self, source: Source) -> Result<Tap, AudioError> {
+        // Like the list says.
+        let loudness = if source == Source::Program(2) {
+            0.0
+        } else {
+            0.3
+        };
         let ended = Arc::clone(&self.ended);
         if ended.load(Ordering::Relaxed) {
             return Err(AudioError("the program is gone".to_owned()));
@@ -208,8 +214,8 @@ impl AudioBackend for FakeBackend {
             while !stopped.load(Ordering::Relaxed) && !ended.load(Ordering::Relaxed) {
                 if program.slots() >= TICK_SAMPLES * 2 {
                     for _ in 0..TICK_SAMPLES {
-                        let _ = program.push(0.3 * phase.sin());
-                        let _ = program.push(0.3 * phase.sin());
+                        let _ = program.push(loudness * phase.sin());
+                        let _ = program.push(loudness * phase.sin());
                         phase = (phase + step) % TAU;
                     }
                 }

@@ -188,6 +188,8 @@ pub(crate) struct Session {
     bands: Signal<Bands>,
     /// This device can play to the room.
     can_play: Signal<bool>,
+    /// What the user plays to the room, or did last.
+    source: Signal<Option<Source>>,
     /// The end of what the user plays needs no message.
     ends_playing: Stored<bool>,
     preferences: Signal<Preferences>,
@@ -247,6 +249,7 @@ impl Session {
             meter: signal(Meter::default()),
             bands: signal([0.0; BANDS]),
             can_play: signal(false),
+            source: signal(None),
             ends_playing: stored(false),
             preferences: signal(Preferences::load()),
             people: signal(load_people()),
@@ -517,13 +520,15 @@ impl Session {
         self.snapshot(|s| s.player.is_some() && s.player == s.me)
     }
 
-    /// Says who plays to the room.
+    /// Says who plays to the room, and what.
     pub(crate) fn who_plays(&self) -> Option<String> {
+        let title = self.snapshot(|s| s.title.clone());
+        let title = title.map_or_else(String::new, |title| format!(" {title}"));
         if self.plays_to_room() {
-            return Some("你正在播放".to_owned());
+            return Some(format!("你正在播放{title}"));
         }
         let player = self.person(self.player()?)?;
-        Some(format!("{} 正在播放", player.account.name))
+        Some(format!("{} 正在播放{title}", player.account.name))
     }
 
     /// Whether the user can play to the room from this device.
@@ -929,9 +934,18 @@ impl Session {
         }
     }
 
-    pub(crate) fn play(&self, source: Source) {
-        self.command(Command::Play(source));
-        self.close();
+    /// What the user plays to the room.
+    pub(crate) fn source(&self) -> Option<Source> {
+        self.source.get().filter(|_| self.plays_to_room())
+    }
+
+    /// Plays something to the room, or something else than before.
+    pub(crate) fn play(&self, playable: Playable) {
+        let Playable { source, name, .. } = playable;
+        self.source.set(Some(source.clone()));
+        // The names of the user's devices say nothing to the others.
+        let title = matches!(source, Source::Program(_)).then_some(name);
+        self.command(Command::Play { source, title });
     }
 
     /// Stops what the user or, for a manager, someone else plays.
@@ -939,6 +953,7 @@ impl Session {
         if let Some(player) = untracked(|| self.player()) {
             self.ends_playing.replace(true);
             self.command(Command::StopPlaying(player));
+            feel(Feel::Strong);
         }
         self.close();
     }
@@ -1524,6 +1539,9 @@ impl Session {
         let played = |s: &Snapshot| s.player.is_some() && s.player == s.me;
         if problem == Some(Problem::NoSource) || (played(&next) && !played(&last)) {
             self.ends_playing.replace(problem.is_some());
+        }
+        if played(&next) && !played(&last) {
+            feel(Feel::Done);
         }
         let stopped = played(&last)
             && !played(&next)
