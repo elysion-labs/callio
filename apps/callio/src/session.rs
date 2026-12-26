@@ -1594,7 +1594,7 @@ impl Session {
                         "当前密码不对"
                     }
                     Problem::Refused(code) => refusal(code),
-                    Problem::NoSource => "没有录到声音，那个程序可能已经关闭",
+                    Problem::NoSource => "播放停止了，那个程序或设备已经不在",
                     Problem::Offline => "没有连接到服务器，请稍后再试",
                 },
             );

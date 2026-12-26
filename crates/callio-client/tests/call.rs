@@ -1025,12 +1025,16 @@ async fn one_plays_and_the_others_set_how_loud_they_hear_it() {
     until_level(&audio[0], "music once more", LOUD).await;
     audio[1].end_programs();
     until(&owner, "the program ended", |s| s.player.is_none()).await;
+    let no_source = |s: &Snapshot| {
+        let problem = s.problem.as_ref();
+        problem.map_or(0, |p| {
+            assert_eq!(p.value, Problem::NoSource);
+            p.number
+        })
+    };
+    let told = no_source(&bob.subscribe().borrow());
+    assert!(told > 0, "the user learns why it stopped");
     bob.command(Command::Play(Source::Program(1)));
-    until(&bob, "nothing to play", |s| {
-        s.problem
-            .as_ref()
-            .is_some_and(|p| p.value == Problem::NoSource)
-    })
-    .await;
+    until(&bob, "nothing to play", |s| no_source(s) > told).await;
     until(&owner, "stays free", |s| s.player.is_none()).await;
 }

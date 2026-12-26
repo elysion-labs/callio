@@ -305,7 +305,8 @@ pub enum Problem {
     Refused(ErrorCode),
     /// There is no connection.
     Offline,
-    /// This device does not give the sound that [`Command::Play`] asked for.
+    /// This device does not give the sound that [`Command::Play`] asked for, or not any
+    /// more.
     NoSource,
 }
 

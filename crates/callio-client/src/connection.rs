@@ -511,7 +511,9 @@ impl Connector {
                 }
                 Request::StopPlaying(_) => continue,
                 Request::SourceEnded => {
-                    self.source.replace(None);
+                    if self.source.replace(None).is_some() {
+                        self.report(Problem::NoSource);
+                    }
                     ClientMessage::StopPlaying { sender: session.me }
                 }
                 Request::Send(message) => message,
