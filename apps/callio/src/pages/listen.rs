@@ -117,18 +117,20 @@ fn choose(session: Session) -> AnyElement {
         }
     })
     .disabled(move || chosen.with(Option::is_none));
+    // Only the board scrolls, however much there is to choose from.
+    let top = view()
+        .gap_4()
+        .flex_shrink_0()
+        .child(ui::modal_title("一起听", move || session.close()))
+        .child(ui::segments(
+            "播放哪里的声音",
+            [(From::Programs, "程序"), (From::Outputs, "输出设备")],
+            move || from.get(),
+            move |value| from.set(value),
+        ));
     framed(
-        ui::modal_title("一起听", move || session.close()),
-        view()
-            .gap_4()
-            .child(ui::segments(
-                "播放哪里的声音",
-                [(From::Programs, "程序"), (From::Outputs, "输出设备")],
-                move || from.get(),
-                move |value| from.set(value),
-            ))
-            .child(board)
-            .child(nothing),
+        top,
+        view().child(board).child(nothing),
         Some(start.into_element()),
     )
 }
