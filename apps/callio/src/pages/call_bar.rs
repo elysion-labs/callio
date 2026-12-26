@@ -28,6 +28,9 @@ struct Sizes {
     /// The row that says who plays, and its icon.
     row: f32,
     disc: f32,
+    /// Of the text in that row, however long it is, so that the waves always have the
+    /// same room.
+    who: f32,
 }
 
 impl Sizes {
@@ -43,6 +46,7 @@ impl Sizes {
                 padding: 8.0,
                 row: 26.0,
                 disc: 24.0,
+                who: 132.0,
             }
         } else {
             Self::on_phone(window().width.0)
@@ -60,6 +64,7 @@ impl Sizes {
             padding,
             row: 30.0,
             disc: 26.0,
+            who: 144.0,
         }
     }
 
@@ -200,11 +205,11 @@ fn playing(session: Session, inside: Memo<bool>) -> impl IntoElement {
                 ui::marquee(who, 1, |who| {
                     who.text_size(px(if is_desktop() { 12.0 } else { 13.0 }))
                 })
-                .flex_shrink(1.0)
+                .flex_shrink_0()
+                .w(px(sizes.who))
                 .mr_1(),
             );
-        // A long name leaves some of it.
-        let waves = view().flex_1().min_w(px(40.0));
+        let waves = view().flex_1().min_w(px(0.0));
         let waves = if reduce_motion() {
             waves
         } else {

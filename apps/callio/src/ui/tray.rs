@@ -28,8 +28,7 @@ pub(crate) fn tray(content: View) -> View {
         )
 }
 
-/// One of the things in a [`tray`]. While it is `heard`, small bars beside its drawing
-/// say so.
+/// One of the things in a [`tray`]. Screen readers say whether it is `heard`.
 pub(crate) fn tray_option(
     drawing: impl IntoElement,
     name: String,
@@ -49,26 +48,6 @@ pub(crate) fn tray_option(
         })
     })
     .w_full();
-    let bars = when(heard, || {
-        let bars = [(8.0, 700.0), (12.0, 900.0), (6.0, 1_100.0)].map(|(height, time)| {
-            let bar = view()
-                .w(px(3.0))
-                .h(px(height))
-                .rounded_full()
-                .bg(tokens::success);
-            motion::sway(bar, time)
-        });
-        view()
-            .absolute()
-            .top(px(2.0))
-            .left(relative(1.0))
-            .ml_1()
-            .flex_row()
-            .h(px(12.0))
-            .items_center()
-            .gap_0p5()
-            .children(bars)
-    });
     let animated = !reduce_motion();
     // It comes forward when it is chosen.
     let drawing = motion::smooth(
@@ -120,7 +99,7 @@ pub(crate) fn tray_option(
         .style_when(chosen, |s| {
             s.bg(move || theme().secondary).shadow(tokens::raised())
         })
-        .child(view().child(drawing).child(bars))
+        .child(drawing)
         .child(name);
     motion::smooth(button, motion::FAST)
 }
