@@ -119,6 +119,15 @@ fn devices(session: Session) -> View {
         ))
         .child(chime_button(session))
         .child((!is_desktop()).then(background_calls))
+        .child(is_desktop().then(|| {
+            ui::switch(
+                Icon::Background,
+                "关闭后留在托盘",
+                "关掉窗口也不断线，从托盘图标打开或退出",
+                move || session.preferences(|p| p.tray),
+                move |on| session.prefer(|p| p.tray = on),
+            )
+        }))
 }
 
 /// Shows while the phone may cut off a call to save power.

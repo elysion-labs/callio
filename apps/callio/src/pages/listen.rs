@@ -63,6 +63,9 @@ enum From {
 fn choose(session: Session, plays: bool) -> AnyElement {
     let found = signal(None::<Playables>);
     let look = move || {
+        if session.window_hidden.get_untracked() {
+            return;
+        }
         spawn(async move {
             let mut now = session.playables().await;
             let current = untracked(|| session.source());

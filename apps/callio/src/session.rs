@@ -196,7 +196,7 @@ pub(crate) struct Session {
     source: Signal<Option<Source>>,
     /// The end of what the user plays needs no message.
     ends_playing: Stored<bool>,
-    preferences: Signal<Preferences>,
+    pub(crate) preferences: Signal<Preferences>,
     people: Signal<People>,
     page: Signal<Page>,
     /// Stays set while the dialog closes, so its content does not vanish first.
@@ -220,6 +220,8 @@ pub(crate) struct Session {
     toasts: Stored<u64>,
     /// Whether the user was muted before turning the sound off.
     was_muted: Stored<bool>,
+    /// The window is closed, and only the icon beside the clock is left.
+    pub(crate) window_hidden: Signal<bool>,
     /// An invite to a private room was sent. Its answer has a number over this.
     opening: Signal<Option<u64>>,
     /// The same for a new invite and for a new password. One at a time, so that nobody
@@ -277,6 +279,7 @@ impl Session {
             toast_leaving: signal(false),
             toasts: stored(0),
             was_muted: stored(false),
+            window_hidden: signal(false),
             opening: signal(None),
             inviting: stored(None),
             resetting: stored(None),
@@ -358,6 +361,9 @@ impl Session {
     /// sounds can be tried.
     fn follow_settings(self) {
         let needed = computed(move || {
+            if self.window_hidden.get() {
+                return (false, false);
+            }
             if self.page.get() == Page::CheckSound {
                 return (true, false);
             }
@@ -394,6 +400,9 @@ impl Session {
             self.can_play.set(can_play.unwrap_or_default());
         });
         let watched = computed(move || {
+            if self.window_hidden.get() {
+                return false;
+            }
             self.page.get() == Page::Room && self.player().is_some() && !reduce_motion()
         });
         effect(move || {

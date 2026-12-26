@@ -20,7 +20,8 @@ use callio_server::{Options, Server, Store};
 use callio_transport::{Link, ServerIdentity};
 use image::{DynamicImage, ImageFormat, RgbImage};
 use nsh_core::{
-    Checked, ImageData,
+    Checked, EventKind, EventPayload, ImageData, PayloadValue, ROOT_ID,
+    desktop::{DesktopCommand, MenuItem, Tray},
     picker::PickedFile,
     platform::{Idiom, Os},
     prelude::*,
@@ -1083,4 +1084,110 @@ fn a_card_shows_only_who_is_there() {
             .unwrap();
         friend.command(Command::Join(1));
     }
+}
+
+/// The app in a window of its own.
+fn start_in_a_window(storage: Vec<(String, String)>) -> Headless {
+    let mut config = config(storage);
+    config.environment.os = Os::Windows;
+    config.environment.idiom = Idiom::Desktop;
+    Headless::start(config).unwrap()
+}
+
+/// The icon beside the clock, as the app set it last.
+fn tray(app: &Headless) -> Option<Tray> {
+    let mut commands = app.screen().commands().iter().rev();
+    commands.find_map(|(_, command)| match command {
+        nsh_core::Command::Desktop(command) => match &**command {
+            DesktopCommand::SetTray(tray) => Some(tray.clone()),
+            _ => None,
+        },
+        _ => None,
+    })?
+}
+
+/// What the system reports when an item of the icon's menu or the icon is chosen.
+fn choose(app: &mut Headless, id: u32) {
+    let id = EventPayload::Map(vec![("id", PayloadValue::Number(f64::from(id)))]);
+    let control = app.engine().control();
+    control.dispatch_event(ROOT_ID, EventKind::Menu, id);
+}
+
+fn choose_in_tray(app: &mut Headless, label: &str) {
+    let menu = tray(app).unwrap().menu;
+    let id = menu.iter().find_map(|item| match item {
+        MenuItem::Action(action) if action.label == label => Some(action.id),
+        _ => None,
+    });
+    choose(app, id.unwrap_or_else(|| panic!("no {label} in {menu:?}")));
+}
+
+fn until_tray(app: &mut Headless, tooltip: &str) {
+    let end = std::time::Instant::now() + WAIT;
+    while tray(app).is_none_or(|tray| tray.tooltip != tooltip) {
+        assert!(std::time::Instant::now() < end, "{:?}", tray(app));
+        std::thread::sleep(Duration::from_millis(20));
+        app.catch_up();
+    }
+}
+
+fn until_shown(app: &mut Headless, shown: bool) {
+    let end = std::time::Instant::now() + WAIT;
+    while app.window_state("main").unwrap().unwrap().visible != shown {
+        assert!(std::time::Instant::now() < end, "visible is not {shown}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_call_goes_on_beside_the_clock() {
+    let server = TestServer::start();
+    let friend = server.friend("小红", &server.setup_code, 0.0);
+    friend.command(Command::Join(1));
+    let mut app = start_in_a_window(server.signed_in(server.register("小明", "")));
+    app.wait_for_within("text:大厅", WAIT).unwrap();
+    until_tray(&mut app, "Callio");
+    app.press("text:大厅").unwrap();
+    until_tray(&mut app, "Callio · 大厅");
+
+    app.press_window_close("main").unwrap();
+    until_shown(&mut app, false);
+    assert!(!app.quit());
+    choose_in_tray(&mut app, "麦克风");
+    server.until(&friend, "muted from the tray", |s| {
+        let mut members = s.rooms.iter().flat_map(|room| &room.members);
+        members.any(|m| m.account.name == "小明" && m.presence.muted)
+    });
+    until_tray(&mut app, "Callio · 大厅 · 麦克风已关");
+
+    let click = tray(&app).unwrap().click;
+    choose(&mut app, click);
+    until_shown(&mut app, true);
+    app.wait_for("text:小红").unwrap();
+    app.press_window_close("main").unwrap();
+    until_shown(&mut app, false);
+    app.reopen().unwrap();
+    until_shown(&mut app, true);
+
+    choose_in_tray(&mut app, "离开“大厅”");
+    until_tray(&mut app, "Callio");
+    app.press_window_close("main").unwrap();
+    choose_in_tray(&mut app, "退出");
+    let end = std::time::Instant::now() + WAIT;
+    while !app.quit() {
+        assert!(std::time::Instant::now() < end, "it does not quit");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn without_the_tray_closing_the_window_quits() {
+    let mut app = start_in_a_window(vec![(
+        "preferences".to_owned(),
+        r#"{"tray":false}"#.to_owned(),
+    )]);
+    app.wait_for("text:和朋友开口就聊").unwrap();
+    assert!(tray(&app).is_none());
+    app.press_window_close("main").unwrap();
+    assert!(app.quit());
 }
