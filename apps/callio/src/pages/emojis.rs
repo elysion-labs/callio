@@ -1,11 +1,13 @@
 //! The emoji that people in a room show each other and throw at each other.
 
+use std::cell::Cell;
+
 use callio_client::Emoji;
-use nsh_core::prelude::*;
+use nsh_core::{PointerEvents, prelude::*};
 
 use crate::{
     session::{Session, Shelf},
-    ui,
+    ui::{self, motion},
 };
 
 /// Marks a drag of the emoji that the user holds.
@@ -60,53 +62,83 @@ pub(crate) fn name(emoji: Emoji) -> &'static str {
     }
 }
 
+/// Between two emoji, which lie flat.
+const GAP: f32 = 2.0;
+/// Both kinds are as tall, so that nothing moves when the other one shows.
+const BOARD: f32 = 210.0;
+/// How far the other kind comes from the side of its tab.
+const WAY: f32 = 32.0;
+
 /// It closes with the choice, so that nothing covers the avatars where the emoji go.
-pub(super) fn board(session: Session) -> View {
+pub(super) fn emojis(session: Session) -> AnyElement {
     let shelf = move || session.shelf.get();
+    let shown = Cell::new(None);
+    let board = dynamic(move || {
+        let now = shelf();
+        let board = rows(now, move |emoji| option(session, emoji).into_element());
+        let before = shown.replace(Some(now)).filter(|&before| before != now);
+        // The dialog brings the first one.
+        let Some(before) = before.filter(|_| !reduce_motion()) else {
+            return view().child(board);
+        };
+        let way = if now == Shelf::Throw { WAY } else { -WAY };
+        let leaving = rows(before, |emoji| {
+            ui::tray_emoji_still(emoji, name(emoji), emoji.hits()).into_element()
+        });
+        let leaving = leaving
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .pointer_events(PointerEvents::None)
+            .accessibility_elements_hidden(true);
+        view()
+            .child(motion::slide_away(leaving, -way))
+            .child(motion::slide(board, way))
+    });
     view()
+        .gap_4()
+        .flex_shrink(1.0)
+        .min_h(px(0.0))
+        .child(ui::modal_title("表情", move || session.close()))
         .child(ui::segments(
             "表情的种类",
             [(Shelf::Show, "表情"), (Shelf::Throw, "互动")],
             shelf,
             move |chosen| session.shelf.set(chosen),
         ))
-        .child(dynamic(move || match shelf() {
-            Shelf::Show => rows(session, false, 7),
-            Shelf::Throw => rows(session, true, 5),
-        }))
+        .child(ui::tray(view().child(board)))
+        .into_element()
 }
 
 /// Those that hit have their names, and are taken in hand. The others go up from the
 /// user's own avatar.
-fn rows(session: Session, hits: bool, columns: usize) -> View {
-    // Seven keys in a row need the room on a phone.
-    let gap = move || {
-        px(if window().width < px(440.0) {
-            8.0
-        } else {
-            12.0
-        })
+fn option(session: Session, emoji: Emoji) -> impl IntoElement {
+    ui::tray_emoji(
+        emoji,
+        name(emoji),
+        emoji.hits(),
+        move || session.in_hand() == Some(emoji),
+        move || {
+            if emoji.hits() {
+                session.take(emoji);
+            } else {
+                session.send_emoji(emoji);
+            }
+        },
+    )
+}
+
+fn rows(shelf: Shelf, cell: impl Fn(Emoji) -> AnyElement) -> View {
+    let (hits, columns) = match shelf {
+        Shelf::Show => (false, 7),
+        Shelf::Throw => (true, 5),
     };
     let emojis = Emoji::ALL.into_iter().filter(|emoji| emoji.hits() == hits);
     let emojis: Vec<_> = emojis.collect();
     let rows = emojis.chunks(columns).map(|row| {
-        let keys = row.iter().map(|&emoji| {
-            let key = ui::emoji_key(
-                emoji,
-                name(emoji),
-                hits,
-                move || session.in_hand() == Some(emoji),
-                move || {
-                    if hits {
-                        session.take(emoji);
-                    } else {
-                        session.send_emoji(emoji);
-                    }
-                },
-            );
-            view().flex_1().min_w(px(0.0)).child(key)
-        });
-        view().flex_row().gap(gap).children(keys)
+        let cells = row.iter().map(|&emoji| cell(emoji));
+        view().flex_row().flex_1().gap(px(GAP)).children(cells)
     });
-    view().gap(gap).children(rows)
+    view().h(px(BOARD)).gap(px(GAP)).children(rows)
 }

@@ -156,7 +156,9 @@ fn notices(session: Session) -> impl IntoElement {
     when(
         move || lines.with(|lines| !lines.is_empty()),
         move || {
-            view().px_4().pb_2().gap_2().child(each(
+            // The page below begins with a space of 16. Above it, the row of the title has
+            // some of its own.
+            view().px_4().pt_1p5().gap_2().child(each(
                 lines,
                 |(tone, message)| (*tone as u8, message.clone()),
                 |line, _| {

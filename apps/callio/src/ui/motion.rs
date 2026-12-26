@@ -43,6 +43,24 @@ pub(crate) fn rise<E: Element>(element: E, distance: f32, duration_ms: f32) -> E
     )
 }
 
+/// Comes in from `distance` points at the right while fading in, or at the left if it is
+/// negative.
+pub(crate) fn slide<E: Element>(element: E, distance: f32) -> E {
+    let channel = MotionChannel::TranslateX;
+    enter(element, channel, distance, 0.0, BASE, 0.0)
+}
+
+/// Goes `distance` points to the right while fading out, or to the left if it is negative.
+/// It stays there, unseen.
+pub(crate) fn slide_away<E: Element>(element: E, distance: f32) -> E {
+    let mut timing = KeyframeTiming::new(FAST);
+    timing.easing = Easing::EaseOut;
+    let spec = MotionSpec::new(timing)
+        .values(MotionChannel::Opacity, [1.0, 0.0])
+        .values(MotionChannel::TranslateX, [0.0, distance]);
+    element.bind_motion(&motion().entering(spec))
+}
+
 /// Rises as the one at `index` among several.
 pub(crate) fn wave<E: Element>(element: E, index: usize) -> E {
     #[expect(clippy::cast_precision_loss, reason = "at most the wave's length")]
