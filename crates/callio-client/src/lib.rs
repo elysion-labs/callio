@@ -556,10 +556,19 @@ impl Client {
                 self.tell(voice::Command::Settings(settings));
                 self.ask(Request::Hear(settings.music_volume > 0.0));
             }
-            Command::Play { source, title } => self.ask(Request::Play(Wish { source, title })),
+            Command::Play { source, title } => {
+                let room = self.snapshot.borrow().room;
+                self.ask(Request::Play(Wish { source, title }, room));
+            }
             Command::StopPlaying(sender) => self.ask(Request::StopPlaying(sender)),
             Command::SetWatching(on) => self.tell(voice::Command::Watch(on)),
-            Command::Join(room) => self.ask(Request::Join(room)),
+            Command::Join(room) => {
+                if !self.requests.is_closed() {
+                    // At once, so that what the user plays next is meant for that room.
+                    connection::go_to(&self.shared, room);
+                }
+                self.ask(Request::Join(room));
+            }
             Command::Leave => self.ask(Request::Leave),
             Command::SetAvatar(image) => self.ask(Request::SetAvatar(image)),
             Command::CreateRoom(settings) => self.send(ClientMessage::CreateRoom(settings)),

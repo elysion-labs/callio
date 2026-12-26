@@ -1062,10 +1062,7 @@ async fn the_last_wish_counts() {
     .await;
     sleep(Duration::from_millis(500)).await;
     let title = owner.subscribe().borrow().title.clone();
-    assert!(
-        title.is_none_or(|title| title == "other"),
-        "the old one went on"
-    );
+    assert_ne!(title.as_deref(), Some("other"), "it was for the den");
     bob.command(titled(1, "last"));
     until(&owner, "it can begin again", shows("last")).await;
     until_level(&audio[0], "music", LOUD).await;
@@ -1096,10 +1093,12 @@ async fn what_plays_does_not_follow_into_another_room() {
     // The server is gone when bob goes to the other room, but he does not know yet.
     server.crash();
     bob.command(Command::Join(den));
-    until(&bob, "on his way", |s| {
-        s.room == Some(den) && s.connection == ConnectionState::Online
-    })
-    .await;
+    {
+        let bob = bob.subscribe();
+        let bob = bob.borrow();
+        assert_eq!(bob.room, Some(den), "it shows at once");
+        assert_eq!(bob.connection, ConnectionState::Online);
+    }
     until(&bob, "lost", |s| s.connection != ConnectionState::Online).await;
     server.resume();
     until(&bob, "in the den", |s| s.joined && s.room == Some(den)).await;

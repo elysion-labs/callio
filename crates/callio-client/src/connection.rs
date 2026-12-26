@@ -55,7 +55,8 @@ pub(crate) enum Request {
     SetAvatar(Option<Vec<u8>>),
     /// Whether to get what others play.
     Hear(bool),
-    Play(Wish),
+    /// With the room that the user saw then.
+    Play(Wish, Option<u32>),
     StopPlaying(u32),
     /// What this client plays ended by itself. With the number of its [`Tap`].
     SourceEnded(u64),
@@ -179,6 +180,11 @@ impl Session {
     fn unlink(&self) {
         self.linked.set(None);
         self.speakers.take();
+        // The server may never answer what was asked for there.
+        self.asked_to_play.set(false);
+        self.failed_to_play.set(false);
+        self.stopping.set(false);
+        self.told.replace(None);
     }
 
     fn start(&self, transfer: impl Future<Output = Transfer> + Send + 'static) {
@@ -330,7 +336,7 @@ impl Connector {
                     }
                 }
                 Request::Muted(_) | Request::Deafened(_) => self.remember(&request),
-                Request::SetAvatar(_) | Request::Play(_) | Request::Send(_) => {
+                Request::SetAvatar(_) | Request::Play(..) | Request::Send(_) => {
                     self.report(Problem::Offline)
                 }
             }
@@ -357,13 +363,7 @@ impl Connector {
 
     fn want(&self, room: u32) {
         self.wanted.set(Some(room));
-        update(&self.shared, |s| {
-            if s.room != Some(room) {
-                s.room = Some(room);
-                s.joined = false;
-                s.links.clear();
-            }
-        });
+        go_to(&self.shared, room);
     }
 
     fn left(&self) {
@@ -560,7 +560,10 @@ impl Connector {
                     self.hears.set(hears);
                     continue;
                 }
-                Request::Play(wish) => {
+                // It must not play where the user did not ask for it, such as in the last
+                // room when the next one was full.
+                Request::Play(_, room) if room != self.wanted.get() => continue,
+                Request::Play(wish, _) => {
                     self.wish(Some(wish));
                     // It may play already and only change what it plays.
                     self.tap(session);
@@ -812,7 +815,12 @@ impl Connector {
             ServerMessage::Error { code } => {
                 if code == ErrorCode::AlreadyPlaying {
                     session.asked_to_play.set(false);
-                    session.stopping.set(false);
+                    if session.stopping.take() {
+                        // The user stopped that already, and may want something new.
+                        session.told.replace(None);
+                        session.changed.notify_one();
+                        return;
+                    }
                     self.wish(None);
                 }
                 if let Some(Some(target)) = session.moving.get()
@@ -1039,6 +1047,17 @@ impl Connector {
             }
         }
     }
+}
+
+/// Shows the room that the user wants to be in.
+pub(crate) fn go_to(shared: &Shared, room: u32) {
+    update(shared, |s| {
+        if s.room != Some(room) {
+            s.room = Some(room);
+            s.joined = false;
+            s.links.clear();
+        }
+    });
 }
 
 /// Whether a refusal may pass by itself.
