@@ -98,6 +98,12 @@ pub(crate) enum Command {
         sender: u32,
         samples: Vec<f32>,
     },
+    /// Tells the user what happens to the music. As loud as they want to hear `user`,
+    /// who may have left.
+    Cue {
+        user: Option<u32>,
+        samples: Vec<f32>,
+    },
     AddSpeaker {
         sender: u32,
         user: u32,
@@ -116,12 +122,22 @@ pub(crate) enum Command {
     Settings(VoiceSettings),
     /// Who plays something to the room, by sender.
     Player(Option<u32>),
-    /// What this client plays.
-    Tapped(Tap),
+    /// What this client plays. The number comes back with its end.
+    Tapped {
+        number: u64,
+        tap: Tap,
+    },
     /// Measures what is played.
     Watch(bool),
     Devices(Result<DeviceList, AudioError>),
     Stop,
+}
+
+/// Drops it elsewhere: that waits for the thread that records, and the call must not.
+fn retire(tap: Option<Tap>) {
+    if let Some(tap) = tap {
+        thread::spawn(move || drop(tap));
+    }
 }
 
 /// Reports the devices every second until the worker is gone.
@@ -165,7 +181,9 @@ struct Microphone {
 
 /// What this client plays to the room.
 struct Playing {
-    tap: Tap,
+    /// None once it ended, until something else comes or the server agrees.
+    tap: Option<Tap>,
+    number: u64,
     encoder: MusicEncoder,
     seq: u32,
     /// What comes out of the speakers besides the call, for the echo canceller.
@@ -354,6 +372,11 @@ impl Worker {
             }
             Command::Play(sound) => self.play(sound),
             Command::Effect { sender, samples } => self.play_effect(sender, samples),
+            Command::Cue { user, samples } => {
+                if self.link.is_some() {
+                    self.play_of(user, samples);
+                }
+            }
             Command::AddSpeaker { sender, user } => {
                 self.mixer.add(sender);
                 self.speakers.insert(sender, user);
@@ -399,7 +422,7 @@ impl Worker {
             }
             Command::Settings(settings) => self.change(settings),
             Command::Player(player) => self.set_player(player),
-            Command::Tapped(tap) => self.play_from(tap),
+            Command::Tapped { number, tap } => self.play_from(number, tap),
             Command::Watch(watching) => self.watching = watching,
             Command::Devices(Ok(devices)) => {
                 let mut changed = false;
@@ -519,6 +542,11 @@ impl Worker {
             (Some(_), Some(user)) => Some(*user),
             _ => return,
         };
+        self.play_of(user, samples);
+    }
+
+    /// Plays samples as loud as the user wants to hear `user`.
+    fn play_of(&mut self, user: Option<u32>, samples: Vec<f32>) {
         let volume = user.and_then(|user| self.volumes.get(&user).copied());
         let volume = volume.unwrap_or(1.0);
         let playback = self.session.as_ref().and_then(|s| s.playback.as_ref());
@@ -735,24 +763,26 @@ impl Worker {
     /// Gets ready for what someone plays, or ends it.
     fn set_player(&mut self, player: Option<u32>) {
         self.player = player;
-        self.playing = None;
+        self.end_playing();
         let me = self.link.as_ref().map(|link| link.me);
         self.mixer.set_music(player.is_some() && player != me);
-        self.spectrum = Spectrum::default();
+        self.spectrum.clear();
         self.bands.send_replace([0.0; BANDS]);
     }
 
     /// Plays `tap` to the room. For the others, something else is the same stream.
-    fn play_from(&mut self, tap: Tap) {
+    fn play_from(&mut self, number: u64, tap: Tap) {
         if let Some(playing) = &mut self.playing {
-            playing.tap = tap;
+            retire(playing.tap.replace(tap));
+            playing.number = number;
             playing.aloud.clear();
             return;
         }
         match MusicEncoder::new(self.settings.share_quality) {
             Ok(encoder) => {
                 self.playing = Some(Playing {
-                    tap,
+                    tap: Some(tap),
+                    number,
                     encoder,
                     seq: 0,
                     aloud: VecDeque::new(),
@@ -762,17 +792,24 @@ impl Worker {
         }
     }
 
+    fn end_playing(&mut self) {
+        retire(self.playing.take().and_then(|playing| playing.tap));
+    }
+
     /// Sends what other programs play.
     fn send_music(&mut self) {
         let Some(playing) = &mut self.playing else {
             return;
         };
+        let Some(tap) = &mut playing.tap else {
+            return;
+        };
         for _ in 0..FRAMES_PER_TURN {
-            if playing.tap.samples.slots() < PLAYBACK_FRAME {
+            if tap.samples.slots() < PLAYBACK_FRAME {
                 break;
             }
             let mut frame = [0.0; PLAYBACK_FRAME];
-            let _ = playing.tap.samples.pop_entire_slice(&mut frame);
+            let _ = tap.samples.pop_entire_slice(&mut frame);
             playing.aloud.extend(frame);
             let late = playing.aloud.len().saturating_sub(PLAYBACK_AHEAD);
             playing.aloud.drain(..late);
@@ -803,11 +840,12 @@ impl Worker {
                 }
             }
         }
-        if playing.tap.is_lost() {
+        if tap.is_lost() {
             info!("what this client plays ended");
-            self.playing = None;
+            retire(playing.tap.take());
+            let number = playing.number;
             if let Some(requests) = self.requests.upgrade() {
-                let _ = requests.send(Request::SourceEnded);
+                let _ = requests.send(Request::SourceEnded(number));
             }
         }
     }

@@ -4,7 +4,7 @@ use std::{collections::HashMap, ffi::c_void, ptr};
 
 use ::windows::{
     Win32::{
-        Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
+        Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_OBJECT_0},
         Graphics::Gdi::{
             BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
             HBITMAP, ReleaseDC,
@@ -16,7 +16,7 @@ use ::windows::{
                 TH32CS_SNAPPROCESS,
             },
             Threading::{
-                OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32,
+                GetProcessTimes, OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32,
                 PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
                 WaitForSingleObject,
             },
@@ -44,9 +44,27 @@ impl From<::windows::core::Error> for AudioError {
 pub(crate) struct Process(HANDLE);
 
 impl Process {
-    /// Watches whether a process runs.
-    pub(crate) fn open(id: u32) -> Result<Self, AudioError> {
-        Self::with(id, PROCESS_SYNCHRONIZE)
+    /// Watches whether a [`Program`] runs, by its identifier. Returns its number too.
+    pub(crate) fn open(program: u64) -> Result<(Self, u32), AudioError> {
+        let id = program as u32;
+        let process = Self::with(id, PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION)?;
+        if process.program(id)? == program {
+            Ok((process, id))
+        } else {
+            Err(AudioError("the program ended".to_owned()))
+        }
+    }
+
+    /// Identifies the program of this process. Windows uses the numbers of processes
+    /// again, so that the time of its start belongs to it.
+    fn program(&self, id: u32) -> Result<u64, AudioError> {
+        let mut times = [FILETIME::default(); 4];
+        let [started, ended, kernel, user] = &mut times;
+        // SAFETY: the handle is open and all four can be written.
+        unsafe { GetProcessTimes(self.0, started, ended, kernel, user) }?;
+        let started = u64::from(started.dwHighDateTime) << 32 | u64::from(started.dwLowDateTime);
+        // Milliseconds, of which the lower half goes round in weeks.
+        Ok((started / 10_000) << 32 | u64::from(id))
     }
 
     fn with(id: u32, rights: PROCESS_ACCESS_RIGHTS) -> Result<Self, AudioError> {
@@ -132,11 +150,10 @@ impl Programs {
     /// Those that can be read, the ones that play something first.
     pub(crate) fn list(self) -> Vec<Program> {
         let programs = self.sounding.into_iter().filter_map(|(id, sounds)| {
-            let path = Process::with(id, PROCESS_QUERY_LIMITED_INFORMATION)
-                .ok()?
-                .path()?;
+            let process = Process::with(id, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
+            let path = process.path()?;
             Some(Program {
-                id,
+                id: process.program(id).ok()?,
                 name: description(&path).unwrap_or_else(|| file_name(&path)),
                 icon: icon(&path),
                 sounds,
@@ -321,6 +338,19 @@ mod tests {
             assert_eq!(first_of(&family, process), first);
         }
         assert!([6, 7].contains(&first_of(&family, 6)));
+    }
+
+    #[test]
+    fn a_number_that_is_used_again_is_another_program() {
+        let us = std::process::id();
+        let program = Process::with(us, PROCESS_QUERY_LIMITED_INFORMATION)
+            .and_then(|process| process.program(us))
+            .unwrap();
+        let (process, id) = Process::open(program).unwrap();
+        assert_eq!(id, us);
+        assert!(!process.has_ended());
+        let later = program + (1 << 32);
+        assert!(Process::open(later).is_err());
     }
 
     #[test]

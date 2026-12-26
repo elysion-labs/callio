@@ -356,7 +356,7 @@ mod android {
         };
         let (sender, shared) = oneshot::channel();
         *SHARED.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
-        call_service(|env, class, context| {
+        let told = call_service(|env, class, context| {
             env.call_static_method(
                 class,
                 "share",
@@ -369,7 +369,8 @@ mod android {
             )?
             .v()
         });
-        shared.await.unwrap_or(false)
+        // Otherwise nobody would answer.
+        told.is_some() && shared.await.unwrap_or(false)
     }
 
     /// Gives back what [`share_sound`] got.

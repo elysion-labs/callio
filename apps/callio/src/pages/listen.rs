@@ -117,12 +117,8 @@ fn choose(session: Session, plays: bool) -> AnyElement {
             return session.source();
         }
         options.with(|options| {
-            let mut options = options.iter().flatten();
-            let picked = picked.get();
-            let mut there = options.clone();
-            let there = there.find(|option| Some(&option.source) == picked.as_ref());
-            let option = there.or_else(|| options.find(|option| option.sounds));
-            option.map(|option| option.source.clone())
+            let options = options.as_deref().unwrap_or_default();
+            picked.with(|picked| to_start(options, picked.as_ref()))
         })
     });
     let board = move || {
@@ -202,6 +198,17 @@ fn choose(session: Session, plays: bool) -> AnyElement {
         }))
         .child(bottom)
         .into_element()
+}
+
+/// What the start button plays: what the user picked, or else what is heard. Nothing takes
+/// the place of a pick that is gone, or the user would share what they did not choose.
+fn to_start(options: &[Playable], picked: Option<&Source>) -> Option<Source> {
+    let mut options = options.iter();
+    let option = match picked {
+        Some(picked) => options.find(|option| option.source == *picked),
+        None => options.find(|option| option.sounds),
+    };
+    option.map(|option| option.source.clone())
 }
 
 /// What starts or stops to sound stays where it is, so that nothing moves under the
@@ -296,6 +303,20 @@ fn stop(session: Session) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_takes_the_place_of_a_pick_that_is_gone() {
+        let options = [(1, false), (2, true)].map(|(id, sounds)| Playable {
+            source: Source::Program(id),
+            name: String::new(),
+            icon: None,
+            sounds,
+        });
+        assert_eq!(to_start(&options, None), Some(Source::Program(2)));
+        let picked = Source::Program(1);
+        assert_eq!(to_start(&options, Some(&picked)), Some(picked.clone()));
+        assert_eq!(to_start(&options[1..], Some(&picked)), None);
+    }
 
     #[test]
     fn options_stay_where_they_were() {

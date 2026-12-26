@@ -976,11 +976,19 @@ impl Session {
             return self.open(Dialog::Listen);
         }
         let session = *self;
+        // What is left of the last time must not end what begins now.
+        session.unshare();
+        let room = move || untracked(|| session.snapshot(|s| s.room));
+        let asked_in = room();
         session.run(async move {
             if !platform::share_sound().await {
                 return;
             }
             session.shares.set(true);
+            if room() != asked_in {
+                // The user agreed to play to another room, or was taken out of it.
+                return session.unshare();
+            }
             let source = Source::Everything;
             session.source.set(Some(source.clone()));
             session.command(Command::Play {

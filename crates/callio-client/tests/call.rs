@@ -994,6 +994,58 @@ async fn everyone_hears_that_playing_begins_changes_and_ends() {
     owner.command(Command::StopPlaying(player));
     everywhere("the end", HEARD).await;
     everywhere("the end is over", SILENT).await;
+
+    // Who plays may also just leave.
+    bob.command(play(Source::Program(2)));
+    everywhere("another beginning", HEARD).await;
+    everywhere("that is over too", SILENT).await;
+    owner.command(Command::SetVoice(VoiceSettings {
+        sounds: callio_client::Sounds {
+            members: false,
+            ..TONE.sounds
+        },
+        ..TONE
+    }));
+    bob.command(Command::Leave);
+    until_level(&audio[0], "the end after bob left", HEARD).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_plays_does_not_follow_into_another_room() {
+    let mut server = TestServer::start();
+    let audio = [(); 2].map(|()| Arc::new(FakeBackend::new(0.0)));
+    let owner = server.client("owner", &audio[0]).await;
+    let bob = server.client("bob", &audio[1]).await;
+    owner.command(Command::CreateRoom(RoomSettings {
+        name: "den".to_owned(),
+        capacity: 5,
+        private: false,
+    }));
+    let den = until(&bob, "the den", |s| find(s, "den").is_some()).await;
+    let den = find(&den, "den").unwrap().id;
+    owner.command(Command::Join(den));
+    bob.command(Command::Join(HALL));
+    until(&bob, "music is known", |s| s.joined && s.music).await;
+    bob.command(play(Source::Program(1)));
+    until(&bob, "bob plays", |s| {
+        s.player.is_some() && s.player == s.me
+    })
+    .await;
+
+    // The server is gone when bob goes to the other room, but he does not know yet.
+    server.crash();
+    bob.command(Command::Join(den));
+    until(&bob, "lost", |s| s.connection != ConnectionState::Online).await;
+    server.resume();
+    until(&bob, "in the den", |s| s.joined && s.room == Some(den)).await;
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(bob.subscribe().borrow().player, None);
+    // It can still be asked for.
+    bob.command(play(Source::Program(1)));
+    until(&bob, "bob plays there", |s| {
+        s.player.is_some() && s.player == s.me
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

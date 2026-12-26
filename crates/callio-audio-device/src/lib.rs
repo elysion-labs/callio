@@ -150,8 +150,8 @@ pub struct Picture {
 /// A running program that has something to do with sound.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
-    /// Identifies it while it runs.
-    pub id: u32,
+    /// Identifies it while it runs, and nothing else later.
+    pub id: u64,
     /// Name to show.
     pub name: String,
     /// Its icon, if it has one.
@@ -182,7 +182,7 @@ pub struct Sources {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Source {
     /// A [`Program`], by its identifier.
-    Program(u32),
+    Program(u64),
     /// What an output device plays, by its identifier, but not what this app plays there.
     /// While this app does, the sound of programs on other devices comes too.
     Output(String),

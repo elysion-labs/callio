@@ -396,8 +396,8 @@ fn tap(
     let _ = initialize_mta();
     match source {
         Source::Program(id) => {
-            let process = Process::open(*id)?;
-            let client = AudioClient::new_application_loopback_client(*id, true)?;
+            let (process, id) = Process::open(*id)?;
+            let client = AudioClient::new_application_loopback_client(id, true)?;
             take(client, false, &mut samples, ready, || {
                 if process.has_ended() {
                     return Err(AudioError("the program ended".to_owned()));

@@ -223,7 +223,10 @@ public final class CallService extends Service {
             shown = intent;
         }
         if (shown == null) {
-            // The call ended meanwhile.
+            // The call ended meanwhile. The app may wait for an answer.
+            if (intent.hasExtra("answer")) {
+                sendBroadcast(event("unshared"));
+            }
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -242,7 +245,12 @@ public final class CallService extends Service {
     }
 
     private void takeSound(int code, Intent answer) {
-        endSound();
+        MediaProjection before = projection;
+        if (before != null) {
+            // Silently: the app takes the next event for the answer to what it asks now.
+            projection = null;
+            before.stop();
+        }
         MediaProjection given =
                 getSystemService(MediaProjectionManager.class).getMediaProjection(code, answer);
         if (given == null) {

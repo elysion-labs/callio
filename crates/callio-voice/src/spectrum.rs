@@ -32,6 +32,10 @@ pub struct Spectrum {
     /// The last samples, as one channel. The oldest is at `next`.
     recent: Vec<f32>,
     next: usize,
+    /// What the transform works with, made once.
+    input: Vec<f32>,
+    output: Vec<Complex32>,
+    scratch: Vec<Complex32>,
     bands: Bands,
 }
 
@@ -39,8 +43,12 @@ impl Default for Spectrum {
     #[expect(clippy::cast_precision_loss, reason = "the window is short")]
     fn default() -> Self {
         let window = (0..WINDOW).map(|i| 0.5 - 0.5 * (TAU * i as f32 / WINDOW as f32).cos());
+        let transform = RealFftPlanner::new().plan_fft_forward(WINDOW);
         Self {
-            transform: RealFftPlanner::new().plan_fft_forward(WINDOW),
+            input: transform.make_input_vec(),
+            output: transform.make_output_vec(),
+            scratch: transform.make_scratch_vec(),
+            transform,
             window: window.collect(),
             recent: vec![0.0; WINDOW],
             next: 0,
@@ -50,6 +58,12 @@ impl Default for Spectrum {
 }
 
 impl Spectrum {
+    /// Forgets what it heard.
+    pub fn clear(&mut self) {
+        self.recent.fill(0.0);
+        self.bands = [0.0; BANDS];
+    }
+
     /// Listens to interleaved stereo.
     pub fn push(&mut self, stereo: &[f32]) {
         for [left, right] in stereo.as_chunks::<2>().0 {
@@ -62,11 +76,17 @@ impl Spectrum {
     pub fn look(&mut self) -> Bands {
         let (new, old) = self.recent.split_at(self.next);
         let ordered = old.iter().chain(new).zip(&self.window);
-        let mut input: Vec<f32> = ordered.map(|(sample, weight)| sample * weight).collect();
-        let mut output = self.transform.make_output_vec();
-        if self.transform.process(&mut input, &mut output).is_ok() {
+        for (input, (sample, weight)) in self.input.iter_mut().zip(ordered) {
+            *input = sample * weight;
+        }
+        let done = self.transform.process_with_scratch(
+            &mut self.input,
+            &mut self.output,
+            &mut self.scratch,
+        );
+        if done.is_ok() {
             for (index, band) in self.bands.iter_mut().enumerate() {
-                *band = height(&output, index).max(*band * FALL);
+                *band = height(&self.output, index).max(*band * FALL);
                 if *band < 0.01 {
                     *band = 0.0;
                 }
