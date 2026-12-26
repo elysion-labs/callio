@@ -386,8 +386,9 @@ mod android {
         });
     }
 
-    /// Hands the system's permission to the audio backend, or takes it away.
-    fn shared(on: bool) {
+    /// Hands the permission that the service has now to the audio backend, or takes it
+    /// away. Returns whether there is one.
+    fn take_projection() -> bool {
         let done = call_service(|env, class, _| {
             let projection = env
                 .call_static_method(
@@ -397,14 +398,19 @@ mod android {
                     &[],
                 )?
                 .l()?;
-            let projection = Some(&projection).filter(|p| on && !p.is_null());
+            let projection = Some(&projection).filter(|p| !p.is_null());
             callio_audio_device::set_projection(env, projection)?;
             Ok(projection.is_some())
         });
+        done.unwrap_or(false)
+    }
+
+    /// Tells who waits for it that the service has the permission, or cannot get it.
+    fn answered(shared: bool) {
         let waiting = SHARED.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(waiting) = waiting {
             // Nobody waits once the app's window is gone.
-            let _ = waiting.send(done.unwrap_or(false));
+            let _ = waiting.send(shared);
         }
     }
 
@@ -603,8 +609,12 @@ mod android {
                     "leave" => CallEvent::Leave,
                     "hold" => CallEvent::Hold(true),
                     "resume" => CallEvent::Hold(false),
-                    "shared" | "unshared" => {
-                        shared(event == "shared");
+                    "shared" | "refused" => {
+                        answered(take_projection());
+                        return Ok(());
+                    }
+                    "unshared" => {
+                        take_projection();
                         return Ok(());
                     }
                     _ => return Ok(()),

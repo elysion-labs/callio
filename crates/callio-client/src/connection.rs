@@ -121,6 +121,9 @@ struct Session {
     told: RefCell<Option<Wish>>,
     /// The server still has to be told that nothing comes.
     failed_to_play: Cell<bool>,
+    /// The server was told to end what this client plays. Until it did, nothing new begins,
+    /// or the end of the old would be taken for that of the new.
+    stopping: Cell<bool>,
     /// Who plays to the room, as the server told last.
     player: Cell<Option<u32>>,
     /// The account of someone else who plays. They may leave before the end is told.
@@ -162,6 +165,14 @@ impl Session {
     fn arrived(&self) {
         self.moving.set(None);
         self.changed.notify_one();
+    }
+
+    /// What tells the server that this client plays no more.
+    fn stop_playing(&self) -> ClientMessage {
+        if self.asked_to_play.get() || self.player.get() == Some(self.me) {
+            self.stopping.set(true);
+        }
+        ClientMessage::StopPlaying { sender: self.me }
     }
 
     /// Forgets the room whose voice ran.
@@ -396,6 +407,7 @@ impl Connector {
             asked_to_play: Cell::new(false),
             told: RefCell::default(),
             failed_to_play: Cell::new(false),
+            stopping: Cell::new(false),
             player: Cell::new(None),
             player_user: Cell::new(None),
             turn: Cell::new(None),
@@ -557,8 +569,10 @@ impl Connector {
                 Request::StopPlaying(sender) if session.passes_music.get() => {
                     if sender == session.me {
                         self.wish(None);
+                        session.stop_playing()
+                    } else {
+                        ClientMessage::StopPlaying { sender }
                     }
-                    ClientMessage::StopPlaying { sender }
                 }
                 Request::StopPlaying(_) => continue,
                 // Something else is on its way already.
@@ -567,7 +581,7 @@ impl Connector {
                     if self.wish(None).is_some() {
                         self.report(Problem::NoSource);
                     }
-                    ClientMessage::StopPlaying { sender: session.me }
+                    session.stop_playing()
                 }
                 Request::Send(message) => message,
             };
@@ -600,12 +614,12 @@ impl Connector {
             return Some(ClientMessage::ListenTogether { hear });
         }
         if session.failed_to_play.take() {
-            self.wish(None);
-            return Some(ClientMessage::StopPlaying { sender: session.me });
+            return Some(session.stop_playing());
         }
         let linked = session.linked.get();
         let ready =
             linked.is_some() && linked == self.source_room.get() && session.moving.get().is_none();
+        let ready = ready && !session.stopping.get();
         let plays = session.asked_to_play.get() || session.player.get() == Some(session.me);
         let wish = self.source.borrow();
         let wish = wish.as_ref().filter(|_| ready)?;
@@ -623,7 +637,7 @@ impl Connector {
     /// Starts to listen to what the user chose, if this client is the one that plays.
     fn tap(&self, session: &Session) {
         let here = session.linked.get() == self.source_room.get();
-        if session.player.get() != Some(session.me) || !here {
+        if session.player.get() != Some(session.me) || !here || session.stopping.get() {
             return;
         }
         let source = self
@@ -670,12 +684,16 @@ impl Connector {
             return;
         }
         if sender == me {
-            if self.source.borrow().is_none() {
+            if self.source.borrow().is_none() && !session.stopping.get() {
                 // It was stopped before the server knew that it runs.
                 session.failed_to_play.set(true);
                 session.changed.notify_one();
             }
             self.tap(session);
+        } else if before == me && session.stopping.take() {
+            // As the user wanted. They may want something else by now.
+            session.told.replace(None);
+            session.changed.notify_one();
         } else if before == me {
             // A manager stopped it, or this client is in another room.
             self.wish(None);
@@ -794,6 +812,7 @@ impl Connector {
             ServerMessage::Error { code } => {
                 if code == ErrorCode::AlreadyPlaying {
                     session.asked_to_play.set(false);
+                    session.stopping.set(false);
                     self.wish(None);
                 }
                 if let Some(Some(target)) = session.moving.get()
@@ -808,8 +827,13 @@ impl Connector {
                             None => self.left(),
                         }
                         if self.source_room.get() != self.wanted.get() {
-                            // It was meant for the other room.
+                            // It was meant for the other room, and took the place of what
+                            // plays here.
                             self.wish(None);
+                            if session.player.get() == Some(session.me) {
+                                session.failed_to_play.set(true);
+                                session.changed.notify_one();
+                            }
                         }
                     }
                     let rooms = self.shared.borrow().rooms.clone();
@@ -998,14 +1022,17 @@ impl Connector {
             Transfer::Stored(Ok(())) => {}
             Transfer::Stored(Err(problem)) => self.report(problem),
             // It was stopped or changed meanwhile.
-            Transfer::Tapped(number, _) if number != self.taps.get() => {}
+            Transfer::Tapped(number, tap) if number != self.taps.get() => voice::retire(tap.ok()),
             Transfer::Tapped(number, Ok(tap)) => {
                 if session.player.get() == Some(session.me) {
                     self.tell(voice::Command::Tapped { number, tap });
+                } else {
+                    voice::retire(Some(tap));
                 }
             }
             Transfer::Tapped(_, Err(error)) => {
                 info!(%error, "nothing to play");
+                self.wish(None);
                 self.report(Problem::NoSource);
                 session.failed_to_play.set(true);
                 session.changed.notify_one();

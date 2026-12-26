@@ -109,17 +109,35 @@ fn choose(session: Session, plays: bool) -> AnyElement {
             session.play(playable);
         }
     };
-    let picked = signal(None::<Source>);
-    // What is heard is most likely meant. Nothing else is chosen for the user, so that
+    // What is picked in each tab.
+    let picked = signal([None::<Source>, None]);
+    let pick = move |tab: From, source| picked.update(|picked| picked[tab as usize] = Some(source));
+    // What is heard is most likely meant. Nothing else is picked for the user, so that
     // nobody shares something by accident.
+    effect(move || {
+        let tab = from.get();
+        let heard = options.with(|options| {
+            let mut options = options.iter().flatten();
+            options.find(|option| option.sounds)?.source.clone().into()
+        });
+        if let Some(heard) = heard
+            && picked.with_untracked(|picked| picked[tab as usize].is_none())
+        {
+            pick(tab, heard);
+        }
+    });
     let chosen = computed(move || {
         if plays {
             return session.source();
         }
-        options.with(|options| {
-            let options = options.as_deref().unwrap_or_default();
-            picked.with(|picked| to_start(options, picked.as_ref()))
-        })
+        // Nothing takes the place of what is gone, not even just before the user presses
+        // the start button.
+        let picked = picked.with(|picked| picked[from.get() as usize].clone())?;
+        let there = options.with(|options| {
+            let mut options = options.iter().flatten();
+            options.any(|option| option.source == picked)
+        });
+        there.then_some(picked)
     });
     let board = move || {
         view()
@@ -134,7 +152,7 @@ fn choose(session: Session, plays: bool) -> AnyElement {
                 move |option, _| {
                     choice(option, chosen, move |source| {
                         if !plays {
-                            picked.set(Some(source));
+                            pick(from.get_untracked(), source);
                         } else if untracked(|| session.source()).as_ref() != Some(&source) {
                             play(&source);
                         }
@@ -198,17 +216,6 @@ fn choose(session: Session, plays: bool) -> AnyElement {
         }))
         .child(bottom)
         .into_element()
-}
-
-/// What the start button plays: what the user picked, or else what is heard. Nothing takes
-/// the place of a pick that is gone, or the user would share what they did not choose.
-fn to_start(options: &[Playable], picked: Option<&Source>) -> Option<Source> {
-    let mut options = options.iter();
-    let option = match picked {
-        Some(picked) => options.find(|option| option.source == *picked),
-        None => options.find(|option| option.sounds),
-    };
-    option.map(|option| option.source.clone())
 }
 
 /// What starts or stops to sound stays where it is, so that nothing moves under the
@@ -303,20 +310,6 @@ fn stop(session: Session) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn nothing_takes_the_place_of_a_pick_that_is_gone() {
-        let options = [(1, false), (2, true)].map(|(id, sounds)| Playable {
-            source: Source::Program(id),
-            name: String::new(),
-            icon: None,
-            sounds,
-        });
-        assert_eq!(to_start(&options, None), Some(Source::Program(2)));
-        let picked = Source::Program(1);
-        assert_eq!(to_start(&options, Some(&picked)), Some(picked.clone()));
-        assert_eq!(to_start(&options[1..], Some(&picked)), None);
-    }
 
     #[test]
     fn options_stay_where_they_were() {

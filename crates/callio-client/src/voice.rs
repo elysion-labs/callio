@@ -134,7 +134,7 @@ pub(crate) enum Command {
 }
 
 /// Drops it elsewhere: that waits for the thread that records, and the call must not.
-fn retire(tap: Option<Tap>) {
+pub(crate) fn retire(tap: Option<Tap>) {
     if let Some(tap) = tap {
         thread::spawn(move || drop(tap));
     }

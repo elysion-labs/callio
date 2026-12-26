@@ -1011,6 +1011,67 @@ async fn everyone_hears_that_playing_begins_changes_and_ends() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_last_wish_counts() {
+    let server = TestServer::start();
+    let audio = [(); 2].map(|()| Arc::new(FakeBackend::new(0.0)));
+    let owner = server.client("owner", &audio[0]).await;
+    let bob = server.client("bob", &audio[1]).await;
+    owner.command(Command::CreateRoom(RoomSettings {
+        name: "den".to_owned(),
+        capacity: 2,
+        private: false,
+    }));
+    let den = until(&bob, "the den", |s| find(s, "den").is_some()).await;
+    let den = find(&den, "den").unwrap().id;
+    for client in [&owner, &bob] {
+        client.command(Command::Join(HALL));
+        client.command(Command::SetMuted(true));
+        until(client, "music is known", |s| s.joined && s.music).await;
+    }
+    let titled = |number, title: &str| Command::Play {
+        source: Source::Program(number),
+        title: Some(title.to_owned()),
+    };
+    let shows = |title: &'static str| move |s: &Snapshot| s.title.as_deref() == Some(title);
+
+    // What is stopped and played again at once goes on, the same or something else.
+    bob.command(titled(1, "one"));
+    let me = until(&bob, "bob plays", shows("one")).await.me.unwrap();
+    for title in ["one", "again", "again"] {
+        bob.command(Command::StopPlaying(me));
+        bob.command(titled(1, title));
+        sleep(Duration::from_millis(500)).await;
+        until(&owner, "it goes on", shows(title)).await;
+        until_level(&audio[0], "music", LOUD).await;
+    }
+
+    // Something chosen for a room that is full takes the place of nothing here.
+    let mut others = Vec::new();
+    for name in ["carol", "dave"] {
+        let other = server.client(name, &Arc::new(FakeBackend::new(0.0))).await;
+        other.command(Command::Join(den));
+        until(&other, "in the den", |s| s.joined).await;
+        others.push(other);
+    }
+    bob.command(Command::Join(den));
+    bob.command(titled(2, "other"));
+    let full = Problem::Refused(ErrorCode::RoomFull);
+    until(&bob, "full", |s| {
+        s.problem.as_ref().is_some_and(|p| p.value == full)
+    })
+    .await;
+    sleep(Duration::from_millis(500)).await;
+    let title = owner.subscribe().borrow().title.clone();
+    assert!(
+        title.is_none_or(|title| title == "other"),
+        "the old one went on"
+    );
+    bob.command(titled(1, "last"));
+    until(&owner, "it can begin again", shows("last")).await;
+    until_level(&audio[0], "music", LOUD).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn what_plays_does_not_follow_into_another_room() {
     let mut server = TestServer::start();
     let audio = [(); 2].map(|()| Arc::new(FakeBackend::new(0.0)));
@@ -1035,6 +1096,10 @@ async fn what_plays_does_not_follow_into_another_room() {
     // The server is gone when bob goes to the other room, but he does not know yet.
     server.crash();
     bob.command(Command::Join(den));
+    until(&bob, "on his way", |s| {
+        s.room == Some(den) && s.connection == ConnectionState::Online
+    })
+    .await;
     until(&bob, "lost", |s| s.connection != ConnectionState::Online).await;
     server.resume();
     until(&bob, "in the den", |s| s.joined && s.room == Some(den)).await;

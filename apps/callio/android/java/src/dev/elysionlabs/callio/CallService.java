@@ -45,7 +45,7 @@ import android.provider.Settings;
  * <p>It tells the app what the user and the system want through the {@link #ACTION} broadcast.
  */
 public final class CallService extends Service {
-    /** Broadcast with an {@link #EVENT} extra: "mute", "leave", "hold", "resume", "shared" or "unshared". */
+    /** Broadcast with an {@link #EVENT} extra: "mute", "leave", "hold", "resume", "shared", "refused" or "unshared". */
     static final String ACTION = "dev.elysionlabs.callio.CALL";
 
     static final String EVENT = "event";
@@ -103,7 +103,7 @@ public final class CallService extends Service {
         return context.getSystemService(MediaProjectionManager.class).createScreenCaptureIntent();
     }
 
-    /** Uses what the user answered in that dialog. "shared" or "unshared" follows. */
+    /** Uses what the user answered in that dialog. "shared" or "refused" follows. */
     public static void share(Context context, int code, Intent answer) {
         context.startService(
                 new Intent(context, CallService.class)
@@ -225,7 +225,7 @@ public final class CallService extends Service {
         if (shown == null) {
             // The call ended meanwhile. The app may wait for an answer.
             if (intent.hasExtra("answer")) {
-                sendBroadcast(event("unshared"));
+                sendBroadcast(event("refused"));
             }
             stopSelf();
             return START_NOT_STICKY;
@@ -247,7 +247,7 @@ public final class CallService extends Service {
     private void takeSound(int code, Intent answer) {
         MediaProjection before = projection;
         if (before != null) {
-            // Silently: the app takes the next event for the answer to what it asks now.
+            // Silently: the answer below tells the app.
             projection = null;
             before.stop();
         }
@@ -255,7 +255,7 @@ public final class CallService extends Service {
                 getSystemService(MediaProjectionManager.class).getMediaProjection(code, answer);
         if (given == null) {
             show(shown, false);
-            sendBroadcast(event("unshared"));
+            sendBroadcast(event("refused"));
             return;
         }
         given.registerCallback(
