@@ -13,6 +13,8 @@ env:
   RUST: 1.100.1
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # Enough for a backtrace. Linking the tests takes far less time.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 jobs:
   format:
     name: Format and versions
@@ -26,6 +28,8 @@ jobs:
         working-directory: apps/callio
       - run: node scripts/release.mjs check
 
+  # The caches are saved only when everything worked. One of a job that stopped halfway
+  # would be found from then on and never replaced, and lack what the rest builds.
   crates:
     name: Crates
     runs-on: windows-latest
@@ -34,15 +38,13 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $env:RUST --profile minimal --component clippy; rustup default $env:RUST
       - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
   app:
     name: App
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     defaults:
       run:
         working-directory: apps/callio
@@ -52,8 +54,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/callio
-          cache-on-failure: true
       - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked --no-run
       # A test that never ends must not hold up a release for an hour.
       - name: Test
         timeout-minutes: 15
@@ -65,7 +67,7 @@ jobs:
         shell: bash
         run: |
           [ -e "$RUNNER_TEMP/test.log" ] || exit 0
-          sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/test.log" | grep -v '^ *Compiling' | tail -n 60 |
+          sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/test.log" | tail -n 60 |
             node -e 'console.log("::error::" + require("fs").readFileSync(0, "utf8").trim().replaceAll("%", "%25").replaceAll("\r", "").replaceAll("\n", "%0A"))'
 
   android:
@@ -78,7 +80,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/callio
-          cache-on-failure: true
       - name: Lint
         working-directory: apps/callio
         run: |
