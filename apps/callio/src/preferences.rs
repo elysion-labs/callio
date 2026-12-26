@@ -48,6 +48,8 @@ pub(crate) struct Preferences {
     pub(crate) output_volume: u8,
     /// Other apps pause during a call. Only phones can choose.
     pub(crate) exclusive: bool,
+    /// Closing the window keeps the app beside the clock. Only desktops can choose.
+    pub(crate) tray: bool,
     pub(crate) music: bool,
     pub(crate) echo: Echo,
     /// Off keeps the choice below for later.
@@ -77,6 +79,7 @@ impl Default for Preferences {
             input_volume: 100,
             output_volume: 100,
             exclusive: true,
+            tray: true,
             music: false,
             echo: Echo::default(),
             noise_suppression: true,
