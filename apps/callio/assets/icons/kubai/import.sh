@@ -16,6 +16,7 @@ changes scroll F59E0B
 copy copy 5393FF
 create circle-plus 22C55E
 delete trash F43F5E
+disc disc EC4899
 echo waves 06B6D4
 effect-air-horn megaphone F97316
 effect-applause thumbs-up F59E0B
@@ -46,11 +47,13 @@ key key F59E0B
 kick user-minus F97316
 leave phone-x F43F5E
 limiter activity F43F5E
+listen music 5393FF
 lock lock F97316
 log file-text EC4899
 members users 06B6D4
 mic mic 5393FF
 mic-off mic-off F97316
+more more-horizontal 8B5CF6
 name user EC4899
 noise sparkles 8B5CF6
 owner crown F59E0B

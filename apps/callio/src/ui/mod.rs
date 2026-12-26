@@ -7,6 +7,7 @@ mod drawer;
 mod field;
 mod haptics;
 mod icon;
+mod menu;
 mod meter;
 mod modal;
 pub(crate) mod motion;
@@ -14,6 +15,7 @@ mod notice;
 mod segments;
 mod select;
 mod slider;
+mod spectrum;
 mod switch;
 mod tile;
 mod title_bar;
@@ -24,17 +26,19 @@ pub(crate) use art::{Art, art, cheer, emoji};
 pub(crate) use avatar::{avatar, avatar_button, avatars, picture_badge};
 pub(crate) use button::{
     Edge, Variant, bare_button, button, content_button, emoji_key, icon_button, list_action,
-    list_action_of, pad, person_action, person_line, quiet_button,
+    list_action_of, option_pad, pad, person_action, person_line, quiet_button,
 };
 pub(crate) use field::{copyable, error, field};
 pub(crate) use haptics::{Feel, enable_haptics, feel, felt};
 pub(crate) use icon::{Icon, back, close, icon, icon_of, label, spinner, swap};
+pub(crate) use menu::{Choice, menu_key};
 pub(crate) use meter::{meter, progress};
 pub(crate) use modal::{modal, modal_scroll, modal_title};
 pub(crate) use notice::{Tone, notice};
 pub(crate) use segments::segments;
 pub(crate) use select::{device_select, select_field};
 pub(crate) use slider::slider;
+pub(crate) use spectrum::spectrum;
 pub(crate) use switch::switch;
 pub(crate) use tile::{aimed, plain_tile, tile};
 pub(crate) use title_bar::{WINDOW_BUTTONS, beside_window_buttons, drag_strip};

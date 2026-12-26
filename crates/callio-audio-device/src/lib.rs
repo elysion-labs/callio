@@ -160,11 +160,32 @@ pub struct Program {
     pub sounds: bool,
 }
 
+/// An output device to listen to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Output {
+    /// Its identifier and name.
+    pub device: DeviceInfo,
+    /// Whether another program plays something on it now.
+    pub sounds: bool,
+}
+
+/// What there is to listen to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sources {
+    /// The programs, those that play something first.
+    pub programs: Vec<Program>,
+    /// The output devices, those that play something first.
+    pub outputs: Vec<Output>,
+}
+
 /// What a [`Tap`] listens to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Source {
     /// A [`Program`], by its identifier.
     Program(u32),
+    /// What an output device plays, by its identifier, but not what this app plays there.
+    /// While this app does, the sound of programs on other devices comes too.
+    Output(String),
     /// Everything that this computer plays, except this app.
     Everything,
 }
@@ -203,14 +224,13 @@ pub trait AudioBackend: Send + Sync {
         false
     }
 
-    /// Lists the programs to listen to, those that play something first. May take tens of
-    /// milliseconds.
+    /// Lists what there is to listen to. May take tens of milliseconds.
     ///
     /// # Errors
     ///
     /// Fails when the audio system does not answer.
-    fn programs(&self) -> Result<Vec<Program>, AudioError> {
-        Ok(Vec::new())
+    fn sources(&self) -> Result<Sources, AudioError> {
+        Ok(Sources::default())
     }
 
     /// Starts to listen to what other programs play. May take tens of milliseconds.

@@ -13,8 +13,8 @@ use std::{
 use rtrb::RingBuffer;
 
 use crate::{
-    AudioBackend, AudioError, AudioSession, Capture, DeviceInfo, DeviceList, OpenRequest, Program,
-    RING, SAMPLE_RATE, Source, Tap,
+    AudioBackend, AudioError, AudioSession, Capture, DeviceInfo, DeviceList, OpenRequest, Output,
+    Program, RING, SAMPLE_RATE, Source, Sources, Tap,
 };
 
 const TICK: Duration = Duration::from_millis(10);
@@ -171,9 +171,9 @@ impl AudioBackend for FakeBackend {
         true
     }
 
-    fn programs(&self) -> Result<Vec<Program>, AudioError> {
+    fn sources(&self) -> Result<Sources, AudioError> {
         if self.ended.load(Ordering::Relaxed) {
-            return Ok(Vec::new());
+            return Ok(Sources::default());
         }
         let programs = [(1, "player", true), (2, "browser", false)];
         let programs = programs.map(|(id, name, sounds)| Program {
@@ -182,7 +182,15 @@ impl AudioBackend for FakeBackend {
             icon: None,
             sounds,
         });
-        Ok(programs.into())
+        let outputs = [("cable", true), ("speakers", false)];
+        let outputs = outputs.map(|(id, sounds)| Output {
+            device: device(id),
+            sounds,
+        });
+        Ok(Sources {
+            programs: programs.into(),
+            outputs: outputs.into(),
+        })
     }
 
     fn listen(&self, _: Source) -> Result<Tap, AudioError> {

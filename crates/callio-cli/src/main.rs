@@ -5,7 +5,8 @@
 //!
 //! Type `m` to mute or unmute, `e NUMBER` to show an emoji, `t NUMBER` to
 //! throw one at who threw last or at someone in the room, `p` to play what this computer
-//! plays to the room or `p ID` for one of the programs that `l` lists, `s` to stop it, `d` to list the devices,
+//! plays to the room or `p ID` for one of the programs and outputs that
+//! `l` lists, `s` to stop it, `d` to list the devices,
 //! `i ID` or `o ID` to choose one, and `q` to quit.
 
 use std::{collections::HashMap, env, io, sync::Arc, thread};
@@ -107,13 +108,15 @@ async fn main() -> anyhow::Result<()> {
                         client.command(Command::SetMuted(!muted));
                     }
                     "d" => println!("{:#?}", snapshots.borrow().audio.devices),
-                    "l" => println!("{:#?}", backend.programs().map(|all| {
-                        let all = all.into_iter();
-                        all.map(|p| (p.id, p.name, p.sounds)).collect::<Vec<_>>()
+                    "l" => println!("{:#?}", backend.sources().map(|all| {
+                        let programs = all.programs.into_iter();
+                        let programs = programs.map(|p| (p.id, p.name, p.sounds));
+                        (programs.collect::<Vec<_>>(), all.outputs)
                     })),
                     "p" => {
-                        let program = id.and_then(|id| id.parse().ok());
-                        let source = program.map_or(Source::Everything, Source::Program);
+                        let source = id.map_or(Source::Everything, |id| {
+                            id.parse().map_or(Source::Output(id), Source::Program)
+                        });
                         client.command(Command::Play(source));
                     }
                     "s" => {

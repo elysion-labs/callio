@@ -61,6 +61,10 @@ pub(crate) struct Preferences {
     pub(crate) member_sounds: bool,
     /// The volume of the effects that people play, in percent.
     pub(crate) effect_volume: u8,
+    /// The volume of what others play to the room, in percent.
+    pub(crate) listen_volume: u8,
+    /// How loud the others get what the user plays, in percent.
+    pub(crate) share_volume: u8,
     /// The phone moves when something is pressed or happens.
     pub(crate) haptics: bool,
     pub(crate) talk: TalkMode,
@@ -86,6 +90,8 @@ impl Default for Preferences {
             own_sounds: true,
             member_sounds: true,
             effect_volume: 70,
+            listen_volume: 70,
+            share_volume: 100,
             haptics: true,
             talk: TalkMode::default(),
             sensitivity: 50,
@@ -146,6 +152,8 @@ impl Preferences {
                 members: self.member_sounds,
                 effects: f32::from(self.effect_volume) / 100.0,
             },
+            music_volume: f32::from(self.listen_volume) / 100.0,
+            share_volume: f32::from(self.share_volume) / 100.0,
         }
     }
 }

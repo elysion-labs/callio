@@ -21,7 +21,8 @@ use std::{
 use bytes::Bytes;
 use callio_audio_device::Route;
 pub use callio_audio_device::{
-    AudioBackend, AudioError, AudioSelection, DeviceInfo, DeviceList, Picture, Program, Source,
+    AudioBackend, AudioError, AudioSelection, DeviceInfo, DeviceList, Output, Picture, Program,
+    Source, Sources,
 };
 use callio_proto::ClientMessage;
 pub use callio_proto::{

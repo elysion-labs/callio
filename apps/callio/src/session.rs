@@ -8,9 +8,9 @@ use std::{
 };
 
 use callio_client::{
-    Account, AudioBackend, Avatars, Client, ClientConfig, Command, ConnectionState, Effect, Emoji,
-    ErrorCode, Invite, Member, Meter, Problem, Role, Room, RoomSettings, Secret, Sent, SignInError,
-    Snapshot,
+    Account, AudioBackend, AudioError, Avatars, BANDS, Bands, Client, ClientConfig, Command,
+    ConnectionState, Effect, Emoji, ErrorCode, Invite, Member, Meter, Problem, Role, Room,
+    RoomSettings, Secret, Sent, SignInError, Snapshot, Source,
 };
 use nsh_core::{
     LayoutAnimation, LayoutCurve, LayoutTransition,
@@ -81,6 +81,8 @@ pub(crate) enum Dialog {
     Effects,
     /// The emoji to send or to throw.
     Emojis,
+    /// Starts to play to the room, or sets how loud it is.
+    Listen,
     /// Takes someone out of the room, by sender.
     Kick(u32),
     /// Everyone with an account, and the invites that still work.
@@ -141,11 +143,29 @@ pub(crate) enum OnAvatar {
     HighFive,
 }
 
+/// What the user can play to the room.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Playable {
+    pub(crate) source: Source,
+    pub(crate) name: String,
+    pub(crate) icon: Option<ImageSrc>,
+    /// Whether it is heard now.
+    pub(crate) sounds: bool,
+}
+
+/// All of them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Playables {
+    pub(crate) programs: Vec<Playable>,
+    pub(crate) outputs: Vec<Playable>,
+}
+
 /// What a running client reports.
 struct Reports {
     snapshot: watch::Receiver<Snapshot>,
     avatars: watch::Receiver<Avatars>,
     meter: watch::Receiver<Meter>,
+    bands: watch::Receiver<Bands>,
 }
 
 #[derive(Clone, Copy)]
@@ -164,6 +184,12 @@ pub(crate) struct Session {
     snapshot: Signal<Snapshot>,
     pictures: Signal<HashMap<callio_client::AvatarId, ImageSrc>>,
     meter: Signal<Meter>,
+    /// How loud the tones are of what someone plays, where it shows.
+    bands: Signal<Bands>,
+    /// This device can play to the room.
+    can_play: Signal<bool>,
+    /// The end of what the user plays needs no message.
+    ends_playing: Stored<bool>,
     preferences: Signal<Preferences>,
     people: Signal<People>,
     page: Signal<Page>,
@@ -219,6 +245,9 @@ impl Session {
             snapshot: signal(Snapshot::default()),
             pictures: signal(HashMap::new()),
             meter: signal(Meter::default()),
+            bands: signal([0.0; BANDS]),
+            can_play: signal(false),
+            ends_playing: stored(false),
             preferences: signal(Preferences::load()),
             people: signal(load_people()),
             page: signal(Page::Welcome),
@@ -251,6 +280,7 @@ impl Session {
         session.look_for_update();
         set_interval(UPDATE_INTERVAL, move || session.look_for_update());
         session.follow_settings();
+        session.follow_player();
         if let Some(saved) = Saved::load()
             && session.start(saved)
         {
@@ -264,11 +294,16 @@ impl Session {
     fn follow_client(self) {
         effect(move || {
             let reports = self.reports.with(|reports| {
-                reports
-                    .as_ref()
-                    .map(|r| (r.snapshot.clone(), r.avatars.clone(), r.meter.clone()))
+                reports.as_ref().map(|r| {
+                    (
+                        r.snapshot.clone(),
+                        r.avatars.clone(),
+                        r.meter.clone(),
+                        r.bands.clone(),
+                    )
+                })
             });
-            let Some((mut snapshots, mut avatars, meters)) = reports else {
+            let Some((mut snapshots, mut avatars, meters, mut bands)) = reports else {
                 return;
             };
             spawn(async move {
@@ -289,6 +324,12 @@ impl Session {
                             pictures.entry(*id).or_insert_with(|| picture::source(jpeg));
                         }
                     });
+                }
+            });
+            spawn(async move {
+                while bands.changed().await.is_ok() {
+                    let bands = *bands.borrow_and_update();
+                    self.bands.set(bands);
                 }
             });
             set_interval(METER_INTERVAL, move || {
@@ -328,6 +369,24 @@ impl Session {
             if !previews {
                 self.command(Command::SetPreviewing(false));
             }
+        });
+    }
+
+    /// Finds out whether this device can play to the room, and measures what is played
+    /// where the user sees it.
+    fn follow_player(self) {
+        let audio = self.audio.with(|audio| Arc::clone(audio));
+        spawn(async move {
+            let can_play = background(async move { audio.can_listen() }).await;
+            self.can_play.set(can_play.unwrap_or_default());
+        });
+        let watched = computed(move || {
+            self.page.get() == Page::Room && self.player().is_some() && !reduce_motion()
+        });
+        effect(move || {
+            // A new client does not measure.
+            self.reports.with(|_| ());
+            self.command(Command::SetWatching(watched.get()));
         });
     }
 
@@ -446,6 +505,34 @@ impl Session {
     /// The room the user is in or enters.
     pub(crate) fn current_room(&self) -> Option<Room> {
         self.snapshot(|s| s.current().cloned())
+    }
+
+    /// Who plays to the room, by sender.
+    pub(crate) fn player(&self) -> Option<u32> {
+        self.snapshot(|s| s.player.filter(|_| s.room.is_some()))
+    }
+
+    /// Whether the user plays to the room.
+    pub(crate) fn plays_to_room(&self) -> bool {
+        self.snapshot(|s| s.player.is_some() && s.player == s.me)
+    }
+
+    /// Says who plays to the room.
+    pub(crate) fn who_plays(&self) -> Option<String> {
+        if self.plays_to_room() {
+            return Some("你正在播放".to_owned());
+        }
+        let player = self.person(self.player()?)?;
+        Some(format!("{} 正在播放", player.account.name))
+    }
+
+    /// Whether the user can play to the room from this device.
+    pub(crate) fn can_play(&self) -> bool {
+        self.can_play.get() && self.snapshot(|s| s.music)
+    }
+
+    pub(crate) fn bands(&self) -> Bands {
+        self.bands.get()
     }
 
     /// Someone in any room.
@@ -683,6 +770,7 @@ impl Session {
             snapshot: client.subscribe(),
             avatars: client.avatars(),
             meter: client.meter(),
+            bands: client.bands(),
         };
         batch(|| {
             self.snapshot.set(Snapshot::default());
@@ -796,6 +884,63 @@ impl Session {
         self.people.with_untracked(save_people);
         let volume = hearing.effective();
         self.command(Command::SetVolume { user, volume });
+    }
+
+    /// What can be played to the room, what is heard first.
+    pub(crate) async fn playables(&self) -> Playables {
+        let audio = self.audio.with(|audio| Arc::clone(audio));
+        let sources = background(async move {
+            let sources = audio.sources()?;
+            // The icons take their time.
+            let programs = sources.programs.into_iter().map(|program| {
+                let icon = program.icon.and_then(picture::program_icon);
+                (program.id, program.name, icon, program.sounds)
+            });
+            Ok::<_, AudioError>((programs.collect::<Vec<_>>(), sources.outputs))
+        });
+        let (programs, outputs) = match sources.await {
+            Ok(Ok(sources)) => sources,
+            Ok(Err(error)) => {
+                tracing::warn!("nothing can be listed to play: {error}");
+                Default::default()
+            }
+            Err(_) => Default::default(),
+        };
+        let programs = programs.into_iter();
+        let names = short_names(outputs.iter().map(|output| output.device.name.as_str()));
+        let outputs = outputs.into_iter().zip(names);
+        Playables {
+            programs: programs
+                .map(|(id, name, icon, sounds)| Playable {
+                    source: Source::Program(id),
+                    name,
+                    icon: icon.map(ImageSrc::from),
+                    sounds,
+                })
+                .collect(),
+            outputs: outputs
+                .map(|(output, name)| Playable {
+                    source: Source::Output(output.device.id),
+                    name,
+                    icon: None,
+                    sounds: output.sounds,
+                })
+                .collect(),
+        }
+    }
+
+    pub(crate) fn play(&self, source: Source) {
+        self.command(Command::Play(source));
+        self.close();
+    }
+
+    /// Stops what the user or, for a manager, someone else plays.
+    pub(crate) fn stop_playing(&self) {
+        if let Some(player) = untracked(|| self.player()) {
+            self.ends_playing.replace(true);
+            self.command(Command::StopPlaying(player));
+        }
+        self.close();
     }
 
     pub(crate) fn play_effect(&self, effect: Effect) {
@@ -1347,6 +1492,9 @@ impl Session {
         });
         let obsolete = match self.dialog.get_untracked() {
             Some(Dialog::Effects | Dialog::Emojis) => next.room.is_none(),
+            Some(Dialog::Listen) => {
+                next.room.is_none() || (last.player.is_some() && next.player.is_none())
+            }
             Some(Dialog::Person(sender) | Dialog::Kick(sender)) => find(&next, sender).is_none(),
             _ => false,
         };
@@ -1373,6 +1521,15 @@ impl Session {
                 room.map(|room| Some(room.settings.name.clone()))
             }
         });
+        let played = |s: &Snapshot| s.player.is_some() && s.player == s.me;
+        if problem == Some(Problem::NoSource) || (played(&next) && !played(&last)) {
+            self.ends_playing.replace(problem.is_some());
+        }
+        let stopped = played(&last)
+            && !played(&next)
+            && next.connection == ConnectionState::Online
+            && next.room == last.room
+            && !self.ends_playing.get();
         if next.joined && !last.joined {
             feel(Feel::Done);
         }
@@ -1408,6 +1565,9 @@ impl Session {
                 self.say(Icon::Leave, "你已不在房间里");
             }
         }
+        if stopped {
+            self.say(Icon::Listen, "管理员停止了播放");
+        }
         if password_changed {
             if self.dialog.get_untracked() == Some(Dialog::ChangePassword) {
                 self.close();
@@ -1434,6 +1594,7 @@ impl Session {
                         "当前密码不对"
                     }
                     Problem::Refused(code) => refusal(code),
+                    Problem::NoSource => "没有录到声音，那个程序可能已经关闭",
                     Problem::Offline => "没有连接到服务器，请稍后再试",
                 },
             );
@@ -1458,10 +1619,35 @@ fn find(snapshot: &Snapshot, sender: u32) -> Option<&Member> {
     members.find(|member| member.sender == sender)
 }
 
+/// Leaves out the adapter, which Windows puts in brackets after the name of an output,
+/// unless two outputs would then have the same name.
+fn short_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let names: Vec<_> = names.collect();
+    let short = |name: &'a str| name.split_once(" (").map_or(name, |(short, _)| short);
+    let is_single = |name| names.iter().filter(|other| short(other) == name).count() == 1;
+    let names = names.iter().map(|name| match short(name) {
+        short if is_single(short) => short.to_owned(),
+        _ => (*name).to_owned(),
+    });
+    names.collect()
+}
+
 /// What decides where the cards are.
 fn layout(snapshot: &Snapshot) -> Vec<(u32, Vec<u32>)> {
     let rooms = snapshot.rooms.iter();
     rooms
         .map(|room| (room.id, room.members.iter().map(|m| m.sender).collect()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_names;
+
+    #[test]
+    fn outputs_are_called_what_tells_them_apart() {
+        let names = ["耳机 (Realtek)", "扬声器 (Realtek)", "扬声器 (USB)", "HDMI"];
+        let short = ["耳机", "扬声器 (Realtek)", "扬声器 (USB)", "HDMI"];
+        assert_eq!(short_names(names.into_iter()), short);
+    }
 }

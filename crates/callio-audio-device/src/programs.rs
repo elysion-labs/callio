@@ -117,13 +117,16 @@ impl Programs {
         })
     }
 
-    /// Adds the program of a process that has a sound session.
-    pub(crate) fn add(&mut self, process: u32, sounds: bool) {
+    /// The program of a process that has a sound session, by its first process. `None`
+    /// for this app and for Windows itself.
+    pub(crate) fn program_of(&self, process: u32) -> Option<u32> {
         let first = first_of(&self.family, process);
-        // Zero is what Windows itself plays.
-        if process != 0 && first != first_of(&self.family, std::process::id()) {
-            *self.sounding.entry(first).or_default() |= sounds;
-        }
+        let us = first_of(&self.family, std::process::id());
+        (process != 0 && first != us).then_some(first)
+    }
+
+    pub(crate) fn add(&mut self, program: u32, sounds: bool) {
+        *self.sounding.entry(program).or_default() |= sounds;
     }
 
     /// Those that can be read, the ones that play something first.

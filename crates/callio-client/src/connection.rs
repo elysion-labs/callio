@@ -120,7 +120,7 @@ pub(crate) struct Connector {
     arrivals: Arc<Arrivals>,
     audio: Arc<dyn AudioBackend>,
     /// What this client plays to the room, also kept across connections.
-    source: Cell<Option<Source>>,
+    source: RefCell<Option<Source>>,
     hears: Cell<bool>,
     /// The room to be in, kept across connections.
     wanted: Cell<Option<u32>>,
@@ -166,7 +166,7 @@ impl Connector {
             voice,
             arrivals,
             audio,
-            source: Cell::new(None),
+            source: RefCell::new(None),
             hears: Cell::new(config.voice.music_volume > 0.0),
             wanted: Cell::new(None),
             inside: Cell::new(None),
@@ -274,13 +274,15 @@ impl Connector {
             match request {
                 Request::Join(room) => {
                     if self.wanted.get() != Some(room) {
-                        self.source.set(None);
+                        self.source.replace(None);
                     }
                     self.want(room);
                 }
                 Request::Leave => self.left(),
                 Request::Hear(hears) => self.hears.set(hears),
-                Request::StopPlaying(_) | Request::SourceEnded => self.source.set(None),
+                Request::StopPlaying(_) | Request::SourceEnded => {
+                    self.source.replace(None);
+                }
                 Request::Muted(_) | Request::Deafened(_) => self.remember(&request),
                 Request::SetAvatar(_) | Request::Play(_) | Request::Send(_) => {
                     self.report(Problem::Offline)
@@ -312,7 +314,7 @@ impl Connector {
 
     fn left(&self) {
         self.wanted.set(None);
-        self.source.set(None);
+        self.source.replace(None);
         if self.inside.take().is_some() {
             self.play(Sound::Left);
         }
@@ -498,18 +500,18 @@ impl Connector {
                     continue;
                 }
                 Request::Play(source) => {
-                    self.source.set(Some(source));
+                    self.source.replace(Some(source));
                     continue;
                 }
                 Request::StopPlaying(sender) if session.passes_music.get() => {
                     if sender == session.me {
-                        self.source.set(None);
+                        self.source.replace(None);
                     }
                     ClientMessage::StopPlaying { sender }
                 }
                 Request::StopPlaying(_) => continue,
                 Request::SourceEnded => {
-                    self.source.set(None);
+                    self.source.replace(None);
                     ClientMessage::StopPlaying { sender: session.me }
                 }
                 Request::Send(message) => message,
@@ -543,12 +545,12 @@ impl Connector {
             return Some(ClientMessage::ListenTogether { hear });
         }
         if session.failed_to_play.take() {
-            self.source.set(None);
+            self.source.replace(None);
             return Some(ClientMessage::StopPlaying { sender: session.me });
         }
         let ready = session.linked.get().is_some() && session.moving.get().is_none();
         let plays = session.asked_to_play.get() || session.player.get() == Some(session.me);
-        if ready && !plays && self.source.get().is_some() {
+        if ready && !plays && self.source.borrow().is_some() {
             session.asked_to_play.set(true);
             return Some(ClientMessage::StartPlaying);
         }
@@ -561,7 +563,7 @@ impl Connector {
         let me = Some(session.me);
         if player == me {
             session.asked_to_play.set(false);
-            if let Some(source) = self.source.get() {
+            if let Some(source) = self.source.borrow().clone() {
                 let audio = Arc::clone(&self.audio);
                 session.start(async move {
                     // It takes too long for the threads of a call.
@@ -572,7 +574,7 @@ impl Connector {
             }
         } else if before == me {
             // A manager stopped it, or this client is in another room.
-            self.source.set(None);
+            self.source.replace(None);
         }
         self.tell(voice::Command::Player(player));
         update(&self.shared, |s| {
@@ -659,7 +661,7 @@ impl Connector {
             ServerMessage::Error { code } => {
                 if code == ErrorCode::AlreadyPlaying {
                     session.asked_to_play.set(false);
-                    self.source.set(None);
+                    self.source.replace(None);
                 }
                 if let Some(Some(target)) = session.moving.get()
                     && matches!(code, ErrorCode::RoomFull | ErrorCode::NoSuchRoom)
@@ -855,7 +857,7 @@ impl Connector {
             Transfer::Stored(Err(problem)) => self.report(problem),
             Transfer::Tapped(Ok(tap)) => {
                 // It may have been stopped meanwhile.
-                if self.source.get().is_some() && session.player.get() == Some(session.me) {
+                if self.source.borrow().is_some() && session.player.get() == Some(session.me) {
                     self.tell(voice::Command::Tapped(tap));
                 }
             }

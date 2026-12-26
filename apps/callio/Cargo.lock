@@ -558,6 +558,7 @@ dependencies = [
  "neteq",
  "nnnoiseless",
  "opus",
+ "realfft",
  "sonora",
  "thiserror 2.0.24",
 ]
