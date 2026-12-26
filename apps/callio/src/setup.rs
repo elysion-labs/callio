@@ -345,6 +345,7 @@ pub(crate) fn refusal(code: ErrorCode) -> &'static str {
         ErrorCode::RoomNameTaken => "已经有同名房间",
         ErrorCode::TooManyRooms => "房间数量已到上限",
         ErrorCode::InvalidImage => "这张图片用不了，请换一张",
+        ErrorCode::AlreadyPlaying => "已经有人在播放了",
         ErrorCode::UnexpectedMessage | ErrorCode::Internal => "服务器出错了，请重试",
     }
 }

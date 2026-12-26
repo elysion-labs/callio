@@ -6,6 +6,8 @@
 mod android;
 pub mod fake;
 #[cfg(windows)]
+mod programs;
+#[cfg(windows)]
 mod windows;
 
 use std::{
@@ -20,7 +22,7 @@ use rtrb::{Consumer, Producer};
 use thiserror::Error;
 
 #[cfg(target_os = "android")]
-pub use android::AndroidBackend;
+pub use android::{AndroidBackend, set_projection};
 #[cfg(windows)]
 pub use windows::WasapiBackend;
 
@@ -136,6 +138,74 @@ impl AudioSession {
     }
 }
 
+/// A small picture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    /// Its width and height in pixels.
+    pub side: u32,
+    /// Red, green, blue and alpha of each pixel, row by row from the top.
+    pub rgba: Vec<u8>,
+}
+
+/// A running program that has something to do with sound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    /// Identifies it while it runs, and nothing else later.
+    pub id: u64,
+    /// Name to show.
+    pub name: String,
+    /// Its icon, if it has one.
+    pub icon: Option<Picture>,
+    /// Whether it plays something now.
+    pub sounds: bool,
+}
+
+/// An output device to listen to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Output {
+    /// Its identifier and name.
+    pub device: DeviceInfo,
+    /// Whether another program plays something on it now.
+    pub sounds: bool,
+}
+
+/// What there is to listen to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sources {
+    /// The programs, those that play something first.
+    pub programs: Vec<Program>,
+    /// The output devices, those that play something first.
+    pub outputs: Vec<Output>,
+}
+
+/// What a [`Tap`] listens to.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Source {
+    /// A [`Program`], by its identifier.
+    Program(u64),
+    /// What an output device plays, by its identifier, but not what this app plays there.
+    /// While this app does, the sound of programs on other devices comes too.
+    Output(String),
+    /// Everything that this computer plays, except this app.
+    Everything,
+}
+
+/// Gets what other programs play. Dropping it stops that.
+pub struct Tap {
+    /// Interleaved stereo. It goes on while the programs are silent.
+    pub samples: Consumer<f32>,
+    lost: Arc<AtomicBool>,
+    _stream: Box<dyn Any + Send>,
+}
+
+impl Tap {
+    /// Whether it stopped by itself, for example because the program ended.
+    #[must_use]
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Relaxed)
+    }
+}
+
 /// An audio system.
 pub trait AudioBackend: Send + Sync {
     /// Lists the devices. May take tens of milliseconds.
@@ -147,6 +217,31 @@ pub trait AudioBackend: Send + Sync {
 
     /// Starts streams on the devices of a route.
     fn open(&self, request: &OpenRequest) -> AudioSession;
+
+    /// Whether [`listen`](Self::listen) works on this system. May take tens of
+    /// milliseconds.
+    fn can_listen(&self) -> bool {
+        false
+    }
+
+    /// Lists what there is to listen to. May take tens of milliseconds.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the audio system does not answer.
+    fn sources(&self) -> Result<Sources, AudioError> {
+        Ok(Sources::default())
+    }
+
+    /// Starts to listen to what other programs play. May take tens of milliseconds.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the system cannot do it or the program is gone.
+    fn listen(&self, source: Source) -> Result<Tap, AudioError> {
+        let _ = source;
+        Err(AudioError("not supported on this system".to_owned()))
+    }
 }
 
 #[cfg(test)]

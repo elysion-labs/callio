@@ -17,6 +17,14 @@ pub(crate) const DRAWER: f32 = 300.0;
 /// Whole pages.
 pub(crate) const SLOW: f32 = 360.0;
 
+/// Before text that passes by starts to move, each time it comes round.
+const HOLD: f32 = 1_500.0;
+/// Of text that passes by, in points a millisecond. It can be read on the way.
+const PACE: f32 = 0.03;
+
+/// One turn of a record.
+const TURN: f32 = 4_000.0;
+
 /// Between two tiles of a wave.
 const WAVE_STEP: f32 = 40.0;
 /// Tiles after this one arrive together.
@@ -45,6 +53,37 @@ pub(crate) fn wave<E: Element>(element: E, index: usize) -> E {
 /// Grows into place while fading in.
 pub(crate) fn pop<E: Element>(element: E) -> E {
     enter(element, MotionChannel::Scale, 0.96, 1.0, BASE, 0.0)
+}
+
+/// Turns without end, as calmly as a record.
+pub(crate) fn revolve<E: Element>(element: E) -> E {
+    if reduce_motion() {
+        return element;
+    }
+    let timing = KeyframeTiming::new(TURN)
+        .easing(Easing::Linear)
+        .infinite()
+        .frame_rate(30.0);
+    let spec = MotionSpec::new(timing).values(MotionChannel::Rotate, [0.0, 360.0]);
+    element.bind_motion(&motion().entering(spec))
+}
+
+/// Goes `way` points to the left without end, and rests before each time.
+pub(crate) fn pass<E: Element>(element: E, way: f32) -> E {
+    let time = HOLD + way / PACE;
+    let timing = KeyframeTiming::new(time)
+        .easing(Easing::Linear)
+        .infinite()
+        .frame_rate(60.0);
+    let spec = MotionSpec::new(timing).track(
+        MotionChannel::TranslateX,
+        [
+            Keyframe::at(0.0, 0.0),
+            Keyframe::at(HOLD / time, 0.0),
+            Keyframe::at(1.0, -way),
+        ],
+    );
+    element.bind_motion(&motion().entering(spec))
 }
 
 /// Follows the `moves` once, evenly spread over `time_ms`, and stays where they end.

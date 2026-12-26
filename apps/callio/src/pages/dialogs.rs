@@ -3,7 +3,7 @@
 use callio_client::{MAX_ROOM_NAME, Role, RoomSettings};
 use nsh_core::prelude::*;
 
-use super::{effects, emojis, fact, message, people, settings, version, who};
+use super::{effects, emojis, fact, listen, message, people, settings, version, who};
 use crate::{
     session::{Dialog, Session},
     ui::{self, Icon, Variant, motion},
@@ -23,6 +23,7 @@ pub(crate) fn host(session: Session) -> AnyElement {
         Some(Dialog::SignOut) => "退出登录",
         Some(Dialog::Effects) => "音效",
         Some(Dialog::Emojis) => "表情",
+        Some(Dialog::Listen) => "一起听",
         Some(Dialog::Kick(_)) => "移出房间",
         Some(Dialog::People | Dialog::Account(_)) => "成员",
         Some(Dialog::RemoveAccount(_)) => "移除账号",
@@ -68,6 +69,7 @@ pub(crate) fn host(session: Session) -> AnyElement {
                             effects::board(session),
                             None,
                         ),
+                        Dialog::Listen => listen::listen(session),
                         Dialog::Emojis => framed(
                             ui::modal_title("表情", move || session.close()),
                             emojis::board(session),

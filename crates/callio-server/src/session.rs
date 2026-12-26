@@ -89,7 +89,7 @@ async fn run(incoming: Incoming, shared: &Shared) -> anyhow::Result<()> {
     let version = Notice::Version(env!("CARGO_PKG_VERSION").to_owned());
     let told = connection.clone();
     tokio::spawn(async move {
-        for notice in [version, Notice::PassesThrows] {
+        for notice in [version, Notice::PassesThrows, Notice::PassesMusic] {
             tell(told.clone(), notice).await;
         }
     });
@@ -130,6 +130,12 @@ async fn run(incoming: Incoming, shared: &Shared) -> anyhow::Result<()> {
                     }
                     Ok(())
                 }
+                ClientMessage::ListenTogether { hear } => {
+                    state.listen_together(sender, hear);
+                    Ok(())
+                }
+                ClientMessage::StartPlaying { title } => state.start_playing(sender, title),
+                ClientMessage::StopPlaying { sender: player } => state.stop_playing(sender, player),
                 ClientMessage::ListPeople => state.list_people(sender),
                 ClientMessage::Kick { sender: target } => state.kick(sender, target),
                 ClientMessage::RemoveAccount { user } => state.remove_account(sender, user),

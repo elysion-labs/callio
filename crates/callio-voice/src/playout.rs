@@ -7,6 +7,9 @@ use crate::{BLOCK_SAMPLES, PLAYBACK_FRAME, SAMPLE_RATE};
 const PAYLOAD_TYPE: u8 = 111;
 /// Upper bound of the delay the buffer builds up on a bad network.
 const MAX_DELAY_MS: i32 = 400;
+/// Music may come later than a voice, which nobody answers. More delay hides more of what
+/// the network does.
+const MUSIC_DELAY_MS: (i32, i32) = (120, 800);
 
 /// Turns one speaker's packets, in any order, into continuous stereo audio.
 pub struct Playout {
@@ -18,9 +21,22 @@ pub struct Playout {
 
 impl Default for Playout {
     fn default() -> Self {
+        Self::with_delay(0, MAX_DELAY_MS)
+    }
+}
+
+impl Playout {
+    /// For music, with more delay.
+    #[must_use]
+    pub fn music() -> Self {
+        Self::with_delay(MUSIC_DELAY_MS.0, MUSIC_DELAY_MS.1)
+    }
+
+    fn with_delay(least_ms: i32, most_ms: i32) -> Self {
         let mut neteq = NetEq::builder(Config {
             sample_rate_hz: SAMPLE_RATE as i32,
-            max_delay_ms: MAX_DELAY_MS,
+            min_delay_ms: least_ms,
+            max_delay_ms: most_ms,
             enable_muted_state: true,
             ..Config::default()
         })
@@ -38,9 +54,7 @@ impl Default for Playout {
             concealed: 0,
         }
     }
-}
 
-impl Playout {
     /// Adds a received Opus frame. Invalid, late and repeated frames are ignored.
     pub fn insert(&mut self, seq: u32, timestamp: u32, payload: &[u8]) {
         let header = RtpHeader {

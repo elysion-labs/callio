@@ -43,12 +43,12 @@ icons! {
     Create = "create",
     Crickets = "effect-crickets",
     Delete = "delete",
+    Disc = "disc",
     DrumRoll = "effect-drum-roll",
     Duck = "effect-duck",
     Echo = "echo",
     Effects = "effects",
     Emoji = "emoji",
-    Exclusive = "exclusive",
     Fanfare = "effect-fanfare",
     Fart = "effect-fart",
     Fingerprint = "fingerprint",
@@ -63,11 +63,13 @@ icons! {
     Laser = "effect-laser",
     Leave = "leave",
     Limiter = "limiter",
+    Listen = "listen",
     Lock = "lock",
     Log = "log",
     Members = "members",
     Mic = "mic",
     MicOff = "mic-off",
+    More = "more",
     Name = "name",
     Noise = "noise",
     Owner = "owner",
@@ -134,8 +136,16 @@ pub(super) fn chevron_down() -> impl IntoElement {
 }
 
 /// The arrow at the end of a line that opens something.
-pub(super) fn chevron_right() -> impl IntoElement {
+pub(super) fn chevron_right() -> Svg {
     glyph(include_str!("../../assets/icons/lucide/chevron-right.svg"))
+}
+
+/// The small arrow at the end of something slim that opens more.
+pub(crate) fn opens() -> impl IntoElement {
+    view()
+        .flex_shrink_0()
+        .text_color(super::tokens::muted)
+        .child(chevron_right().size(px(14.0)))
 }
 
 fn glyph(markup: &str) -> Svg {

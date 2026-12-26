@@ -14,7 +14,7 @@ use callio_audio_device::{
 };
 use callio_client::{
     Auth, Client, ClientConfig, Command, ConnectionState, Effect, Emoji, Role, RoomSettings,
-    ServerAddress, Snapshot, Talk, Token, VoiceSettings, sign_in,
+    ServerAddress, Snapshot, Source, Talk, Token, VoiceSettings, sign_in,
 };
 use callio_server::{Options, Server, Store};
 use callio_transport::{Link, ServerIdentity};
@@ -228,8 +228,9 @@ fn an_owner_sets_up_the_server_and_makes_a_room() {
     app.wait_for_within("text:开黑", WAIT).unwrap();
 
     app.press("text:开黑").unwrap();
-    app.wait_for_within("label:房间设置", WAIT).unwrap();
-    app.press("label:房间设置").unwrap();
+    app.wait_for_within("label:更多", WAIT).unwrap();
+    app.press("label:更多").unwrap();
+    app.press("text:房间设置").unwrap();
     app.wait_for("role:button[删除房间]").unwrap();
     app.press("label:关闭").unwrap();
     app.press("label:返回房间列表").unwrap();
@@ -324,6 +325,111 @@ fn everyone_sees_and_hears_an_effect() {
     app.wait_for("text:掌声").unwrap();
     friend.command(Command::DeleteRoom(1));
     app.wait_for_gone("text:掌声", WAIT).unwrap();
+}
+
+#[test]
+fn a_member_plays_and_hears_music() {
+    let server = TestServer::start();
+    let friend = server.friend("小红", &server.setup_code, 0.0);
+    friend.command(Command::Join(1));
+    let mut app = server.app(server.register("小明", ""));
+    app.press("text:大厅").unwrap();
+    app.wait_for_within("text:小红", WAIT).unwrap();
+
+    // What is heard is chosen from the start.
+    app.wait_for_within("label:一起听", WAIT).unwrap();
+    app.press("role:button[一起听]").unwrap();
+    app.wait_for_within("label:/正在出声/", WAIT).unwrap();
+    app.press("role:button[开始]").unwrap();
+    app.wait_for_within("text:你正在播放 player", WAIT).unwrap();
+    server.until(&friend, "the friend hears of it", |s| s.player.is_some());
+
+    app.press("label:你正在播放 player，切换或停止").unwrap();
+    app.wait_for("label:发给大家的音量").unwrap();
+    // Something else takes its place, and the box stays.
+    app.press("text:输出设备").unwrap();
+    app.press("label:speakers").unwrap();
+    app.wait_for("text:停止播放").unwrap();
+    server.until(&friend, "a device has no name", |s| {
+        s.player.is_some() && s.title.is_none()
+    });
+    app.press("text:停止播放").unwrap();
+    app.wait_for_gone("label:/^你正在播放/", WAIT).unwrap();
+    server.until(&friend, "it stopped", |s| s.player.is_none());
+
+    // A member can only set how loud others are.
+    friend.command(Command::Play {
+        source: Source::Everything,
+        title: Some("哔哩哔哩".to_owned()),
+    });
+    app.wait_for_within("text:小红 正在播放 哔哩哔哩", WAIT)
+        .unwrap();
+    app.press("role:button[一起听]").unwrap();
+    app.wait_for("label:音量").unwrap();
+    assert!(app.screen().id("text:停止播放").is_err());
+    app.press("label:关闭").unwrap();
+    app.press("label:返回房间列表").unwrap();
+    app.wait_for_gone("text:小红 正在播放 哔哩哔哩", WAIT)
+        .unwrap();
+    app.wait_for("text:通话中").unwrap();
+    app.press("label:回到 大厅").unwrap();
+    app.wait_for_within("text:小红 正在播放 哔哩哔哩", WAIT)
+        .unwrap();
+
+    // The box goes with the music.
+    app.press("label:小红 正在播放 哔哩哔哩，调节音量").unwrap();
+    app.wait_for("label:音量").unwrap();
+    let player = friend.subscribe().borrow().me.unwrap();
+    friend.command(Command::StopPlaying(player));
+    app.wait_for_gone("label:音量", WAIT).unwrap();
+}
+
+#[test]
+fn a_manager_stops_what_others_play() {
+    let server = TestServer::start();
+    let token = server.register("小明", &server.setup_code);
+    let friend = server.friend("小红", "", 0.0);
+    friend.command(Command::Join(1));
+    let mut app = server.app(token);
+    app.press("text:大厅").unwrap();
+    friend.command(Command::Play {
+        source: Source::Everything,
+        title: Some("哔哩哔哩".to_owned()),
+    });
+    app.wait_for_within("text:小红 正在播放 哔哩哔哩", WAIT)
+        .unwrap();
+
+    app.press("label:更多").unwrap();
+    app.wait_for("text:房间设置").unwrap();
+    app.press("text:一起听").unwrap();
+    app.press("text:停止播放").unwrap();
+    app.wait_for_gone("text:小红 正在播放 哔哩哔哩", WAIT)
+        .unwrap();
+    server.until(&friend, "it stopped", |s| s.player.is_none());
+
+    app.press("label:更多").unwrap();
+    app.press("text:房间设置").unwrap();
+    app.wait_for("text:删除房间").unwrap();
+}
+
+#[test]
+fn a_member_learns_that_a_manager_stopped_the_music() {
+    let server = TestServer::start();
+    let friend = server.friend("小红", &server.setup_code, 0.0);
+    friend.command(Command::Join(1));
+    let mut app = server.app(server.register("小明", ""));
+    app.press("text:大厅").unwrap();
+    app.wait_for_within("label:一起听", WAIT).unwrap();
+    app.press("role:button[一起听]").unwrap();
+    app.press("text:输出设备").unwrap();
+    app.wait_for_within("text:cable", WAIT).unwrap();
+    app.press("text:speakers").unwrap();
+    app.press("role:button[开始]").unwrap();
+    app.wait_for_within("text:你正在播放", WAIT).unwrap();
+    server.until(&friend, "the friend hears of it", |s| s.player.is_some());
+    let player = friend.subscribe().borrow().player.unwrap();
+    friend.command(Command::StopPlaying(player));
+    app.wait_for_within("text:管理员停止了播放", WAIT).unwrap();
 }
 
 #[test]
@@ -817,8 +923,7 @@ fn a_phone_opens_and_closes_the_drawer() {
         app.press("label:设置").unwrap();
         app.wait_for("text:提示").unwrap();
         app.press("text:设备").unwrap();
-        app.wait_for("label:独占音频").unwrap();
-        app.press("label:独占音频").unwrap();
+        app.wait_for("label:扬声器").unwrap();
         app.press("text:提示").unwrap();
         app.wait_for("label:震动反馈").unwrap();
         app.press("label:震动反馈").unwrap();
@@ -830,6 +935,29 @@ fn a_phone_opens_and_closes_the_drawer() {
     app.back().unwrap();
     app.wait_for_gone("label:震动反馈", WAIT).unwrap();
     app.wait_for("text:大厅").unwrap();
+}
+
+#[test]
+fn a_phone_plays_all_it_sounds_with_one_press() {
+    let server = TestServer::start();
+    let friend = server.friend("小红", &server.setup_code, 0.0);
+    friend.command(Command::Join(1));
+    let mut app = start_on_a_phone(server.signed_in(server.register("小明", "")));
+    app.wait_for_within("text:大厅", WAIT).unwrap();
+    app.press("text:大厅").unwrap();
+    app.wait_for_within("role:button[一起听]", WAIT).unwrap();
+    app.press("role:button[一起听]").unwrap();
+    app.wait_for_within("text:你正在播放", WAIT).unwrap();
+    server.until(&friend, "it plays without a name", |s| {
+        s.player.is_some() && s.title.is_none()
+    });
+
+    app.press("role:button[一起听]").unwrap();
+    app.wait_for("label:发给大家的音量").unwrap();
+    assert!(app.screen().id("text:输出设备").is_err());
+    app.press("text:停止播放").unwrap();
+    app.wait_for_gone("label:/^你正在播放/", WAIT).unwrap();
+    server.until(&friend, "it stopped", |s| s.player.is_none());
 }
 
 /// Dialogs over each other: what to press for each, and what only it shows.
@@ -865,9 +993,12 @@ const OVER_THE_ROOMS: &[Dialogs] = &[
     &[(&["text:添加房间"], "label:房间名")],
 ];
 
+/// Android asks by itself what to play.
+const TO_PLAY: &[Dialogs] = &[&[(&["label:更多", "text:一起听"], "text:输出设备")]];
+
 const OVER_A_ROOM: &[Dialogs] = &[
     &[
-        (&["label:房间设置"], "label:房间名"),
+        (&["label:更多", "text:房间设置"], "label:房间名"),
         (&["role:button[删除房间]"], "text:/^删除“/"),
     ],
     &[
@@ -900,7 +1031,11 @@ fn goes_back_through(app: &mut Headless, all: &[Dialogs]) {
     }
 }
 
-fn goes_back_everywhere(server: &TestServer, start: fn(Vec<(String, String)>) -> Headless) {
+fn goes_back_everywhere(
+    server: &TestServer,
+    start: fn(Vec<(String, String)>) -> Headless,
+    more: &[Dialogs],
+) {
     let token = server.register("小明", &server.setup_code);
     let friend = server.friend("小红", "", 0.0);
     friend.command(Command::Join(1));
@@ -910,6 +1045,7 @@ fn goes_back_everywhere(server: &TestServer, start: fn(Vec<(String, String)>) ->
     app.press("text:大厅").unwrap();
     app.wait_for_within("text:小红", WAIT).unwrap();
     goes_back_through(&mut app, OVER_A_ROOM);
+    goes_back_through(&mut app, more);
 
     // An open list goes before its dialog.
     app.press("label:设置").unwrap();
@@ -925,12 +1061,12 @@ fn goes_back_everywhere(server: &TestServer, start: fn(Vec<(String, String)>) ->
 
 #[test]
 fn back_on_a_phone_leaves_the_other_drawers_working() {
-    goes_back_everywhere(&TestServer::start(), start_on_a_phone);
+    goes_back_everywhere(&TestServer::start(), start_on_a_phone, &[]);
 }
 
 #[test]
 fn escape_leaves_the_other_dialogs_working() {
-    goes_back_everywhere(&TestServer::start(), start);
+    goes_back_everywhere(&TestServer::start(), start, TO_PLAY);
 }
 
 #[test]

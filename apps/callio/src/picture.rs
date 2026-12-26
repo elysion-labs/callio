@@ -3,8 +3,11 @@
 use std::io::Cursor;
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use callio_client::MAX_AVATAR;
-use image::{ImageError, ImageReader, codecs::jpeg::JpegEncoder, imageops::FilterType};
+use callio_client::{MAX_AVATAR, Picture};
+use image::{
+    ImageError, ImageFormat, ImageReader, RgbaImage, codecs::jpeg::JpegEncoder,
+    imageops::FilterType,
+};
 use nsh_core::element::ImageSrc;
 
 /// Sharp at the largest size the app shows, even on dense screens.
@@ -36,6 +39,15 @@ pub(crate) fn avatar(picked: &[u8]) -> Result<Vec<u8>, ImageError> {
 pub(crate) fn source(jpeg: &[u8]) -> ImageSrc {
     let data = BASE64_STANDARD.encode(jpeg);
     format!("data:image/jpeg;base64,{data}").into()
+}
+
+/// What an image element shows for the icon of a program, as a link that holds it.
+pub(crate) fn program_icon(picture: Picture) -> Option<String> {
+    let image = RgbaImage::from_raw(picture.side, picture.side, picture.rgba)?;
+    let mut png = Cursor::new(Vec::new());
+    image.write_to(&mut png, ImageFormat::Png).ok()?;
+    let data = BASE64_STANDARD.encode(png.get_ref());
+    Some(format!("data:image/png;base64,{data}"))
 }
 
 #[cfg(test)]

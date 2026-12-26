@@ -8,9 +8,9 @@ use std::{
 };
 
 use callio_client::{
-    Account, AudioBackend, Avatars, Client, ClientConfig, Command, ConnectionState, Effect, Emoji,
-    ErrorCode, Invite, Member, Meter, Problem, Role, Room, RoomSettings, Secret, Sent, SignInError,
-    Snapshot,
+    Account, AudioBackend, AudioError, Avatars, BANDS, Bands, Client, ClientConfig, Command,
+    ConnectionState, Effect, Emoji, ErrorCode, Invite, Member, Meter, Problem, Role, Room,
+    RoomSettings, Secret, Sent, SignInError, Snapshot, Source,
 };
 use nsh_core::{
     LayoutAnimation, LayoutCurve, LayoutTransition,
@@ -44,6 +44,8 @@ pub(crate) const ON_AVATAR_MS: f32 = 3_000.0;
 const METER_INTERVAL: Duration = Duration::from_millis(50);
 /// A held key opens the microphone this fast.
 const KEY_INTERVAL: Duration = Duration::from_millis(20);
+/// How long a phone may share its sound without playing it to the room.
+const UNUSED: Duration = Duration::from_secs(3);
 /// How often a running app looks for a newer version.
 const UPDATE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// Looking more often than this finds nothing new.
@@ -81,6 +83,8 @@ pub(crate) enum Dialog {
     Effects,
     /// The emoji to send or to throw.
     Emojis,
+    /// Starts to play to the room, or sets how loud it is.
+    Listen,
     /// Takes someone out of the room, by sender.
     Kick(u32),
     /// Everyone with an account, and the invites that still work.
@@ -141,11 +145,29 @@ pub(crate) enum OnAvatar {
     HighFive,
 }
 
+/// What the user can play to the room.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Playable {
+    pub(crate) source: Source,
+    pub(crate) name: String,
+    pub(crate) icon: Option<ImageSrc>,
+    /// Whether it is heard now.
+    pub(crate) sounds: bool,
+}
+
+/// All of them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Playables {
+    pub(crate) programs: Vec<Playable>,
+    pub(crate) outputs: Vec<Playable>,
+}
+
 /// What a running client reports.
 struct Reports {
     snapshot: watch::Receiver<Snapshot>,
     avatars: watch::Receiver<Avatars>,
     meter: watch::Receiver<Meter>,
+    bands: watch::Receiver<Bands>,
 }
 
 #[derive(Clone, Copy)]
@@ -164,6 +186,16 @@ pub(crate) struct Session {
     snapshot: Signal<Snapshot>,
     pictures: Signal<HashMap<callio_client::AvatarId, ImageSrc>>,
     meter: Signal<Meter>,
+    /// How loud the tones are of what someone plays, where it shows.
+    bands: Signal<Bands>,
+    /// This device can play to the room.
+    can_play: Signal<bool>,
+    /// The system lets this phone play its sound to the room.
+    shares: Signal<bool>,
+    /// What the user plays to the room, or did last.
+    source: Signal<Option<Source>>,
+    /// The end of what the user plays needs no message.
+    ends_playing: Stored<bool>,
     pub(crate) preferences: Signal<Preferences>,
     people: Signal<People>,
     page: Signal<Page>,
@@ -206,6 +238,11 @@ pub(crate) struct Session {
     looked: Stored<Option<Instant>>,
 }
 
+/// Whether there is nothing to choose from: Android gives the sound of all apps at once.
+pub(crate) fn plays_all_at_once() -> bool {
+    os() == nsh_core::platform::Os::Android
+}
+
 impl Session {
     pub(crate) fn new(audio: Arc<dyn AudioBackend>) -> Self {
         let session = Self {
@@ -221,6 +258,11 @@ impl Session {
             snapshot: signal(Snapshot::default()),
             pictures: signal(HashMap::new()),
             meter: signal(Meter::default()),
+            bands: signal([0.0; BANDS]),
+            can_play: signal(false),
+            shares: signal(false),
+            source: signal(None),
+            ends_playing: stored(false),
             preferences: signal(Preferences::load()),
             people: signal(load_people()),
             page: signal(Page::Welcome),
@@ -254,6 +296,7 @@ impl Session {
         session.look_for_update();
         set_interval(UPDATE_INTERVAL, move || session.look_for_update());
         session.follow_settings();
+        session.follow_player();
         if let Some(saved) = Saved::load()
             && session.start(saved)
         {
@@ -267,11 +310,16 @@ impl Session {
     fn follow_client(self) {
         effect(move || {
             let reports = self.reports.with(|reports| {
-                reports
-                    .as_ref()
-                    .map(|r| (r.snapshot.clone(), r.avatars.clone(), r.meter.clone()))
+                reports.as_ref().map(|r| {
+                    (
+                        r.snapshot.clone(),
+                        r.avatars.clone(),
+                        r.meter.clone(),
+                        r.bands.clone(),
+                    )
+                })
             });
-            let Some((mut snapshots, mut avatars, meters)) = reports else {
+            let Some((mut snapshots, mut avatars, meters, mut bands)) = reports else {
                 return;
             };
             spawn(async move {
@@ -292,6 +340,12 @@ impl Session {
                             pictures.entry(*id).or_insert_with(|| picture::source(jpeg));
                         }
                     });
+                }
+            });
+            spawn(async move {
+                while bands.changed().await.is_ok() {
+                    let bands = *bands.borrow_and_update();
+                    self.bands.set(bands);
                 }
             });
             set_interval(METER_INTERVAL, move || {
@@ -337,6 +391,27 @@ impl Session {
         });
     }
 
+    /// Finds out whether this device can play to the room, and measures what is played
+    /// where the user sees it.
+    fn follow_player(self) {
+        let audio = self.audio.with(|audio| Arc::clone(audio));
+        spawn(async move {
+            let can_play = background(async move { audio.can_listen() }).await;
+            self.can_play.set(can_play.unwrap_or_default());
+        });
+        let watched = computed(move || {
+            if self.window_hidden.get() {
+                return false;
+            }
+            self.page.get() == Page::Room && self.player().is_some() && !reduce_motion()
+        });
+        effect(move || {
+            // A new client does not measure.
+            self.reports.with(|_| ());
+            self.command(Command::SetWatching(watched.get()));
+        });
+    }
+
     /// Watches the key that opens the microphone, while it is needed.
     fn follow_talk_key(self) {
         let key = computed(move || {
@@ -374,6 +449,7 @@ impl Session {
     fn follow_system(self) {
         let (events, mut requests) = tokio::sync::mpsc::unbounded_channel();
         platform::listen(events);
+        self.unshare_when_unused();
         spawn(async move {
             while let Some(event) = requests.recv().await {
                 match event {
@@ -452,6 +528,36 @@ impl Session {
     /// The room the user is in or enters.
     pub(crate) fn current_room(&self) -> Option<Room> {
         self.snapshot(|s| s.current().cloned())
+    }
+
+    /// Who plays to the room, by sender.
+    pub(crate) fn player(&self) -> Option<u32> {
+        self.snapshot(|s| s.player.filter(|_| s.room.is_some()))
+    }
+
+    /// Whether the user plays to the room.
+    pub(crate) fn plays_to_room(&self) -> bool {
+        self.snapshot(|s| s.player.is_some() && s.player == s.me)
+    }
+
+    /// Says who plays to the room, and what.
+    pub(crate) fn who_plays(&self) -> Option<String> {
+        let title = self.snapshot(|s| s.title.clone());
+        let title = title.map_or_else(String::new, |title| format!(" {title}"));
+        if self.plays_to_room() {
+            return Some(format!("你正在播放{title}"));
+        }
+        let player = self.person(self.player()?)?;
+        Some(format!("{} 正在播放{title}", player.account.name))
+    }
+
+    /// Whether the user can play to the room from this device.
+    pub(crate) fn can_play(&self) -> bool {
+        self.can_play.get() && self.snapshot(|s| s.music)
+    }
+
+    pub(crate) fn bands(&self) -> Bands {
+        self.bands.get()
     }
 
     /// Someone in any room.
@@ -689,6 +795,7 @@ impl Session {
             snapshot: client.subscribe(),
             avatars: client.avatars(),
             meter: client.meter(),
+            bands: client.bands(),
         };
         batch(|| {
             self.snapshot.set(Snapshot::default());
@@ -750,9 +857,8 @@ impl Session {
             // Without the microphone the user can still listen.
             platform::request_permissions().await;
             session.command(Command::Join(room));
-            let exclusive = session.preferences.with_untracked(|p| p.exclusive);
             session.service.with(|service| {
-                service.get_or_insert_with(|| CallService::start(&name, exclusive));
+                service.get_or_insert_with(|| CallService::start(&name));
             });
             session.show(Page::Room);
         });
@@ -761,6 +867,8 @@ impl Session {
     pub(crate) fn leave(&self) {
         self.command(Command::Leave);
         feel(Feel::Strong);
+        // It ends with the service.
+        self.shares.set(false);
         self.service.replace(None);
         if self.page.get_untracked() == Page::Room {
             self.show(Page::Rooms);
@@ -802,6 +910,131 @@ impl Session {
         self.people.with_untracked(save_people);
         let volume = hearing.effective();
         self.command(Command::SetVolume { user, volume });
+    }
+
+    /// What can be played to the room, what is heard first.
+    pub(crate) async fn playables(&self) -> Playables {
+        let audio = self.audio.with(|audio| Arc::clone(audio));
+        let sources = background(async move {
+            let sources = audio.sources()?;
+            // The icons take their time.
+            let programs = sources.programs.into_iter().map(|program| {
+                let icon = program.icon.and_then(picture::program_icon);
+                (program.id, program.name, icon, program.sounds)
+            });
+            Ok::<_, AudioError>((programs.collect::<Vec<_>>(), sources.outputs))
+        });
+        let (programs, outputs) = match sources.await {
+            Ok(Ok(sources)) => sources,
+            Ok(Err(error)) => {
+                tracing::warn!("nothing can be listed to play: {error}");
+                Default::default()
+            }
+            Err(_) => Default::default(),
+        };
+        let programs = programs.into_iter();
+        let names = short_names(outputs.iter().map(|output| output.device.name.as_str()));
+        let outputs = outputs.into_iter().zip(names);
+        Playables {
+            programs: programs
+                .map(|(id, name, icon, sounds)| Playable {
+                    source: Source::Program(id),
+                    name,
+                    icon: icon.map(ImageSrc::from),
+                    sounds,
+                })
+                .collect(),
+            outputs: outputs
+                .map(|(output, name)| Playable {
+                    source: Source::Output(output.device.id),
+                    name,
+                    icon: None,
+                    sounds: output.sounds,
+                })
+                .collect(),
+        }
+    }
+
+    /// What the user plays to the room.
+    pub(crate) fn source(&self) -> Option<Source> {
+        self.source.get().filter(|_| self.plays_to_room())
+    }
+
+    /// Plays something to the room, or something else than before.
+    pub(crate) fn play(&self, playable: Playable) {
+        let Playable { source, name, .. } = playable;
+        self.source.set(Some(source.clone()));
+        // The names of the user's devices say nothing to the others.
+        let title = matches!(source, Source::Program(_)).then_some(name);
+        self.command(Command::Play { source, title });
+    }
+
+    /// Opens what there is to do about listening together. A phone has only one thing to
+    /// play, and the system asks before it does.
+    pub(crate) fn listen(&self) {
+        if !plays_all_at_once() || untracked(|| self.player()).is_some() {
+            return self.open(Dialog::Listen);
+        }
+        let session = *self;
+        // What is left of the last time must not end what begins now.
+        session.unshare();
+        let room = move || untracked(|| session.snapshot(|s| s.room));
+        let asked_in = room();
+        session.run(async move {
+            if !platform::share_sound().await {
+                return;
+            }
+            session.shares.set(true);
+            if room() != asked_in {
+                // The user agreed to play to another room, or was taken out of it.
+                return session.unshare();
+            }
+            let source = Source::Everything;
+            session.source.set(Some(source.clone()));
+            session.command(Command::Play {
+                source,
+                title: None,
+            });
+        });
+    }
+
+    /// Gives the system's permission back once nothing is played with it.
+    fn unshare_when_unused(self) {
+        let unused = move || {
+            let online = self.snapshot(|s| s.connection == ConnectionState::Online);
+            self.shares.get() && online && !self.plays_to_room()
+        };
+        let unused = computed(unused);
+        effect(move || {
+            if unused.get() {
+                // The server takes a moment to agree, also after a lost connection.
+                set_timeout(UNUSED, move || {
+                    if unused.get_untracked() {
+                        self.unshare();
+                    }
+                });
+            }
+        });
+    }
+
+    fn unshare(&self) {
+        if self.shares.get_untracked() {
+            self.shares.set(false);
+            platform::unshare_sound();
+        }
+    }
+
+    /// Stops what the user or, for a manager, someone else plays.
+    pub(crate) fn stop_playing(&self) {
+        if let Some(player) = untracked(|| self.player()) {
+            self.ends_playing.replace(true);
+            self.command(Command::StopPlaying(player));
+            if untracked(|| self.plays_to_room()) {
+                self.unshare();
+            }
+            feel(Feel::Strong);
+        }
+        self.close();
     }
 
     pub(crate) fn play_effect(&self, effect: Effect) {
@@ -991,11 +1224,6 @@ impl Session {
         if before.voice() != after.voice() {
             self.command(Command::SetVoice(after.voice()));
         }
-        self.service.with(|service| {
-            if let Some(service) = service {
-                service.set_exclusive(after.exclusive);
-            }
-        });
     }
 
     // Rooms and people.
@@ -1353,6 +1581,9 @@ impl Session {
         });
         let obsolete = match self.dialog.get_untracked() {
             Some(Dialog::Effects | Dialog::Emojis) => next.room.is_none(),
+            Some(Dialog::Listen) => {
+                next.room.is_none() || (last.player.is_some() && next.player.is_none())
+            }
             Some(Dialog::Person(sender) | Dialog::Kick(sender)) => find(&next, sender).is_none(),
             _ => false,
         };
@@ -1379,6 +1610,18 @@ impl Session {
                 room.map(|room| Some(room.settings.name.clone()))
             }
         });
+        let played = |s: &Snapshot| s.player.is_some() && s.player == s.me;
+        if problem == Some(Problem::NoSource) || (played(&next) && !played(&last)) {
+            self.ends_playing.replace(problem.is_some());
+        }
+        if played(&next) && !played(&last) {
+            feel(Feel::Done);
+        }
+        let stopped = played(&last)
+            && !played(&next)
+            && next.connection == ConnectionState::Online
+            && next.room == last.room
+            && !self.ends_playing.get();
         if next.joined && !last.joined {
             feel(Feel::Done);
         }
@@ -1414,6 +1657,9 @@ impl Session {
                 self.say(Icon::Leave, "你已不在房间里");
             }
         }
+        if stopped {
+            self.say(Icon::Listen, "管理员停止了播放");
+        }
         if password_changed {
             if self.dialog.get_untracked() == Some(Dialog::ChangePassword) {
                 self.close();
@@ -1440,6 +1686,10 @@ impl Session {
                         "当前密码不对"
                     }
                     Problem::Refused(code) => refusal(code),
+                    Problem::NoSource if !plays_all_at_once() => {
+                        "播放停止了，那个程序或设备已经不在"
+                    }
+                    Problem::NoSource => "系统停止了播放",
                     Problem::Offline => "没有连接到服务器，请稍后再试",
                 },
             );
@@ -1464,10 +1714,35 @@ fn find(snapshot: &Snapshot, sender: u32) -> Option<&Member> {
     members.find(|member| member.sender == sender)
 }
 
+/// Leaves out the adapter, which Windows puts in brackets after the name of an output,
+/// unless two outputs would then have the same name.
+fn short_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let names: Vec<_> = names.collect();
+    let short = |name: &'a str| name.split_once(" (").map_or(name, |(short, _)| short);
+    let is_single = |name| names.iter().filter(|other| short(other) == name).count() == 1;
+    let names = names.iter().map(|name| match short(name) {
+        short if is_single(short) => short.to_owned(),
+        _ => (*name).to_owned(),
+    });
+    names.collect()
+}
+
 /// What decides where the cards are.
 fn layout(snapshot: &Snapshot) -> Vec<(u32, Vec<u32>)> {
     let rooms = snapshot.rooms.iter();
     rooms
         .map(|room| (room.id, room.members.iter().map(|m| m.sender).collect()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_names;
+
+    #[test]
+    fn outputs_are_called_what_tells_them_apart() {
+        let names = ["耳机 (Realtek)", "扬声器 (Realtek)", "扬声器 (USB)", "HDMI"];
+        let short = ["耳机", "扬声器 (Realtek)", "扬声器 (USB)", "HDMI"];
+        assert_eq!(short_names(names.into_iter()), short);
+    }
 }

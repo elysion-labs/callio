@@ -4,7 +4,9 @@
 //! `CALLIO_PASSWORD`. `--new` creates the account.
 //!
 //! Type `m` to mute or unmute, `e NUMBER` to show an emoji, `t NUMBER` to
-//! throw one at who threw last or at someone in the room, `d` to list the devices,
+//! throw one at who threw last or at someone in the room, `p` to play what this computer
+//! plays to the room or `p ID` for one of the programs and outputs that
+//! `l` lists, `s` to stop it, `d` to list the devices,
 //! `i ID` or `o ID` to choose one, and `q` to quit.
 
 use std::{collections::HashMap, env, io, sync::Arc, thread};
@@ -13,7 +15,7 @@ use anyhow::{Context, anyhow, bail};
 use callio_audio_device::fake::FakeBackend;
 use callio_client::{
     AudioBackend, AudioSelection, Auth, Client, ClientConfig, Command, ConnectionState, Emoji,
-    Invite, ServerAddress, Snapshot, Suppressor, Talk, VoiceSettings, sign_in,
+    Invite, ServerAddress, Snapshot, Source, Suppressor, Talk, VoiceSettings, sign_in,
 };
 use tokio::sync::mpsc;
 
@@ -69,7 +71,7 @@ async fn main() -> anyhow::Result<()> {
             },
             volumes: HashMap::new(),
         },
-        backend,
+        Arc::clone(&backend),
     )?;
     client.command(Command::Join(room));
 
@@ -106,6 +108,28 @@ async fn main() -> anyhow::Result<()> {
                         client.command(Command::SetMuted(!muted));
                     }
                     "d" => println!("{:#?}", snapshots.borrow().audio.devices),
+                    "l" => println!("{:#?}", backend.sources().map(|all| {
+                        let programs = all.programs.into_iter();
+                        let programs = programs.map(|p| (p.id, p.name, p.sounds));
+                        (programs.collect::<Vec<_>>(), all.outputs)
+                    })),
+                    "p" => {
+                        let source = id.map_or(Source::Everything, |id| {
+                            id.parse().map_or(Source::Output(id), Source::Program)
+                        });
+                        let programs = backend.sources().map(|all| all.programs);
+                        let mut programs = programs.into_iter().flatten();
+                        let title = programs
+                            .find(|program| source == Source::Program(program.id))
+                            .map(|program| program.name);
+                        client.command(Command::Play { source, title });
+                    }
+                    "s" => {
+                        let player = snapshots.borrow().player;
+                        if let Some(player) = player {
+                            client.command(Command::StopPlaying(player));
+                        }
+                    }
                     "i" => selection.input = id,
                     "o" => selection.output = id,
                     "e" | "t" => {
@@ -131,7 +155,7 @@ async fn main() -> anyhow::Result<()> {
                             None => println!("0 to {}", Emoji::ALL.len() - 1),
                         }
                     }
-                    _ => println!("m, d, e NUMBER, t NUMBER, i ID, o ID or q"),
+                    _ => println!("m, d, l, p ID, s, e NUMBER, t NUMBER, i ID, o ID or q"),
                 }
                 if matches!(key, "i" | "o") {
                     client.command(Command::SelectAudio(selection.clone()));
@@ -161,7 +185,9 @@ fn describe(snapshot: &Snapshot) -> String {
             );
             let speaks = snapshot.speaking.contains(&member.sender);
             let mark = if speaks { "*" } else { "" };
-            format!("{}{mark} ({link})", member.account.name)
+            let plays = snapshot.player == Some(member.sender);
+            let plays = if plays { " plays" } else { "" };
+            format!("{}{mark}{plays} ({link})", member.account.name)
         })
         .collect();
     let audio = &snapshot.audio;

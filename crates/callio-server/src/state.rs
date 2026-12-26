@@ -8,8 +8,8 @@ use std::{
 
 use bytes::Bytes;
 use callio_proto::{
-    Account, ErrorCode, LinkStats, MAX_ROOM_NAME, Member, Person, Presence, Role, Room,
-    RoomSettings, ServerMessage, Token, VoicePacket,
+    Account, ErrorCode, LinkStats, MAX_ROOM_NAME, MAX_TITLE, Member, Person, Player, Presence,
+    Role, Room, RoomSettings, ServerMessage, Token, VoiceFlags, VoicePacket,
 };
 use quinn::Connection;
 use tokio::sync::mpsc;
@@ -28,10 +28,11 @@ const SPEAKING: Duration = Duration::from_millis(300);
 const SILENT_ROUNDS: u8 = 3;
 /// Sound effects and emoji of one client that come faster than this are dropped.
 const EFFECT_GAP: Duration = Duration::from_millis(250);
-/// Voice packets that one client may send in a second: twice what a microphone makes.
-const VOICE_RATE: f32 = 100.0;
-/// Voice packets that may come at once after the network held them back.
-const VOICE_BURST: f32 = 100.0;
+/// Packets of voice, and as many of music, that one client may send in a second: twice
+/// what a microphone makes.
+const PACKET_RATE: f32 = 100.0;
+/// Those that may come at once after the network held them back.
+const PACKET_BURST: f32 = 100.0;
 
 pub(crate) struct State {
     store: Arc<Store>,
@@ -49,6 +50,8 @@ struct Inner {
 
 struct Entry {
     settings: RoomSettings,
+    /// Who plays something to the room.
+    player: Option<Player>,
     /// Accounts that a private room lets in.
     guests: HashSet<u32>,
 }
@@ -57,6 +60,43 @@ impl Entry {
     fn admits(&self, account: &Account) -> bool {
         !self.settings.private || account.role.manages() || self.guests.contains(&account.user)
     }
+}
+
+/// Limits how many packets come.
+struct Allowance {
+    /// How many may come now, as of the last one.
+    left: f32,
+    last: Instant,
+}
+
+impl Allowance {
+    fn new() -> Self {
+        Self {
+            left: PACKET_BURST,
+            last: Instant::now(),
+        }
+    }
+
+    /// Counts a packet that came now. Whether it is within the limit.
+    fn take(&mut self) -> bool {
+        let now = Instant::now();
+        let passed = now.saturating_duration_since(self.last).as_secs_f32();
+        self.last = now;
+        self.left = (self.left + passed * PACKET_RATE).min(PACKET_BURST);
+        let may = self.left >= 1.0;
+        if may {
+            self.left -= 1.0;
+        }
+        may
+    }
+}
+
+/// A client that knows [`ClientMessage::ListenTogether`](callio_proto::ClientMessage).
+struct Listener {
+    /// Wants to get what is played.
+    hear: bool,
+    /// The player it was told last.
+    told: Option<Player>,
 }
 
 struct Peer {
@@ -72,8 +112,9 @@ struct Peer {
     /// Rounds since the last one.
     silent: u8,
     last_voice: Option<Instant>,
-    /// Voice packets that may come now, as of the last one.
-    voice_left: f32,
+    voice: Allowance,
+    music: Allowance,
+    listener: Option<Listener>,
     last_effect: Option<Instant>,
     /// The speakers this client was told last.
     told: Vec<u32>,
@@ -106,20 +147,6 @@ impl Peer {
         if self.silent >= SILENT_ROUNDS {
             self.connection.close(1_u32.into(), b"silent");
         }
-    }
-
-    /// Counts a voice packet that came now. Whether it is within the limit.
-    fn may_speak(&mut self) -> bool {
-        let now = Instant::now();
-        let passed = self.last_voice.replace(now).map_or(0.0, |last| {
-            now.saturating_duration_since(last).as_secs_f32()
-        });
-        self.voice_left = (self.voice_left + passed * VOICE_RATE).min(VOICE_BURST);
-        let may = self.voice_left >= 1.0;
-        if may {
-            self.voice_left -= 1.0;
-        }
-        may
     }
 
     /// Whether this client may play or show something to its room now.
@@ -175,6 +202,29 @@ impl Inner {
         for peer in self.peers.values() {
             peer.push(ServerMessage::Rooms(self.visible(&peer.account)));
         }
+        self.tell_players();
+    }
+
+    /// Ends what those play who left the room, then tells everyone who plays in theirs,
+    /// when that changed.
+    fn tell_players(&mut self) {
+        for (id, room) in &mut self.rooms {
+            let peer = room.player.as_ref();
+            let peer = peer.and_then(|player| self.peers.get(&player.sender));
+            if peer.is_none_or(|peer| peer.room != Some(*id)) {
+                room.player = None;
+            }
+        }
+        for peer in self.peers.values_mut() {
+            let room = peer.room.and_then(|room| self.rooms.get(&room));
+            let player = room.and_then(|room| room.player.as_ref());
+            if let Some(listener) = &mut peer.listener
+                && listener.told.as_ref() != player
+            {
+                listener.told = player.cloned();
+                peer.push(ServerMessage::Playing(player.cloned()));
+            }
+        }
     }
 
     fn visible(&self, account: &Account) -> Vec<Room> {
@@ -212,6 +262,7 @@ impl State {
         let rooms = store.rooms()?.into_iter().map(|room| {
             let entry = Entry {
                 settings: room.settings,
+                player: None,
                 guests: room.guests.into_iter().collect(),
             };
             (room.id, entry)
@@ -266,7 +317,9 @@ impl State {
                     received: 0,
                     silent: 0,
                     last_voice: None,
-                    voice_left: VOICE_BURST,
+                    voice: Allowance::new(),
+                    music: Allowance::new(),
+                    listener: None,
                     last_effect: None,
                     told: Vec::new(),
                 };
@@ -346,8 +399,12 @@ impl State {
         }
         let id = self.store.create_room(&settings)?;
         let mut inner = self.lock();
-        let guests = HashSet::new();
-        inner.rooms.insert(id, Entry { settings, guests });
+        let entry = Entry {
+            settings,
+            player: None,
+            guests: HashSet::new(),
+        };
+        inner.rooms.insert(id, entry);
         inner.sync();
         Ok(())
     }
@@ -520,22 +577,91 @@ impl State {
             return;
         };
         let room = packet.header.room;
+        let music = packet.header.flags.contains(VoiceFlags::MUSIC);
         let mut inner = self.lock();
+        let player = inner.rooms.get(&room).and_then(|room| room.player.as_ref());
+        let plays = player.is_some_and(|player| player.sender == sender);
         let Some(peer) = inner.peers.get_mut(&sender) else {
             return;
         };
         if packet.header.sender != sender || peer.room != Some(room) {
             return;
         }
-        if !peer.may_speak() {
-            return;
+        if music {
+            if !plays || !peer.music.take() {
+                return;
+            }
+        } else {
+            peer.last_voice = Some(Instant::now());
+            if !peer.voice.take() {
+                return;
+            }
         }
         for (id, peer) in inner.members(room) {
-            if *id != sender && !peer.presence.deafened {
+            let hears = !music || peer.listener.as_ref().is_some_and(|l| l.hear);
+            if *id != sender && !peer.presence.deafened && hears {
                 // Voice is best effort: a peer that cannot take the packet misses it.
                 let _ = peer.connection.send_datagram(datagram.clone());
             }
         }
+    }
+
+    pub(crate) fn listen_together(&self, sender: u32, hear: bool) {
+        let mut inner = self.lock();
+        if let Some(peer) = inner.peers.get_mut(&sender) {
+            let told = peer
+                .listener
+                .as_ref()
+                .and_then(|listener| listener.told.clone());
+            peer.listener = Some(Listener { hear, told });
+        }
+        inner.tell_players();
+    }
+
+    /// Makes the sender the one who plays to their room, or changes what they play.
+    pub(crate) fn start_playing(&self, sender: u32, title: Option<String>) -> Outcome<()> {
+        let mut inner = self.lock();
+        let peer = inner.peers.get_mut(&sender);
+        // The others hear every change, which nobody should make them hear all the time.
+        let (room, heard) = peer.map_or((None, false), |peer| (peer.room, peer.may_play()));
+        let entry = room.and_then(|room| inner.rooms.get_mut(&room));
+        let entry = entry.ok_or(ErrorCode::NoSuchRoom)?;
+        let turn = match &entry.player {
+            Some(player) if player.sender != sender => return Err(ErrorCode::AlreadyPlaying),
+            Some(player) => player.turn.wrapping_add(u32::from(heard)),
+            None => 0,
+        };
+        let title = title.and_then(|title| {
+            let title = title.chars().filter(|c| !c.is_control());
+            let title: String = title.take(MAX_TITLE).collect();
+            let title = title.trim();
+            (!title.is_empty()).then(|| title.to_owned())
+        });
+        entry.player = Some(Player {
+            sender,
+            title,
+            turn,
+        });
+        inner.tell_players();
+        Ok(())
+    }
+
+    /// Ends what `player` plays. Everyone may end their own, managers that of others.
+    pub(crate) fn stop_playing(&self, sender: u32, player: u32) -> Outcome<()> {
+        let mut inner = self.lock();
+        if sender != player {
+            inner.manager(sender)?;
+        }
+        let mut rooms = inner.rooms.values_mut();
+        // They may have stopped just now.
+        if let Some(room) = rooms.find(|room| {
+            let playing = room.player.as_ref();
+            playing.is_some_and(|playing| playing.sender == player)
+        }) {
+            room.player = None;
+        }
+        inner.tell_players();
+        Ok(())
     }
 
     /// Tells everyone in the sender's room, the sender too, to play a sound effect.

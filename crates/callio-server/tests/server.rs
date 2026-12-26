@@ -4,9 +4,9 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use callio_proto::{
-    Account, Auth, AvatarId, ClientMessage, ErrorCode, FileReply, FileRequest, MAX_AVATAR, Notice,
-    PROTOCOL_VERSION, Presence, Role, Room, RoomSettings, Secret, ServerInfo, ServerMessage, Token,
-    VoiceFlags, VoiceHeader, VoicePacket,
+    Account, Auth, AvatarId, ClientMessage, ErrorCode, FileReply, FileRequest, MAX_AVATAR,
+    MAX_TITLE, Notice, PROTOCOL_VERSION, Player, Presence, Role, Room, RoomSettings, Secret,
+    ServerInfo, ServerMessage, Token, VoiceFlags, VoiceHeader, VoicePacket,
 };
 use callio_server::{Options, Server, Store};
 use callio_transport::{
@@ -193,13 +193,29 @@ impl Client {
     }
 
     fn speak(&self, room: u32, sender: u32, payload: &[u8]) {
+        self.transmit(room, sender, VoiceFlags::SPEAKING, payload);
+    }
+
+    fn play(&self, payload: &[u8]) {
+        self.transmit(HALL, self.sender, VoiceFlags::MUSIC, payload);
+    }
+
+    async fn told_player(&mut self) -> Option<Player> {
+        self.until(|message| match message {
+            ServerMessage::Playing(player) => Some(player),
+            _ => None,
+        })
+        .await
+    }
+
+    fn transmit(&self, room: u32, sender: u32, flags: VoiceFlags, payload: &[u8]) {
         let header = VoiceHeader {
             room,
             sender,
             epoch: 0,
             seq: 0,
             timestamp: 0,
-            flags: VoiceFlags::SPEAKING,
+            flags,
         };
         let datagram = VoicePacket { header, payload }.encode().unwrap();
         self.connection.send_datagram(datagram.into()).unwrap();
@@ -499,6 +515,7 @@ async fn what_someone_throws_is_told_to_the_room() {
     for client in [&owner, &alice, &bob] {
         assert!(matches!(notice(client).await, Some(Notice::Version(_))));
         assert_eq!(notice(client).await, Some(Notice::PassesThrows));
+        assert_eq!(notice(client).await, Some(Notice::PassesMusic));
     }
     let (from, to) = (alice.sender, bob.sender);
     // Nobody else is where the owner is, and nobody hits themselves.
@@ -625,6 +642,75 @@ async fn voice_reaches_only_those_in_the_room_who_listen() {
     owner
         .until(|m| (m == ServerMessage::Speaking(Vec::new())).then_some(()))
         .await;
+}
+
+#[tokio::test]
+async fn one_at_a_time_plays_to_those_who_listen_together() {
+    let server = start(true);
+    let mut owner = Client::owner(&server).await;
+    owner.join(HALL).await;
+    let mut alice = Client::guest(&server, "alice").await;
+    let mut bob = Client::guest(&server, "bob").await;
+    let mut quiet = Client::guest(&server, "quiet").await;
+    // Knows nothing of this.
+    let old = Client::guest(&server, "old").await;
+    for client in [&mut owner, &mut alice, &mut bob] {
+        client
+            .send(ClientMessage::ListenTogether { hear: true })
+            .await;
+    }
+    quiet
+        .send(ClientMessage::ListenTogether { hear: false })
+        .await;
+
+    alice.play(b"too early");
+    bob.hears_nothing().await;
+    let start = |title: &str| ClientMessage::StartPlaying {
+        title: Some(title.to_owned()),
+    };
+    alice
+        .send(start(&format!(" a\nsong{}", "!".repeat(99))))
+        .await;
+    let sender = alice.sender;
+    for client in [&mut owner, &mut alice, &mut bob, &mut quiet] {
+        let player = client.told_player().await.unwrap();
+        assert_eq!(player.sender, sender);
+        let title = player.title.unwrap();
+        assert!(title.starts_with("asong!") && title.len() < MAX_TITLE);
+    }
+    // Something else is told too, even without a name.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    alice
+        .send(ClientMessage::StartPlaying { title: None })
+        .await;
+    for client in [&mut owner, &mut alice, &mut bob, &mut quiet] {
+        let player = client.told_player().await.unwrap();
+        assert_eq!((player.title, player.turn), (None, 1));
+    }
+    let start = start("mine");
+    assert_eq!(bob.refused(start).await, ErrorCode::AlreadyPlaying);
+    bob.play(b"forged");
+    alice.play(b"song");
+    bob.hears(b"song").await;
+    owner.hears(b"song").await;
+    tokio::join!(quiet.hears_nothing(), old.hears_nothing());
+
+    let stop = ClientMessage::StopPlaying { sender };
+    assert_eq!(bob.refused(stop.clone()).await, ErrorCode::NotAllowed);
+    owner.send(stop).await;
+    for client in [&mut owner, &mut alice, &mut bob, &mut quiet] {
+        assert_eq!(client.told_player().await, None);
+    }
+
+    // Who comes later is told, and leaving ends it.
+    bob.send(ClientMessage::StartPlaying { title: None }).await;
+    assert_eq!(alice.told_player().await.unwrap().sender, bob.sender);
+    let mut late = Client::guest(&server, "late").await;
+    late.send(ClientMessage::ListenTogether { hear: true })
+        .await;
+    assert_eq!(late.told_player().await.unwrap().sender, bob.sender);
+    bob.send(ClientMessage::Leave).await;
+    assert_eq!(late.told_player().await, None);
 }
 
 #[tokio::test]
@@ -859,12 +945,16 @@ async fn a_full_server_makes_no_account_and_keeps_the_invite() {
     let mut owner = Client::owner(&server).await;
     let code = owner.invite(None).await;
     let token = owner.token.unwrap();
-    let mut others = tokio::task::JoinSet::new();
-    for _ in 1..callio_server::MAX_CLIENTS {
-        let server = server.clone();
-        others.spawn(async move { Client::sign_in(&server, Auth::Token(token)).await });
+    // Not all at once: a busy machine would take too long for some of them.
+    let mut others = Vec::new();
+    while others.len() < callio_server::MAX_CLIENTS - 1 {
+        let mut some = tokio::task::JoinSet::new();
+        for _ in others.len()..(others.len() + 23).min(callio_server::MAX_CLIENTS - 1) {
+            let server = server.clone();
+            some.spawn(async move { Client::sign_in(&server, Auth::Token(token)).await });
+        }
+        others.extend(some.join_all().await);
     }
-    let mut others = others.join_all().await;
     assert!(others.iter().all(Result::is_ok));
 
     let auth = || register("alice", &code);

@@ -13,12 +13,14 @@ use std::{
 use rtrb::RingBuffer;
 
 use crate::{
-    AudioBackend, AudioError, AudioSession, Capture, DeviceInfo, DeviceList, OpenRequest, RING,
-    SAMPLE_RATE,
+    AudioBackend, AudioError, AudioSession, Capture, DeviceInfo, DeviceList, OpenRequest, Output,
+    Program, RING, SAMPLE_RATE, Source, Sources, Tap,
 };
 
 const TICK: Duration = Duration::from_millis(10);
 const TICK_SAMPLES: usize = 480;
+/// What the fake programs play.
+const PROGRAM_HZ: f32 = 660.0;
 /// Playback kept for inspection: one second of stereo.
 const HISTORY: usize = SAMPLE_RATE as usize * 2;
 
@@ -40,6 +42,8 @@ pub struct FakeBackend {
     lost: Mutex<Arc<AtomicBool>>,
     /// Another app uses the microphone.
     taken: AtomicBool,
+    /// The programs ended.
+    ended: Arc<AtomicBool>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -63,6 +67,7 @@ impl FakeBackend {
             played: Arc::default(),
             lost: Mutex::default(),
             taken: AtomicBool::new(false),
+            ended: Arc::default(),
         }
     }
 
@@ -79,6 +84,11 @@ impl FakeBackend {
     /// Makes the microphone refuse to open, or open again.
     pub fn take_microphone(&self, taken: bool) {
         self.taken.store(taken, Ordering::Relaxed);
+    }
+
+    /// Ends the programs that can be listened to.
+    pub fn end_programs(&self) {
+        self.ended.store(true, Ordering::Relaxed);
     }
 
     /// Everything that was opened, oldest first.
@@ -155,5 +165,68 @@ impl AudioBackend for FakeBackend {
             lost,
             _streams: vec![Box::new(StopOnDrop(stop))],
         }
+    }
+
+    fn can_listen(&self) -> bool {
+        true
+    }
+
+    fn sources(&self) -> Result<Sources, AudioError> {
+        if self.ended.load(Ordering::Relaxed) {
+            return Ok(Sources::default());
+        }
+        let programs = [(1, "player", true), (2, "browser", false)];
+        let programs = programs.map(|(id, name, sounds)| Program {
+            id,
+            name: name.to_owned(),
+            icon: None,
+            sounds,
+        });
+        let outputs = [("cable", true), ("speakers", false)];
+        let outputs = outputs.map(|(id, sounds)| Output {
+            device: device(id),
+            sounds,
+        });
+        Ok(Sources {
+            programs: programs.into(),
+            outputs: outputs.into(),
+        })
+    }
+
+    fn listen(&self, source: Source) -> Result<Tap, AudioError> {
+        // Like the list says.
+        let loudness = if source == Source::Program(2) {
+            0.0
+        } else {
+            0.3
+        };
+        let ended = Arc::clone(&self.ended);
+        if ended.load(Ordering::Relaxed) {
+            return Err(AudioError("the program is gone".to_owned()));
+        }
+        let (mut program, samples) = RingBuffer::new(RING);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (stopped, lost) = (Arc::clone(&stop), Arc::clone(&ended));
+        thread::spawn(move || {
+            let step = TAU * PROGRAM_HZ / SAMPLE_RATE as f32;
+            let mut phase = 0.0_f32;
+            let mut next = Instant::now();
+            while !stopped.load(Ordering::Relaxed) && !ended.load(Ordering::Relaxed) {
+                if program.slots() >= TICK_SAMPLES * 2 {
+                    for _ in 0..TICK_SAMPLES {
+                        let _ = program.push(loudness * phase.sin());
+                        let _ = program.push(loudness * phase.sin());
+                        phase = (phase + step) % TAU;
+                    }
+                }
+                next += TICK;
+                thread::sleep(next.saturating_duration_since(Instant::now()));
+            }
+        });
+        Ok(Tap {
+            samples,
+            lost,
+            _stream: Box::new(StopOnDrop(stop)),
+        })
     }
 }

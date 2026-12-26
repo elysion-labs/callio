@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 
-use callio_client::{AecMode, AudioSelection, Quality, Sounds, Suppressor, Talk, VoiceSettings};
+use callio_client::{
+    AecMode, AudioSelection, MusicQuality, Quality, Sounds, Suppressor, Talk, VoiceSettings,
+};
 use nsh_core::storage::Storage;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -29,6 +31,15 @@ pub(crate) enum Denoise {
     Deep,
 }
 
+/// How good what the user plays to the room sounds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum ShareQuality {
+    Saving,
+    #[default]
+    High,
+    Best,
+}
+
 /// When the microphone is sent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum TalkMode {
@@ -46,8 +57,6 @@ pub(crate) struct Preferences {
     pub(crate) output: Option<String>,
     pub(crate) input_volume: u8,
     pub(crate) output_volume: u8,
-    /// Other apps pause during a call. Only phones can choose.
-    pub(crate) exclusive: bool,
     /// Closing the window keeps the app beside the clock. Only desktops can choose.
     pub(crate) tray: bool,
     pub(crate) music: bool,
@@ -63,6 +72,11 @@ pub(crate) struct Preferences {
     pub(crate) member_sounds: bool,
     /// The volume of the effects that people play, in percent.
     pub(crate) effect_volume: u8,
+    /// The volume of what others play to the room, in percent.
+    pub(crate) listen_volume: u8,
+    /// How loud the others get what the user plays, in percent.
+    pub(crate) share_volume: u8,
+    pub(crate) share_quality: ShareQuality,
     /// The phone moves when something is pressed or happens.
     pub(crate) haptics: bool,
     pub(crate) talk: TalkMode,
@@ -78,7 +92,6 @@ impl Default for Preferences {
             output: None,
             input_volume: 100,
             output_volume: 100,
-            exclusive: true,
             tray: true,
             music: false,
             echo: Echo::default(),
@@ -89,6 +102,9 @@ impl Default for Preferences {
             own_sounds: true,
             member_sounds: true,
             effect_volume: 70,
+            listen_volume: 70,
+            share_volume: 100,
+            share_quality: ShareQuality::default(),
             haptics: true,
             talk: TalkMode::default(),
             sensitivity: 50,
@@ -148,6 +164,13 @@ impl Preferences {
                 own: self.own_sounds,
                 members: self.member_sounds,
                 effects: f32::from(self.effect_volume) / 100.0,
+            },
+            music_volume: f32::from(self.listen_volume) / 100.0,
+            share_volume: f32::from(self.share_volume) / 100.0,
+            share_quality: match self.share_quality {
+                ShareQuality::Saving => MusicQuality::Saving,
+                ShareQuality::High => MusicQuality::High,
+                ShareQuality::Best => MusicQuality::Best,
             },
         }
     }

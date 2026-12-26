@@ -340,10 +340,12 @@ version = "0.1.1"
 dependencies = [
  "deep_filter",
  "earshot",
+ "fastrand",
  "ndarray",
  "neteq",
  "nnnoiseless",
  "opus",
+ "realfft",
  "sonora",
  "thiserror 2.0.24",
 ]

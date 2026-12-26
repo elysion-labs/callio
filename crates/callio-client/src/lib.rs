@@ -2,6 +2,7 @@
 //! automatic reconnection.
 
 mod connection;
+mod cue;
 mod effect;
 mod emoji;
 mod greeting;
@@ -20,20 +21,26 @@ use std::{
 
 use bytes::Bytes;
 use callio_audio_device::Route;
-pub use callio_audio_device::{AudioBackend, AudioError, AudioSelection, DeviceInfo, DeviceList};
+pub use callio_audio_device::{
+    AudioBackend, AudioError, AudioSelection, DeviceInfo, DeviceList, Output, Picture, Program,
+    Source, Sources,
+};
 use callio_proto::ClientMessage;
 pub use callio_proto::{
     Account, Auth, AvatarId, ErrorCode, MAX_AVATAR, MAX_NAME, MAX_ROOM_NAME, MIN_PASSWORD, Member,
     OpenInvite, Person, Presence, Role, Room, RoomSettings, Secret, ServerInfo, Token,
 };
 pub use callio_transport::{Fingerprint, Link as Invite, ParseLinkError as ParseInviteError};
-pub use callio_voice::{Meter, Quality, Suppressor};
+pub use callio_voice::{BANDS, Bands, Meter, MusicQuality, Quality, Suppressor};
 pub use effect::Effect;
 pub use emoji::Emoji;
 pub use greeting::{ServerAddress, SignInError, look_up, sign_in};
 use tokio::sync::{mpsc, watch};
 
-use crate::{connection::Request, sound::Sound};
+use crate::{
+    connection::{Request, Wish},
+    sound::Sound,
+};
 
 /// Who removes the echo of the speakers from the microphone.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -98,6 +105,12 @@ pub struct VoiceSettings {
     pub input_volume: f32,
     /// The volume of everyone together, from 0 to 2.
     pub output_volume: f32,
+    /// The volume of what someone else plays, from 0 to 2. At 0 it is not even received.
+    pub music_volume: f32,
+    /// How loud the others get what this client plays, from 0 to 2.
+    pub share_volume: f32,
+    /// How good it sounds.
+    pub share_quality: MusicQuality,
     /// Short sounds for what happens. Turning some on plays one of them.
     pub sounds: Sounds,
 }
@@ -113,6 +126,9 @@ impl Default for VoiceSettings {
             talk: Talk::Voice(0.5),
             input_volume: 1.0,
             output_volume: 1.0,
+            music_volume: 1.0,
+            share_volume: 1.0,
+            share_quality: MusicQuality::default(),
             sounds: Sounds::default(),
         }
     }
@@ -168,6 +184,19 @@ pub enum Command {
         /// Which one.
         emoji: Emoji,
     },
+    /// Play what other programs play to everyone in the room. Only when
+    /// [`Snapshot::music`]. [`Snapshot::player`] tells when it runs, and it goes on after a
+    /// reconnection. Whoever plays already changes to it.
+    Play {
+        /// Where it comes from.
+        source: Source,
+        /// What the others are told that plays.
+        title: Option<String>,
+    },
+    /// End what someone plays, by sender. Only managers may end what others play.
+    StopPlaying(u32),
+    /// Measure what is played, see [`Client::bands`].
+    SetWatching(bool),
     /// Set someone's volume, from 0 to 2.
     SetVolume {
         /// Whose account.
@@ -288,6 +317,9 @@ pub enum Problem {
     Refused(ErrorCode),
     /// There is no connection.
     Offline,
+    /// This device does not give the sound that [`Command::Play`] asked for, or not any
+    /// more.
+    NoSource,
 }
 
 /// Something that happened. Its number tells it from an equal one before.
@@ -382,6 +414,12 @@ pub struct Snapshot {
     pub emojis: Vec<Event<Sent>>,
     /// The server passes on what people throw at each other.
     pub throws: bool,
+    /// The server passes on what people play to each other.
+    pub music: bool,
+    /// Who plays something to this client's room, maybe itself.
+    pub player: Option<u32>,
+    /// What they play, if it has a name.
+    pub title: Option<String>,
     /// The microphone is not sent.
     pub muted: bool,
     /// The others are not played.
@@ -420,6 +458,7 @@ pub struct Client {
     snapshot: watch::Receiver<Snapshot>,
     avatars: watch::Receiver<Avatars>,
     meter: watch::Receiver<Meter>,
+    bands: watch::Receiver<Bands>,
     requests: mpsc::UnboundedSender<Request>,
     voice: std_mpsc::Sender<voice::Command>,
     threads: Vec<JoinHandle<()>>,
@@ -436,6 +475,7 @@ impl Client {
         let shared = Arc::new(shared);
         let (avatars, seen_avatars) = watch::channel(Avatars::default());
         let (measured, meter) = watch::channel(Meter::default());
+        let (looked, bands) = watch::channel([0.0; BANDS]);
         let (requests, wanted) = mpsc::unbounded_channel();
         let (voice, voice_commands) = std_mpsc::channel();
         let arrivals = Arc::new(voice::Arrivals::default());
@@ -445,13 +485,19 @@ impl Client {
 
         let (backend, settings, state) = (Arc::clone(&audio), config.clone(), Arc::clone(&shared));
         let (monitor, arrived) = (voice.clone(), Arc::clone(&arrivals));
+        let (listener, back) = (Arc::clone(&audio), requests.downgrade());
         let mut threads = vec![
             thread::Builder::new()
                 .name("callio-voice".to_owned())
                 // Made there, because the noise suppression cannot change threads.
                 .spawn(move || {
-                    voice::Worker::new(backend, &settings, state, arrived, measured)
-                        .run(&voice_commands);
+                    let reports = voice::Reports {
+                        shared: state,
+                        meter: measured,
+                        bands: looked,
+                        requests: back,
+                    };
+                    voice::Worker::new(backend, &settings, arrived, reports).run(&voice_commands);
                 })?,
         ];
         thread::Builder::new()
@@ -463,6 +509,7 @@ impl Client {
             avatars,
             voice.clone(),
             arrivals,
+            listener,
         );
         threads.push(
             thread::Builder::new()
@@ -474,6 +521,7 @@ impl Client {
             snapshot,
             avatars: seen_avatars,
             meter,
+            bands,
             requests,
             voice,
             threads,
@@ -504,8 +552,23 @@ impl Client {
                 self.tell(voice::Command::Volume { user, volume });
             }
             Command::SelectAudio(selection) => self.tell(voice::Command::Select(selection)),
-            Command::SetVoice(settings) => self.tell(voice::Command::Settings(settings)),
-            Command::Join(room) => self.ask(Request::Join(room)),
+            Command::SetVoice(settings) => {
+                self.tell(voice::Command::Settings(settings));
+                self.ask(Request::Hear(settings.music_volume > 0.0));
+            }
+            Command::Play { source, title } => {
+                let room = self.snapshot.borrow().room;
+                self.ask(Request::Play(Wish { source, title }, room));
+            }
+            Command::StopPlaying(sender) => self.ask(Request::StopPlaying(sender)),
+            Command::SetWatching(on) => self.tell(voice::Command::Watch(on)),
+            Command::Join(room) => {
+                if !self.requests.is_closed() {
+                    // At once, so that what the user plays next is meant for that room.
+                    connection::go_to(&self.shared, room);
+                }
+                self.ask(Request::Join(room));
+            }
             Command::Leave => self.ask(Request::Leave),
             Command::SetAvatar(image) => self.ask(Request::SetAvatar(image)),
             Command::CreateRoom(settings) => self.send(ClientMessage::CreateRoom(settings)),
@@ -570,6 +633,12 @@ impl Client {
     #[must_use]
     pub fn meter(&self) -> watch::Receiver<Meter> {
         self.meter.clone()
+    }
+
+    /// How loud the tones are of what someone plays, while [`Command::SetWatching`] is on.
+    #[must_use]
+    pub fn bands(&self) -> watch::Receiver<Bands> {
+        self.bands.clone()
     }
 
     /// Disconnects and waits until the server was told, for up to a second.

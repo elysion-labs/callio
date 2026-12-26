@@ -29,8 +29,12 @@ pub(crate) fn body<S: Styled>(element: S) -> S {
 
 /// The title of a page or a dialog.
 pub(crate) fn heading(title: impl IntoReactive<SharedString>) -> Text {
-    text(title)
-        .text_xl()
+    as_heading(text(title)).text_xl()
+}
+
+/// Looks and reads like a heading, in the size of the text.
+pub(super) fn as_heading(title: Text) -> Text {
+    title
         .font_weight(FontWeight::SEMIBOLD)
         .role(AccessibilityRole::Header)
 }

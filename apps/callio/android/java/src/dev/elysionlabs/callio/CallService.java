@@ -14,10 +14,10 @@ import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.drawable.Icon;
-import android.media.AudioAttributes;
-import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.net.Uri;
@@ -35,15 +35,17 @@ import android.provider.Settings;
  * Keeps a call and its microphone running in the background, with a notification to mute and leave.
  *
  * <p>It pauses the call for a phone call, and keeps the processor and the Wi-Fi awake while the
- * screen is off. If the user wants the sound for the call alone, it holds the audio focus, so that
- * other apps pause.
+ * screen is off. It never asks for the audio focus, so that other apps play on beside the call.
+ *
+ * <p>While the user plays the sound of the phone to the room, it holds the system's permission for
+ * that, a media projection.
  *
  * <p>A media session puts the call among the system's media controls.
  *
  * <p>It tells the app what the user and the system want through the {@link #ACTION} broadcast.
  */
-public final class CallService extends Service implements AudioManager.OnAudioFocusChangeListener {
-    /** Broadcast with an {@link #EVENT} extra: "mute", "leave", "hold" or "resume". */
+public final class CallService extends Service {
+    /** Broadcast with an {@link #EVENT} extra: "mute", "leave", "hold", "resume", "shared", "refused" or "unshared". */
     static final String ACTION = "dev.elysionlabs.callio.CALL";
 
     static final String EVENT = "event";
@@ -53,7 +55,6 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
 
     private MediaSession session;
     private Bitmap art;
-    private AudioFocusRequest focus;
     private PowerManager.WakeLock processor;
     private WifiManager.WifiLock wifi;
 
@@ -63,11 +64,11 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
     /** Checks the mode before Android 12. */
     private final Handler timer = new Handler(Looper.getMainLooper());
 
-    /** Whether other apps should pause. */
-    private boolean exclusive;
+    /** Gives what other apps play, while the user shares it. */
+    private static volatile MediaProjection projection;
 
-    /** Another app has the focus for a while. */
-    private boolean interrupted;
+    /** What the notification shows. */
+    private Intent shown;
 
     private boolean phoneCall;
     private boolean held;
@@ -83,20 +84,41 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
             String text,
             String mute,
             String leave,
-            boolean muted,
-            boolean exclusive) {
+            boolean muted) {
         context.startService(
                 new Intent(context, CallService.class)
                         .putExtra("title", title)
                         .putExtra("text", text)
                         .putExtra("mute", mute)
                         .putExtra("leave", leave)
-                        .putExtra("muted", muted)
-                        .putExtra("exclusive", exclusive));
+                        .putExtra("muted", muted));
     }
 
     public static void stop(Context context) {
         context.stopService(new Intent(context, CallService.class));
+    }
+
+    /** The system's dialog that asks whether the app may take what others play. From Android 10. */
+    public static Intent askToShare(Context context) {
+        return context.getSystemService(MediaProjectionManager.class).createScreenCaptureIntent();
+    }
+
+    /** Uses what the user answered in that dialog. "shared" or "refused" follows. */
+    public static void share(Context context, int code, Intent answer) {
+        context.startService(
+                new Intent(context, CallService.class)
+                        .putExtra("code", code)
+                        .putExtra("answer", answer));
+    }
+
+    /** Gives the permission back. */
+    public static void unshare(Context context) {
+        context.startService(new Intent(context, CallService.class).putExtra("unshare", true));
+    }
+
+    /** The permission, or null. */
+    public static MediaProjection projection() {
+        return projection;
     }
 
     @Override
@@ -109,18 +131,6 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
         openSession();
         stayAwake();
         AudioManager audio = getSystemService(AudioManager.class);
-        // Transient, so that music goes on after the call.
-        focus =
-                new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-                        .setAudioAttributes(
-                                new AudioAttributes.Builder()
-                                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                        .build())
-                        .setAcceptsDelayedFocusGain(true)
-                        .setOnAudioFocusChangeListener(this)
-                        .build();
-        // The focus does not tell of every phone call: the service may not have it.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             AudioManager.OnModeChangedListener listener =
                     mode -> {
@@ -140,23 +150,6 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
         phoneCall = getSystemService(AudioManager.class).getMode() == AudioManager.MODE_IN_CALL;
         holdOrResume();
         timer.postDelayed(this::checkMode, MODE_CHECK_MILLIS);
-    }
-
-    /** Pauses other apps, or lets them play beside the call. */
-    private void setExclusive(boolean wanted) {
-        if (exclusive == wanted) {
-            return;
-        }
-        exclusive = wanted;
-        AudioManager audio = getSystemService(AudioManager.class);
-        if (wanted) {
-            // It is delayed while a phone call runs.
-            interrupted = audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_DELAYED;
-        } else {
-            audio.abandonAudioFocusRequest(focus);
-            interrupted = false;
-        }
-        holdOrResume();
     }
 
     private void openSession() {
@@ -217,15 +210,80 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
 
     /** Tells the app when the microphone must be free for someone else, and when no longer. */
     private void holdOrResume() {
-        boolean hold = interrupted || phoneCall;
-        if (held != hold) {
-            held = hold;
-            sendBroadcast(event(hold ? "hold" : "resume"));
+        if (held != phoneCall) {
+            held = phoneCall;
+            sendBroadcast(event(held ? "hold" : "resume"));
         }
     }
 
     @Override
+    @SuppressWarnings("deprecation") // The newer way to get the answer needs Android 13.
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent.hasExtra("title")) {
+            shown = intent;
+        }
+        if (shown == null) {
+            // The call ended meanwhile. The app may wait for an answer.
+            if (intent.hasExtra("answer")) {
+                sendBroadcast(event("refused"));
+            }
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        Intent answer = intent.getParcelableExtra("answer");
+        if (answer != null) {
+            // The system gives the projection only to a service that already shows.
+            show(shown, true);
+            takeSound(intent.getIntExtra("code", 0), answer);
+            return START_NOT_STICKY;
+        }
+        if (intent.getBooleanExtra("unshare", false)) {
+            endSound();
+        }
+        show(shown, projection != null);
+        return START_NOT_STICKY;
+    }
+
+    private void takeSound(int code, Intent answer) {
+        MediaProjection before = projection;
+        if (before != null) {
+            // Silently: the answer below tells the app.
+            projection = null;
+            before.stop();
+        }
+        MediaProjection given =
+                getSystemService(MediaProjectionManager.class).getMediaProjection(code, answer);
+        if (given == null) {
+            show(shown, false);
+            sendBroadcast(event("refused"));
+            return;
+        }
+        given.registerCallback(
+                new MediaProjection.Callback() {
+                    @Override
+                    public void onStop() {
+                        // The user took it back, or the screen was locked.
+                        if (projection == given) {
+                            endSound();
+                            show(shown, false);
+                        }
+                    }
+                },
+                timer);
+        projection = given;
+        sendBroadcast(event("shared"));
+    }
+
+    private void endSound() {
+        MediaProjection held = projection;
+        if (held != null) {
+            projection = null;
+            held.stop();
+            sendBroadcast(event("unshared"));
+        }
+    }
+
+    private void show(Intent intent, boolean shares) {
         String title = intent.getStringExtra("title");
         String text = intent.getStringExtra("text");
         String mute = intent.getStringExtra("mute");
@@ -234,7 +292,6 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
         int muteIcon =
                 drawable(intent.getBooleanExtra("muted", false) ? "callio_mic" : "callio_mic_off");
         describe(title, text, mute, leave, muteIcon);
-        setExclusive(intent.getBooleanExtra("exclusive", true));
         Notification.Builder builder =
                 new Notification.Builder(this, CHANNEL)
                         .setSmallIcon(drawable("callio_mic"))
@@ -266,24 +323,13 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
                     == PackageManager.PERMISSION_GRANTED) {
                 types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
             }
+            if (shares) {
+                types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
+            }
             startForeground(NOTIFICATION, notification, types);
         } else {
             startForeground(NOTIFICATION, notification);
         }
-        return START_NOT_STICKY;
-    }
-
-    @Override
-    public void onAudioFocusChange(int change) {
-        // A permanent loss is another app playing media, which can go on beside the call.
-        // One that may duck is a short sound, such as directions.
-        if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-            interrupted = true;
-        } else if (change == AudioManager.AUDIOFOCUS_GAIN
-                || change == AudioManager.AUDIOFOCUS_LOSS) {
-            interrupted = false;
-        }
-        holdOrResume();
     }
 
     @Override
@@ -294,9 +340,9 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
 
     @Override
     public void onDestroy() {
+        endSound();
         session.release();
         AudioManager audio = getSystemService(AudioManager.class);
-        audio.abandonAudioFocusRequest(focus);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             audio.removeOnModeChangedListener((AudioManager.OnModeChangedListener) modes);
         }
@@ -304,7 +350,6 @@ public final class CallService extends Service implements AudioManager.OnAudioFo
         wifi.release();
         processor.release();
         // The next call starts with the devices.
-        interrupted = false;
         phoneCall = false;
         holdOrResume();
     }

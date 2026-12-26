@@ -8,7 +8,9 @@ mod codec;
 mod denoise;
 mod limiter;
 mod mixer;
+mod music;
 mod playout;
+mod spectrum;
 mod vad;
 
 use thiserror::Error;
@@ -18,7 +20,9 @@ pub use codec::{Channels, Quality};
 pub use denoise::Suppressor;
 pub use limiter::Limiter;
 pub use mixer::Mixer;
+pub use music::{MusicEncoder, MusicQuality};
 pub use playout::Playout;
+pub use spectrum::{BANDS, Bands, Spectrum};
 
 /// Sample rate of all audio in this crate.
 pub const SAMPLE_RATE: u32 = 48_000;

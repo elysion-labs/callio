@@ -9,7 +9,7 @@ use crate::ui::Corners;
 
 use crate::{
     session::{Dialog, Page, Session},
-    ui::{self, Icon, motion},
+    ui::{self, Choice, Icon, motion},
 };
 
 /// The most buttons that the bar holds.
@@ -25,6 +25,11 @@ struct Sizes {
     held: f32,
     gap: f32,
     padding: f32,
+    /// The row that says who plays, and its icon.
+    row: f32,
+    disc: f32,
+    /// The most that the text in that row takes, so that the waves keep some room.
+    who: f32,
 }
 
 impl Sizes {
@@ -38,6 +43,9 @@ impl Sizes {
                 held: 30.0,
                 gap: 8.0,
                 padding: 8.0,
+                row: 26.0,
+                disc: 24.0,
+                who: 132.0,
             }
         } else {
             Self::on_phone(window().width.0)
@@ -53,6 +61,9 @@ impl Sizes {
             held: 36.0,
             gap,
             padding,
+            row: 30.0,
+            disc: 26.0,
+            who: 144.0,
         }
     }
 
@@ -79,8 +90,31 @@ impl Sizes {
 /// What stays free beside the bar on a phone.
 const SIDES: f32 = 12.0;
 const BORDERS: f32 = 2.0;
+/// Between the row that says who plays and the buttons.
+const UNDER_ROW: f32 = 4.0;
 
-/// Only buttons inside the room. Elsewhere it grows and says which room it is.
+/// What the last button does. Everyone has the first five.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sixth {
+    Listen,
+    RoomSettings,
+    /// Both, in a menu.
+    More,
+}
+
+impl Sixth {
+    fn of(can_play: bool, manages: bool) -> Option<Self> {
+        match (can_play, manages) {
+            (true, true) => Some(Self::More),
+            (true, false) => Some(Self::Listen),
+            (false, true) => Some(Self::RoomSettings),
+            (false, false) => None,
+        }
+    }
+}
+
+/// Only buttons inside the room, and above them who plays music. Elsewhere it grows and
+/// says which room it is.
 pub(crate) fn call_bar(session: Session, page: Memo<Page>) -> impl IntoElement {
     let inside = computed(move || page.get() == Page::Room);
     let shown = computed(move || {
@@ -95,17 +129,33 @@ pub(crate) fn call_bar(session: Session, page: Memo<Page>) -> impl IntoElement {
                 motion::stretch(bar);
             }
         });
-        let manages = computed(move || session.role().manages());
-        let width = move || match (inside.get(), manages.get()) {
-            (true, true) => Sizes::now().around(6.0),
-            (true, false) => Sizes::now().around(5.0),
+        let sixth = computed(move || Sixth::of(session.can_play(), session.role().manages()));
+        let width = move || match (inside.get(), sixth.get()) {
+            (true, Some(_)) => Sizes::now().around(6.0),
+            (true, None) => Sizes::now().around(5.0),
             (false, _) => Sizes::long(),
         };
-        let content = view()
-            .element_ref(&bar)
+        let buttons = view()
             .flex_row()
             .items_center()
             .justify_end()
+            .child(about(session, inside))
+            .child(mute(session))
+            .child(deafen(session).ml(gap))
+            .child(emojis(session, inside))
+            .child(only_inside(inside, effects(session)))
+            .child(leave(session).ml(gap))
+            .child(dynamic(move || {
+                sixth.get().map(|sixth| match sixth {
+                    Sixth::Listen => only_inside(inside, listen(session)).into_element(),
+                    Sixth::RoomSettings => {
+                        only_inside(inside, room_settings(session)).into_element()
+                    }
+                    Sixth::More => place_inside(inside, more(session)).into_element(),
+                })
+            }));
+        let content = view()
+            .element_ref(&bar)
             .self_center()
             .overflow_hidden()
             .mb_4()
@@ -116,17 +166,68 @@ pub(crate) fn call_bar(session: Session, page: Memo<Page>) -> impl IntoElement {
             .border_color(move || theme().input)
             .bg(move || theme().popover)
             .when(!is_desktop(), |v| v.mb_safe_area_plus(px(12.0)))
-            .child(about(session, inside))
-            .child(mute(session))
-            .child(deafen(session).ml(gap))
-            .child(emojis(session, inside))
-            .child(only_inside(inside, effects(session)))
-            .child(leave(session).ml(gap))
-            .child(when(manages, move || {
-                only_inside(inside, room_settings(session))
-            }));
+            .child(playing(session, inside))
+            .child(buttons);
         motion::rise(content, 8.0, motion::BASE)
     })
+}
+
+/// Who plays music to the room. It grows out of the bar, and a press sets the volume.
+fn playing(session: Session, inside: Memo<bool>) -> impl IntoElement {
+    let shown = computed(move || inside.get() && session.player().is_some());
+    let row = when(shown, move || {
+        let sizes = Sizes::now();
+        let who = computed(move || SharedString::from(session.who_plays().unwrap_or_default()));
+        let button = nsh_base::button()
+            .on_press(ui::felt(move || session.open(Dialog::Listen)))
+            .accessibility_label(move || {
+                let does = if session.plays_to_room() {
+                    "切换或停止"
+                } else {
+                    "调节音量"
+                };
+                Some(format!("{}，{does}", who.get()).into())
+            })
+            .h(px(sizes.row))
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .pl(px(2.0))
+            .pr_1p5()
+            .corners(px(9.0))
+            .map(|b| motion::smooth(b, motion::INSTANT))
+            .hover(|s| s.bg(move || theme().secondary))
+            .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+            .active(|s| s.bg(move || theme().secondary).opacity(0.7))
+            .child(motion::revolve(ui::icon(Icon::Disc, sizes.disc)))
+            .child(
+                ui::marquee(who, |who| {
+                    who.text_size(px(if is_desktop() { 12.0 } else { 13.0 }))
+                })
+                .flex_shrink_0()
+                .max_w(px(sizes.who))
+                .mr_1(),
+            );
+        let waves = view().flex_1().min_w(px(0.0));
+        let waves = if reduce_motion() {
+            waves
+        } else {
+            waves.child(ui::spectrum(move || session.bands()))
+        };
+        button.child(waves).child(ui::opens())
+    });
+    let place = view()
+        .overflow_hidden()
+        .h(move || {
+            px(if shown.get() {
+                Sizes::now().row + UNDER_ROW
+            } else {
+                0.0
+            })
+        })
+        .style_when(move || !shown.get(), |s| s.opacity(0.0))
+        .child(row);
+    motion::smooth(place, motion::BASE)
 }
 
 /// The room. A press goes there. It keeps its width while the bar closes over it, so
@@ -180,6 +281,11 @@ fn about(session: Session, inside: Memo<bool>) -> impl IntoElement {
 
 /// A button that takes no room outside, where the bar shows the room instead.
 fn only_inside(inside: Memo<bool>, button: ButtonElement) -> impl IntoElement {
+    place_inside(inside, button.focusable(inside))
+}
+
+/// The place of something that takes no room outside.
+fn place_inside(inside: Memo<bool>, content: impl IntoElement) -> impl IntoElement {
     let place = view()
         .flex_shrink_0()
         .w(move || {
@@ -194,8 +300,19 @@ fn only_inside(inside: Memo<bool>, button: ButtonElement) -> impl IntoElement {
             move || !inside.get(),
             |s| s.opacity(0.0).pointer_events(PointerEvents::None),
         )
-        .child(button.ml(gap).focusable(inside));
+        .child(view().ml(gap).child(content));
     motion::smooth(place, motion::FAST)
+}
+
+/// From a button to what shows above the whole bar.
+fn over_bar(session: Session) -> Points {
+    let sizes = Sizes::now();
+    let row = if session.player().is_some() {
+        sizes.row + UNDER_ROW
+    } else {
+        0.0
+    };
+    px(sizes.padding + row + 8.0)
 }
 
 /// One of the bar's buttons.
@@ -286,16 +403,49 @@ fn leave(session: Session) -> ButtonElement {
     )
 }
 
+fn listen(session: Session) -> ButtonElement {
+    key(
+        "一起听",
+        ui::icon(Icon::Listen, Sizes::now().icon),
+        || false,
+        move || session.listen(),
+    )
+}
+
+/// Listening together and the settings of the room.
+fn more(session: Session) -> impl IntoElement {
+    ui::menu_key(
+        "更多",
+        ui::icon(Icon::More, Sizes::now().icon),
+        || px(Sizes::now().button),
+        move || over_bar(session),
+        [
+            Choice {
+                icon: Icon::Listen,
+                name: "一起听",
+                on_choose: Box::new(move || session.listen()),
+            },
+            Choice {
+                icon: Icon::RoomSettings,
+                name: "房间设置",
+                on_choose: Box::new(move || open_settings(session)),
+            },
+        ],
+    )
+}
+
+fn open_settings(session: Session) {
+    if let Some(room) = untracked(|| session.current_room()) {
+        session.open(Dialog::Room(room.id));
+    }
+}
+
 fn room_settings(session: Session) -> ButtonElement {
     key(
         "房间设置",
         ui::icon(Icon::RoomSettings, Sizes::now().icon),
         || false,
-        move || {
-            if let Some(room) = untracked(|| session.current_room()) {
-                session.open(Dialog::Room(room.id));
-            }
-        },
+        move || open_settings(session),
     )
 }
 

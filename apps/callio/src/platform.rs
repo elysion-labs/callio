@@ -20,11 +20,12 @@ pub(crate) enum CallEvent {
 #[cfg(target_os = "android")]
 pub(crate) use android::{
     CallService, ask_unrestricted, listen, open_installer, packages_folder, request_permissions,
-    share, system, unrestricted,
+    share, share_sound, system, unrestricted, unshare_sound,
 };
 #[cfg(not(target_os = "android"))]
 pub(crate) use other::{
-    CallService, ask_unrestricted, listen, request_permissions, system, unrestricted,
+    CallService, ask_unrestricted, listen, request_permissions, share_sound, system, unrestricted,
+    unshare_sound,
 };
 
 /// Whether [`held`] works here.
@@ -172,20 +173,24 @@ mod other {
     pub(crate) struct CallService;
 
     impl CallService {
-        pub(crate) fn start(_room: &str, _exclusive: bool) -> Self {
+        pub(crate) fn start(_room: &str) -> Self {
             Self
         }
 
         #[expect(clippy::unused_self)]
         pub(crate) fn show(&self, _room: &str, _muted: bool, _held: bool) {}
-
-        #[expect(clippy::unused_self)]
-        pub(crate) fn set_exclusive(&self, _exclusive: bool) {}
     }
 
     pub(crate) fn listen(_events: UnboundedSender<CallEvent>) {}
 
     pub(crate) async fn request_permissions() {}
+
+    /// Other systems need no permission.
+    pub(crate) async fn share_sound() -> bool {
+        true
+    }
+
+    pub(crate) fn unshare_sound() {}
 
     pub(crate) fn unrestricted() -> bool {
         true
@@ -206,10 +211,13 @@ mod android {
     use std::{
         cell::RefCell,
         path::{Path, PathBuf},
+        pin::Pin,
+        result::Result as StdResult,
+        sync::{Mutex, PoisonError},
     };
 
     use nsh::{
-        activity,
+        activity::{self, ActivityError, ActivityResult},
         jni::{
             JNIEnv,
             errors::Result,
@@ -217,6 +225,7 @@ mod android {
         },
         permissions, receiver,
     };
+    use tokio::sync::oneshot;
 
     use super::{CallEvent, UnboundedSender};
 
@@ -235,17 +244,14 @@ mod android {
         room: String,
         muted: bool,
         held: bool,
-        exclusive: bool,
     }
 
     impl CallService {
-        /// With `exclusive`, other apps pause during the call.
-        pub(crate) fn start(room: &str, exclusive: bool) -> Self {
+        pub(crate) fn start(room: &str) -> Self {
             let shown = Shown {
                 room: room.to_owned(),
                 muted: false,
                 held: false,
-                exclusive,
             };
             shown.send();
             Self {
@@ -260,11 +266,6 @@ mod android {
                 shown.muted = muted;
                 shown.held = held;
             });
-        }
-
-        /// Pauses other apps, or lets them play beside the call.
-        pub(crate) fn set_exclusive(&self, exclusive: bool) {
-            self.update(|shown| shown.exclusive = exclusive);
         }
 
         fn update(&self, change: impl FnOnce(&mut Shown)) {
@@ -294,7 +295,7 @@ mod android {
                     class,
                     "show",
                     "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;\
-                     Ljava/lang/String;Ljava/lang/String;ZZ)V",
+                     Ljava/lang/String;Ljava/lang/String;Z)V",
                     &[
                         JValue::Object(context),
                         JValue::Object(&title),
@@ -302,7 +303,6 @@ mod android {
                         JValue::Object(&mute),
                         JValue::Object(&leave),
                         JValue::Bool(self.muted.into()),
-                        JValue::Bool(self.exclusive.into()),
                     ],
                 )?
                 .v()
@@ -321,6 +321,96 @@ mod android {
                 )?
                 .v()
             });
+        }
+    }
+
+    /// Waits for the service to say whether it can take what other apps play.
+    static SHARED: Mutex<Option<oneshot::Sender<bool>>> = Mutex::new(None);
+
+    /// Asks the user whether to share what other apps play. The system shows the question,
+    /// each time.
+    pub(crate) async fn share_sound() -> bool {
+        type Answer = Pin<Box<dyn Future<Output = StdResult<ActivityResult, ActivityError>>>>;
+        let asked = call_service(|env, class, context| {
+            let question = env
+                .call_static_method(
+                    class,
+                    "askToShare",
+                    "(Landroid/content/Context;)Landroid/content/Intent;",
+                    &[JValue::Object(context)],
+                )?
+                .l()?;
+            let answer: Answer = Box::pin(activity::start_for_result(env, &question));
+            Ok(answer)
+        });
+        let Some(asked) = asked else { return false };
+        let answer = match asked.await {
+            Ok(answer) => answer,
+            Err(error) => {
+                tracing::error!("cannot ask to share the sound: {error}");
+                return false;
+            }
+        };
+        let (activity::RESULT_OK, Some(data)) = (answer.code, answer.data) else {
+            return false;
+        };
+        let (sender, shared) = oneshot::channel();
+        *SHARED.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
+        let told = call_service(|env, class, context| {
+            env.call_static_method(
+                class,
+                "share",
+                "(Landroid/content/Context;ILandroid/content/Intent;)V",
+                &[
+                    JValue::Object(context),
+                    JValue::Int(answer.code),
+                    JValue::Object(data.as_obj()),
+                ],
+            )?
+            .v()
+        });
+        // Otherwise nobody would answer.
+        told.is_some() && shared.await.unwrap_or(false)
+    }
+
+    /// Gives back what [`share_sound`] got.
+    pub(crate) fn unshare_sound() {
+        call_service(|env, class, context| {
+            env.call_static_method(
+                class,
+                "unshare",
+                "(Landroid/content/Context;)V",
+                &[JValue::Object(context)],
+            )?
+            .v()
+        });
+    }
+
+    /// Hands the permission that the service has now to the audio backend, or takes it
+    /// away. Returns whether there is one.
+    fn take_projection() -> bool {
+        let done = call_service(|env, class, _| {
+            let projection = env
+                .call_static_method(
+                    class,
+                    "projection",
+                    "()Landroid/media/projection/MediaProjection;",
+                    &[],
+                )?
+                .l()?;
+            let projection = Some(&projection).filter(|p| !p.is_null());
+            callio_audio_device::set_projection(env, projection)?;
+            Ok(projection.is_some())
+        });
+        done.unwrap_or(false)
+    }
+
+    /// Tells who waits for it that the service has the permission, or cannot get it.
+    fn answered(shared: bool) {
+        let waiting = SHARED.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(waiting) = waiting {
+            // Nobody waits once the app's window is gone.
+            let _ = waiting.send(shared);
         }
     }
 
@@ -519,6 +609,14 @@ mod android {
                     "leave" => CallEvent::Leave,
                     "hold" => CallEvent::Hold(true),
                     "resume" => CallEvent::Hold(false),
+                    "shared" | "refused" => {
+                        answered(take_projection());
+                        return Ok(());
+                    }
+                    "unshared" => {
+                        take_projection();
+                        return Ok(());
+                    }
                     _ => return Ok(()),
                 };
                 // Nobody listens once the app's window is gone.
