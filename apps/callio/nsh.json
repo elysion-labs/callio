@@ -2,7 +2,7 @@
   "name": "Callio",
   "id": "dev.elysionlabs.callio",
   "version": "0.1.0",
-  "build": 3,
+  "build": 4,
   "appearance": "dark",
   "updater": {
     "github": "elysion-labs/callio",
