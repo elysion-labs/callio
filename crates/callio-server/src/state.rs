@@ -108,6 +108,8 @@ struct Versioned {
 
 struct Peer {
     account: Account,
+    /// Every device has its own.
+    token: Token,
     presence: Presence,
     room: Option<u32>,
     connection: Connection,
@@ -332,6 +334,10 @@ impl State {
     /// Adds a client with the account that its token has now: the role may have changed
     /// since it signed in, or the token may be gone. [`announce`](Self::announce) then
     /// sends it the rooms.
+    ///
+    /// Whoever had this token before leaves their room: it is the same device, whose last
+    /// connection broke without a word. That connection is not closed, because a program
+    /// that still runs would come back, and the two would take turns for ever.
     pub(crate) fn add(
         &self,
         token: &Token,
@@ -342,12 +348,18 @@ impl State {
         let account = self.store.token_account(token)?;
         let account = account.ok_or(ErrorCode::SignedOut)?;
         let mut inner = self.lock();
+        for peer in inner.peers.values_mut() {
+            if peer.token == *token {
+                peer.room = None;
+            }
+        }
         loop {
             inner.last_sender = inner.last_sender.wrapping_add(1);
             let sender = inner.last_sender;
             if sender != 0 && !inner.peers.contains_key(&sender) {
                 let peer = Peer {
                     account: account.clone(),
+                    token: *token,
                     presence: Presence::default(),
                     room: None,
                     connection,

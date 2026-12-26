@@ -645,6 +645,33 @@ async fn a_client_that_vanishes_does_not_stay_in_the_room() {
 }
 
 #[tokio::test]
+async fn a_client_that_comes_back_is_not_in_the_room_twice() {
+    let server = start(true);
+    let mut owner = Client::owner(&server).await;
+    let room = owner.create_room(settings("small", 2, false)).await;
+    // The same person on another device, which stays.
+    let mut other = Client::guest(&server, "bob").await;
+    other.join(room).await;
+    let mut first = Client::sign_in(&server, password("bob", PASSWORD))
+        .await
+        .unwrap();
+    first.join(room).await;
+
+    // The server does not know yet that the first connection is of no use any more.
+    let token = Auth::Token(first.token.unwrap());
+    let mut second = Client::sign_in(&server, token).await.unwrap();
+    let (old, new, stays) = (first.sender, second.sender, other.sender);
+    let rooms = second.rooms(|_| true).await;
+    assert!(rooms.iter().all(|room| !holds(room, old)), "left behind");
+    // There is a place again in the full room.
+    second.join(room).await;
+    let is_there = |rooms: &[Room]| rooms.iter().any(|r| holds(r, new) && holds(r, stays));
+    owner.rooms(is_there).await;
+    // A program that still runs is not cut off, or the two would take turns for ever.
+    first.rooms(is_there).await;
+}
+
+#[tokio::test]
 async fn voice_reaches_only_those_in_the_room_who_listen() {
     let server = start(true);
     let mut owner = Client::owner(&server).await;
