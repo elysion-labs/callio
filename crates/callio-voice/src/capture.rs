@@ -1,5 +1,7 @@
 //! From microphone frames to Opus frames.
 
+use std::time::{Duration, Instant};
+
 use opus::Encoder;
 use sonora::{
     AudioProcessing, Config, StreamConfig,
@@ -73,6 +75,23 @@ pub struct Meter {
     pub speech: f32,
 }
 
+/// How long the steps of a [`CapturePipeline`] took together.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StepTimes {
+    /// Listening to what is played, for the echo canceller.
+    pub render: Duration,
+    /// Taking out echo and steady noise.
+    pub echo: Duration,
+    /// Taking out other noise.
+    pub noise: Duration,
+    /// Evening out the level.
+    pub level: Duration,
+    /// Finding out whether someone speaks.
+    pub speech: Duration,
+    /// Encoding.
+    pub encode: Duration,
+}
+
 /// Processes and encodes the microphone's audio.
 ///
 /// Runs on a worker thread, never in an audio callback, because it allocates.
@@ -91,6 +110,7 @@ pub struct CapturePipeline {
     limiter: Option<Limiter>,
     encoder: Encoder,
     timestamp: u32,
+    times: StepTimes,
 }
 
 impl CapturePipeline {
@@ -115,6 +135,7 @@ impl CapturePipeline {
             limiter: config.limiter.then(Limiter::default),
             encoder: codec::encoder(config.quality, config.channels)?,
             timestamp: 0,
+            times: StepTimes::default(),
         })
     }
 
@@ -136,6 +157,11 @@ impl CapturePipeline {
         self.meter
     }
 
+    /// How long the steps took since the last call.
+    pub fn take_times(&mut self) -> StepTimes {
+        std::mem::take(&mut self.times)
+    }
+
     /// Gives the echo canceller the stereo frame that is about to be played.
     ///
     /// # Errors
@@ -146,13 +172,16 @@ impl CapturePipeline {
         let Some(processing) = &mut self.processing else {
             return Ok(());
         };
-        in_blocks(&mut frame.to_vec(), Channels::Stereo, |input, output| {
+        let started = Instant::now();
+        let done = in_blocks(&mut frame.to_vec(), Channels::Stereo, |input, output| {
             processing.process_render_f32(input, output)
-        })
+        });
+        self.times.render += started.elapsed();
+        done
     }
 
     /// Processes 20 ms of audio. Returns the frames to send: none in silence, and
-    /// several when speech starts, because the 60 ms before it are sent too.
+    /// several when speech starts, because the 20 ms before it are sent too.
     ///
     /// # Errors
     ///
@@ -164,19 +193,23 @@ impl CapturePipeline {
                 *sample = 0.0;
             }
         }
+        let mut lap = Lap::start();
         if let Some(processing) = &mut self.processing {
             in_blocks(&mut frame, self.channels, |input, output| {
                 processing.process_capture_f32(input, output)
             })?;
         }
+        self.times.echo += lap.take();
         if let Some(denoiser) = &mut self.denoiser {
             denoiser.process(&mut frame);
         }
+        self.times.noise += lap.take();
         if let Some(leveling) = &mut self.leveling {
             in_blocks(&mut frame, self.channels, |input, output| {
                 leveling.process_capture_f32(input, output)
             })?;
         }
+        self.times.level += lap.take();
         for sample in &mut frame {
             *sample *= self.gain;
         }
@@ -190,17 +223,36 @@ impl CapturePipeline {
         if let Some(limiter) = &mut self.limiter {
             limiter.process(&mut frame, self.channels.count());
         }
+        self.times.speech += lap.take();
 
         let timestamp = self.timestamp;
         self.timestamp = timestamp.wrapping_add(FRAME_SAMPLES as u32);
-        self.gate
+        let encoded = self
+            .gate
             .push(timestamp, frame, speech)
             .into_iter()
             .map(|(timestamp, frame)| {
                 let payload = codec::encode(&mut self.encoder, &frame)?;
                 Ok(EncodedFrame { timestamp, payload })
             })
-            .collect()
+            .collect();
+        self.times.encode += lap.take();
+        encoded
+    }
+}
+
+/// Times one step after the other.
+struct Lap(Instant);
+
+impl Lap {
+    fn start() -> Self {
+        Self(Instant::now())
+    }
+
+    /// The time since the start or the last call.
+    fn take(&mut self) -> Duration {
+        let now = Instant::now();
+        now - std::mem::replace(&mut self.0, now)
     }
 }
 
@@ -375,7 +427,7 @@ mod tests {
 
     #[test]
     fn what_is_forgotten_is_not_sent_later() {
-        for (forgets, sent) in [(false, 4), (true, 1)] {
+        for (forgets, sent) in [(false, 2), (true, 1)] {
             let config = CaptureConfig::new(Quality::Voice, Channels::Mono);
             let mut pipeline = CapturePipeline::new(config).unwrap();
             for _ in 0..5 {
@@ -389,6 +441,9 @@ mod tests {
             pipeline.adjust(None, 1.0);
             let frames = pipeline.process(vec![0.0; FRAME_SAMPLES]).unwrap();
             assert_eq!(frames.len(), sent);
+            let times = pipeline.take_times();
+            assert!(times.encode > Duration::ZERO && times.speech > Duration::ZERO);
+            assert_eq!(pipeline.take_times(), StepTimes::default());
         }
     }
 

@@ -18,7 +18,7 @@ use callio_audio_device::{
 use callio_proto::{VoiceFlags, VoiceHeader, VoicePacket};
 use callio_voice::{
     BANDS, Bands, CaptureConfig, CapturePipeline, Channels, EncodedFrame, FRAME_SAMPLES, Meter,
-    Mixer, MusicEncoder, PLAYBACK_FRAME, Quality, Spectrum,
+    Mixer, MusicEncoder, PLAYBACK_FRAME, Quality, SAMPLE_RATE, Spectrum,
 };
 use quinn::Connection;
 use tokio::sync::{mpsc::WeakUnboundedSender, watch};
@@ -28,7 +28,7 @@ use crate::{
     AecKind, AecMode, AudioState, ClientConfig, Shared, Talk, VoiceSettings,
     connection::Request,
     sound::{Player, Sound},
-    stats::Stats,
+    stats::{self, Stats},
     update,
 };
 
@@ -36,6 +36,9 @@ use crate::{
 const POLL: Duration = Duration::from_millis(4);
 /// Playback kept ahead of the device: 40 ms.
 const PLAYBACK_AHEAD: usize = 2 * PLAYBACK_FRAME;
+const AHEAD_MS: u32 = 40;
+/// How often the delays are shown.
+const MEASURE: Duration = Duration::from_secs(2);
 const DEVICE_SCAN: Duration = Duration::from_secs(1);
 /// How long someone counts as speaking after their last packet.
 const SPEAKING: Duration = Duration::from_millis(250);
@@ -56,7 +59,7 @@ const LAST_RETRY: Duration = Duration::from_secs(32);
 /// Voice that arrived and waits for the worker. The oldest goes when there is too much,
 /// so it never delays a command.
 #[derive(Default)]
-pub(crate) struct Arrivals(Mutex<VecDeque<Bytes>>);
+pub(crate) struct Arrivals(Mutex<VecDeque<(Instant, Bytes)>>);
 
 impl Arrivals {
     /// Returns whether the worker has to be told, with [`Command::Voice`].
@@ -65,11 +68,11 @@ impl Arrivals {
         if waiting.len() == PACKETS {
             waiting.pop_front();
         }
-        waiting.push_back(packet);
+        waiting.push_back((Instant::now(), packet));
         waiting.len() == 1
     }
 
-    fn take(&self) -> VecDeque<Bytes> {
+    fn take(&self) -> VecDeque<(Instant, Bytes)> {
         std::mem::take(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
@@ -227,6 +230,8 @@ pub(crate) struct Worker {
     watching: bool,
     spectrum: Spectrum,
     looked: Instant,
+    /// When the delays were shown last.
+    measured: Instant,
     bands: watch::Sender<Bands>,
     requests: WeakUnboundedSender<Request>,
     sounds: Player,
@@ -277,6 +282,7 @@ impl Worker {
             watching: false,
             spectrum: Spectrum::default(),
             looked: Instant::now(),
+            measured: Instant::now(),
             bands: reports.bands,
             requests: reports.requests,
             sounds: Player::default(),
@@ -322,15 +328,21 @@ impl Worker {
             if self.stats.is_due() {
                 self.report();
             }
+            self.show_delays();
         }
     }
 
     /// Writes to the log how the call went lately.
     fn report(&mut self) {
+        // Also outside a room, or the next one would count them.
+        if let Some(microphone) = &mut self.microphone {
+            self.stats.add_steps(microphone.pipeline.take_times());
+        }
         if self.link.is_some() {
-            let concealed = self.mixer.take_concealed_ms();
-            self.stats
-                .report(self.speakers.len(), self.mixer.delay_ms(), concealed);
+            self.stats.report(&self.mixer.take_reports());
+            if let Some(report) = self.mixer.take_music_report() {
+                stats::speaker("music", &report);
+            }
         } else {
             self.stats = Stats::default();
         }
@@ -347,6 +359,7 @@ impl Worker {
                 self.set_player(None);
                 self.speakers.clear();
                 self.speaking.clear();
+                update(&self.shared, |s| s.waits.clear());
             }
             Command::Active(active) => {
                 let before = self.need();
@@ -390,7 +403,8 @@ impl Worker {
                 self.speaking.remove(&sender);
             }
             Command::Voice => {
-                for datagram in self.arrivals.take() {
+                for (arrived, datagram) in self.arrivals.take() {
+                    self.stats.arrival.add(arrived.elapsed());
                     self.receive(&datagram);
                 }
             }
@@ -670,6 +684,9 @@ impl Worker {
             channels = self.microphone.as_ref().map(|m| m.capture.channels),
             input_error = ?audio.input_error,
             output_error = ?audio.output_error,
+            output_kind = self.backend.output_kind(&audio.route()),
+            input_buffer_ms = self.microphone.as_ref().map(|m| buffer_ms(m.capture.buffer)),
+            output_buffer_ms = buffer_ms(session.playback_buffer),
             quality = ?self.settings.quality,
             aec = ?audio.aec,
             noise = ?self.settings.noise_suppression,
@@ -910,6 +927,17 @@ impl Worker {
         }
     }
 
+    /// Shows how long the voice of each speaker waits on this device before it plays.
+    fn show_delays(&mut self) {
+        if self.link.is_none() || self.measured.elapsed() < MEASURE {
+            return;
+        }
+        self.measured = Instant::now();
+        let waits = self.mixer.delays();
+        let waits = waits.map(|(sender, ms)| (sender, ms + AHEAD_MS)).collect();
+        update(&self.shared, |s| s.waits = waits);
+    }
+
     fn show_speakers(&mut self) {
         self.speaking.retain(|_, last| last.elapsed() < SPEAKING);
         let Some(link) = &self.link else { return };
@@ -928,6 +956,11 @@ impl Worker {
             });
         }
     }
+}
+
+/// How much sound so many frames are.
+fn buffer_ms(frames: u32) -> u32 {
+    frames * 1_000 / SAMPLE_RATE
 }
 
 fn voice_threshold(settings: &VoiceSettings) -> Option<f32> {
@@ -951,7 +984,7 @@ mod tests {
         }
         let waiting = arrivals.take();
         assert_eq!(waiting.len(), PACKETS);
-        assert_eq!(waiting[0], packet(1));
+        assert_eq!(waiting[0].1, packet(1));
         assert!(arrivals.push(packet(0)));
     }
 

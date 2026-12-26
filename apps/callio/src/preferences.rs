@@ -83,6 +83,8 @@ pub(crate) struct Preferences {
     /// How easily speech is noticed, in percent.
     pub(crate) sensitivity: u8,
     pub(crate) key: TalkKey,
+    /// Writes a log on this device.
+    pub(crate) log: bool,
 }
 
 impl Default for Preferences {
@@ -109,6 +111,7 @@ impl Default for Preferences {
             talk: TalkMode::default(),
             sensitivity: 50,
             key: TalkKey::default(),
+            log: true,
         }
     }
 }

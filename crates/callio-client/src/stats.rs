@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use callio_voice::{PlayoutReport, StepTimes};
 use tracing::info;
 
 /// How often a call writes what it measured.
@@ -53,6 +54,10 @@ pub(crate) struct Stats {
     late: u32,
     /// Processing and encoding a frame of the microphone.
     pub(crate) capture: Timing,
+    /// Its steps together.
+    pub(crate) steps: StepTimes,
+    /// From a packet's arrival to its speaker's buffer.
+    pub(crate) arrival: Timing,
     /// Decoding and mixing a frame.
     pub(crate) playback: Timing,
     /// How often nothing was left for the output device to play.
@@ -72,6 +77,8 @@ impl Default for Stats {
             pause: Duration::ZERO,
             late: 0,
             capture: Timing::default(),
+            steps: StepTimes::default(),
+            arrival: Timing::default(),
             playback: Timing::default(),
             underruns: 0,
             sent: 0,
@@ -94,25 +101,65 @@ impl Stats {
         self.turned.saturating_duration_since(self.since) >= PERIOD
     }
 
-    /// Writes the period to the log and begins the next one.
-    pub(crate) fn report(&mut self, speakers: usize, delay_ms: u32, concealed_ms: u64) {
+    /// Adds what the steps of the microphone took since the last report.
+    pub(crate) fn add_steps(&mut self, more: StepTimes) {
+        let steps = &mut self.steps;
+        steps.render += more.render;
+        steps.echo += more.echo;
+        steps.noise += more.noise;
+        steps.level += more.level;
+        steps.speech += more.speech;
+        steps.encode += more.encode;
+    }
+
+    /// Writes the period to the log and begins the next one. `speakers` have numbers
+    /// instead of names.
+    pub(crate) fn report(&mut self, speakers: &[(u32, PlayoutReport)]) {
         let last = std::mem::take(self);
+        let frames = last.capture.count.max(1);
+        let each = |step: Duration| format!("{:.2}", (step / frames).as_secs_f32() * 1_000.0);
         info!(
             seconds = (last.turned - last.since).as_secs(),
             pause_ms = last.pause.as_millis(),
             late = last.late,
             capture = %last.capture,
+            render_ms = each(last.steps.render),
+            echo_ms = each(last.steps.echo),
+            noise_ms = each(last.steps.noise),
+            level_ms = each(last.steps.level),
+            speech_ms = each(last.steps.speech),
+            encode_ms = each(last.steps.encode),
+            arrival = %last.arrival,
             playback = %last.playback,
             underruns = last.underruns,
             sent = last.sent,
             received = last.received,
             refused = last.refused,
-            speakers,
-            delay_ms,
-            concealed_ms,
+            speakers = speakers.len(),
             "voice"
         );
+        for (number, report) in speakers {
+            if report.packets > 0 {
+                speaker(&number.to_string(), report);
+            }
+        }
     }
+}
+
+/// Writes how the packets of one speaker came, or of the music.
+pub(crate) fn speaker(who: &str, report: &PlayoutReport) {
+    info!(
+        who,
+        packets = report.packets,
+        late_ms = report.late_ms,
+        target_ms = report.target_ms,
+        waited_ms = report.waited_ms,
+        discarded = report.discarded,
+        concealed_ms = report.concealed_ms,
+        sped_up_ms = report.sped_up_ms,
+        slowed_down_ms = report.slowed_down_ms,
+        "speaker"
+    );
 }
 
 #[cfg(test)]
@@ -138,7 +185,7 @@ mod tests {
         assert_eq!((stats.late, stats.pause.as_millis()), (1, 56));
         stats.turn(start + PERIOD);
         assert!(stats.is_due());
-        stats.report(1, 40, 0);
+        stats.report(&[(1, PlayoutReport::default())]);
         assert_eq!((stats.late, stats.is_due()), (0, false));
     }
 }

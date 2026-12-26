@@ -107,12 +107,14 @@ impl AudioBackend for WasapiBackend {
     fn open(&self, request: &OpenRequest) -> AudioSession {
         let lost = Arc::new(AtomicBool::new(false));
         let mut streams: Vec<Box<dyn Any + Send>> = Vec::new();
+        let mut playback_buffer = 0;
         let playback = request.route.output.clone().map(|id| {
             let (producer, consumer) = RingBuffer::new(RING);
             let thread = StreamThread::start("callio-playback", &lost, move |run, ready| {
                 play(&id, consumer, run, ready)
             });
-            let (thread, ()) = thread?;
+            let (thread, buffer) = thread?;
+            playback_buffer = buffer;
             streams.push(Box::new(thread));
             Ok(producer)
         });
@@ -122,17 +124,19 @@ impl AudioBackend for WasapiBackend {
             let thread = StreamThread::start("callio-capture", &lost, move |run, ready| {
                 record(&id, &request, producer, run, ready)
             });
-            let (thread, (channels, system_aec)) = thread?;
+            let (thread, (channels, system_aec, buffer)) = thread?;
             streams.push(Box::new(thread));
             Ok(Capture {
                 samples,
                 channels,
                 system_aec,
+                buffer,
             })
         });
         AudioSession {
             capture,
             playback,
+            playback_buffer,
             lost,
             _streams: streams,
         }
@@ -307,7 +311,7 @@ fn play(
     id: &str,
     mut samples: Consumer<f32>,
     run: &Run,
-    ready: &Ready<()>,
+    ready: &Ready<u32>,
 ) -> Result<(), AudioError> {
     const FRAME_BYTES: usize = 2 * SAMPLE_BYTES;
     let mut client = find(&enumerator()?, id)?.get_iaudioclient()?;
@@ -316,11 +320,12 @@ fn play(
     initialize(&mut client, 2, Direction::Render)?;
     let event = client.set_get_eventhandle()?;
     let render = client.get_audiorenderclient()?;
-    let mut bytes = vec![0; client.get_buffer_size()? as usize * FRAME_BYTES];
+    let buffer = client.get_buffer_size()?;
+    let mut bytes = vec![0; buffer as usize * FRAME_BYTES];
     // Before anyone can hear it, or a tap of this output would catch it.
     let _occupied = Occupied::new(id);
     client.start_stream()?;
-    ready.send(());
+    ready.send(buffer);
     while run.goes_on() {
         let frames = client.get_available_space_in_frames()? as usize;
         let block = &mut bytes[..frames * FRAME_BYTES];
@@ -348,7 +353,7 @@ fn record(
     request: &OpenRequest,
     mut samples: Producer<f32>,
     run: &Run,
-    ready: &Ready<(usize, bool)>,
+    ready: &Ready<(usize, bool, u32)>,
 ) -> Result<(), AudioError> {
     let mut client = find(&enumerator()?, id)?.get_iaudioclient()?;
     if request.system_aec {
@@ -364,9 +369,10 @@ fn record(
 
     let event = client.set_get_eventhandle()?;
     let capture = client.get_audiocaptureclient()?;
-    let mut bytes = vec![0; client.get_buffer_size()? as usize * channels * SAMPLE_BYTES];
+    let buffer = client.get_buffer_size()?;
+    let mut bytes = vec![0; buffer as usize * channels * SAMPLE_BYTES];
     client.start_stream()?;
-    ready.send((channels, system_aec));
+    ready.send((channels, system_aec, buffer));
     while run.goes_on() {
         event.wait_for_event(EVENT_TIMEOUT_MS)?;
         while capture.get_next_packet_size()?.unwrap_or(0) > 0 {

@@ -1,6 +1,8 @@
 //! Jitter buffer, decoder and loss concealment for one remote speaker.
 
-use neteq::{AudioFrame, Config, NetEq, RtpHeader, RtpPacketInfo, SdpAudioFormat};
+use neteq::{
+    AudioFrame, Config, NetEq, NetEqLifetimeStatistics, RtpHeader, RtpPacketInfo, SdpAudioFormat,
+};
 
 use crate::{BLOCK_SAMPLES, PLAYBACK_FRAME, SAMPLE_RATE};
 
@@ -15,8 +17,30 @@ const MUSIC_DELAY_MS: (i32, i32) = (120, 800);
 pub struct Playout {
     neteq: NetEq,
     block: AudioFrame,
-    /// Samples that were made up when they were last asked for.
-    concealed: u64,
+    /// What was reported last.
+    reported: NetEqLifetimeStatistics,
+}
+
+/// How the packets of one speaker came since the last report.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlayoutReport {
+    /// Delay the buffer aims for now.
+    pub target_ms: u32,
+    /// How long the sound really waited in the buffer, on average.
+    pub waited_ms: u64,
+    /// How much later than the fastest packets they came, on average.
+    pub late_ms: u64,
+    /// Packets that came.
+    pub packets: u64,
+    /// Packets that came too late or twice.
+    pub discarded: u64,
+    /// Audible sound that was made up for missing packets. The end of a sentence counts
+    /// too.
+    pub concealed_ms: u64,
+    /// Sound left out to catch up.
+    pub sped_up_ms: u64,
+    /// Sound added to wait for more.
+    pub slowed_down_ms: u64,
 }
 
 impl Default for Playout {
@@ -51,7 +75,7 @@ impl Playout {
         Self {
             neteq,
             block: AudioFrame::new(),
-            concealed: 0,
+            reported: NetEqLifetimeStatistics::default(),
         }
     }
 
@@ -103,15 +127,39 @@ impl Playout {
         u32::try_from(self.neteq.target_delay_ms()).unwrap_or(0)
     }
 
-    /// How much audible sound was made up for missing packets since the last call.
-    pub fn take_concealed_ms(&mut self) -> u64 {
-        let lifetime = self.neteq.lifetime_statistics();
-        let total = lifetime
-            .concealed_samples
-            .saturating_sub(lifetime.silent_concealed_samples);
-        let new = total.saturating_sub(self.concealed);
-        self.concealed = total;
-        new * 1_000 / u64::from(SAMPLE_RATE)
+    /// Whether a packet ever came.
+    #[must_use]
+    pub fn has_started(&self) -> bool {
+        self.neteq
+            .lifetime_statistics()
+            .jitter_buffer_packets_received
+            > 0
+    }
+
+    /// What happened since the last call.
+    pub fn take_report(&mut self) -> PlayoutReport {
+        let now = self.neteq.lifetime_statistics();
+        let last = std::mem::replace(&mut self.reported, now);
+        let since = |of: fn(&NetEqLifetimeStatistics) -> u64| of(&now).saturating_sub(of(&last));
+        let ms = |samples: u64| samples * 1_000 / u64::from(SAMPLE_RATE);
+        let mean = |sum: u64, count: u64| sum.checked_div(count).unwrap_or(0);
+        let packets = since(|s| s.jitter_buffer_packets_received);
+        PlayoutReport {
+            target_ms: self.target_delay_ms(),
+            waited_ms: mean(
+                since(|s| s.jitter_buffer_delay_ms),
+                since(|s| s.jitter_buffer_emitted_count),
+            ),
+            late_ms: mean(since(|s| s.relative_packet_arrival_delay_ms), packets),
+            packets,
+            discarded: since(|s| s.packets_discarded),
+            concealed_ms: ms(since(|s| {
+                s.concealed_samples
+                    .saturating_sub(s.silent_concealed_samples)
+            })),
+            sped_up_ms: ms(since(|s| s.removed_samples_for_acceleration)),
+            slowed_down_ms: ms(since(|s| s.inserted_samples_for_deceleration)),
+        }
     }
 }
 
@@ -200,6 +248,14 @@ mod tests {
         }
         assert_eq!(silent, 0);
         assert!(playout.target_delay_ms() <= 400);
+        let report = playout.take_report();
+        assert_eq!(report.target_ms, playout.target_delay_ms());
+        assert!(report.packets >= 285 && report.discarded > 0, "{report:?}");
+        assert!(
+            report.waited_ms > 0 && report.concealed_ms > 0,
+            "{report:?}"
+        );
+        assert_eq!(playout.take_report().packets, 0);
     }
 
     #[test]

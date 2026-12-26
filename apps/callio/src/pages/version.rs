@@ -15,47 +15,55 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub(super) fn version(session: Session) -> View {
     session.look_for_update();
     let has_update = move || session.update().is_some();
-    view().child(
-        view()
-            .gap_1()
-            .child(fact(Icon::Version, "应用版本", || VERSION.to_owned()))
-            .child(fact(Icon::Server, "服务器版本", move || {
-                session.snapshot(|s| match (&s.server_version, &s.account) {
-                    (Some(version), _) => version.clone(),
-                    (None, Some(_)) => "旧版本，请更新".to_owned(),
-                    // Not connected yet.
-                    (None, None) => "—".to_owned(),
-                })
-            }))
-            .child(when(has_update, move || {
-                ui::list_action(
-                    Icon::Update,
+    view()
+        .child(
+            view()
+                .gap_1()
+                .child(fact(Icon::Version, "应用版本", || VERSION.to_owned()))
+                .child(fact(Icon::Server, "服务器版本", move || {
+                    session.snapshot(|s| match (&s.server_version, &s.account) {
+                        (Some(version), _) => version.clone(),
+                        (None, Some(_)) => "旧版本，请更新".to_owned(),
+                        // Not connected yet.
+                        (None, None) => "—".to_owned(),
+                    })
+                }))
+                .child(when(has_update, move || {
+                    ui::list_action(
+                        Icon::Update,
+                        Variant::Secondary,
+                        "有新版本",
+                        move || {
+                            session.open(Dialog::Update);
+                        },
+                    )
+                }))
+                .child(ui::list_action(
+                    Icon::Changes,
                     Variant::Secondary,
-                    "有新版本",
-                    move || {
-                        session.open(Dialog::Update);
-                    },
-                )
-            }))
-            .child(ui::list_action(
-                Icon::Changes,
-                Variant::Secondary,
-                "更新日志",
-                move || session.open(Dialog::Changelog),
-            ))
-            .child(ui::list_action(
-                Icon::Project,
-                Variant::Secondary,
-                "项目主页",
-                || drop(open_url(PROJECT)),
-            ))
-            .child(ui::list_action(
-                Icon::Log,
-                Variant::Secondary,
-                "导出日志",
-                move || session.export_log(),
-            )),
-    )
+                    "更新日志",
+                    move || session.open(Dialog::Changelog),
+                ))
+                .child(ui::list_action(
+                    Icon::Project,
+                    Variant::Secondary,
+                    "项目主页",
+                    || drop(open_url(PROJECT)),
+                ))
+                .child(ui::list_action(
+                    Icon::Log,
+                    Variant::Secondary,
+                    "导出日志",
+                    move || session.open(Dialog::ExportLog),
+                )),
+        )
+        .child(ui::switch(
+            Icon::Log,
+            "记录日志",
+            "只存在这台设备上，出问题时用来找原因",
+            move || session.preferences(|p| p.log),
+            move |on| session.prefer(|p| p.log = on),
+        ))
 }
 
 /// The newer version and what changed in it.

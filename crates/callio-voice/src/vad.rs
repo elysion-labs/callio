@@ -6,8 +6,9 @@ use earshot::{Detector, FRAME_SIZE};
 
 use crate::codec::Channels;
 
-/// Frames sent from before the trigger: 60 ms.
-const PRE_ROLL: usize = 3;
+/// Frames sent from before the trigger: 20 ms. All of them arrive at once, which a
+/// receiver takes for an unsteady network and answers with more delay.
+const PRE_ROLL: usize = 1;
 /// Frames sent after the last voiced one: 300 ms.
 const HANG_OVER: usize = 15;
 /// 48 kHz to 16 kHz.
@@ -127,12 +128,12 @@ mod tests {
     }
 
     #[test]
-    fn sends_60_ms_before_and_300_ms_after_speech() {
+    fn sends_20_ms_before_and_300_ms_after_speech() {
         let mut gate = Gate::default();
         for frame in 0..10 {
             assert!(sent(&mut gate, frame, false).is_empty());
         }
-        assert_eq!(sent(&mut gate, 10, true), [7, 8, 9, 10]);
+        assert_eq!(sent(&mut gate, 10, true), [9, 10]);
         for frame in 11..26 {
             assert_eq!(sent(&mut gate, frame, false), [frame]);
         }

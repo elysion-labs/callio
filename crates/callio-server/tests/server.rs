@@ -5,8 +5,8 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use bytes::Bytes;
 use callio_proto::{
     Account, Auth, AvatarId, ClientMessage, ErrorCode, FileReply, FileRequest, MAX_AVATAR,
-    MAX_TITLE, Notice, PROTOCOL_VERSION, Player, Presence, Role, Room, RoomSettings, Secret,
-    ServerInfo, ServerMessage, Token, VoiceFlags, VoiceHeader, VoicePacket,
+    MAX_TITLE, MAX_VERSION, Notice, PROTOCOL_VERSION, Player, Presence, Role, Room, RoomSettings,
+    Secret, ServerInfo, ServerMessage, Token, VoiceFlags, VoiceHeader, VoicePacket,
 };
 use callio_server::{Options, Server, Store};
 use callio_transport::{
@@ -516,6 +516,7 @@ async fn what_someone_throws_is_told_to_the_room() {
         assert!(matches!(notice(client).await, Some(Notice::Version(_))));
         assert_eq!(notice(client).await, Some(Notice::PassesThrows));
         assert_eq!(notice(client).await, Some(Notice::PassesMusic));
+        assert_eq!(notice(client).await, Some(Notice::PassesVersions));
     }
     let (from, to) = (alice.sender, bob.sender);
     // Nobody else is where the owner is, and nobody hits themselves.
@@ -531,6 +532,45 @@ async fn what_someone_throws_is_told_to_the_room() {
         assert_eq!(notice(client).await, None, "the second came too fast");
     }
     assert_eq!(notice(&owner).await, None);
+}
+
+#[tokio::test]
+async fn versions_are_told_to_those_who_tell_theirs() {
+    async fn versions(client: &mut Client) -> Vec<(u32, String)> {
+        client
+            .until(|message| match message {
+                ServerMessage::Versions(versions) => Some(versions),
+                _ => None,
+            })
+            .await
+    }
+    let version = |text: &str| ClientMessage::ClientVersion(text.to_owned());
+    let server = start(true);
+    let mut owner = Client::owner(&server).await;
+    owner.join(HALL).await;
+    let mut alice = Client::guest(&server, "alice").await;
+    let a = (alice.sender, "1.2.3".to_owned());
+    alice.send(version("1.2.3")).await;
+    assert_eq!(versions(&mut alice).await, std::slice::from_ref(&a));
+
+    owner
+        .send(version(&format!("9\n {}", "x".repeat(99))))
+        .await;
+    let o = (owner.sender, format!("9{}", "x".repeat(MAX_VERSION - 1)));
+    assert_eq!(versions(&mut owner).await, [o.clone(), a.clone()]);
+    assert_eq!(versions(&mut alice).await, [o.clone(), a.clone()]);
+
+    // Nobody learns who is in a room that they cannot see.
+    let secret = owner.create_room(settings("secret", 4, true)).await;
+    owner.join(secret).await;
+    assert_eq!(versions(&mut alice).await, std::slice::from_ref(&a));
+
+    // An old client says nothing, and is told nothing that it would not understand.
+    let mut old = Client::guest(&server, "old").await;
+    owner.join(HALL).await;
+    assert_eq!(versions(&mut alice).await, [o, a]);
+    let quiet = timeout(QUIET, versions(&mut old)).await;
+    assert!(quiet.is_err());
 }
 
 #[tokio::test]

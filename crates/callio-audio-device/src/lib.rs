@@ -115,6 +115,8 @@ pub struct Capture {
     pub channels: usize,
     /// The system confirmed that it cancels echo on this stream.
     pub system_aec: bool,
+    /// Frames that the system's own buffer holds.
+    pub buffer: u32,
 }
 
 /// Open streams. Dropping it stops them.
@@ -126,6 +128,8 @@ pub struct AudioSession {
     pub capture: Option<Result<Capture, AudioError>>,
     /// Where to write interleaved stereo, `None` when the route has no output.
     pub playback: Option<Result<Producer<f32>, AudioError>>,
+    /// Frames that the system's own buffer for the output holds, 0 without playback.
+    pub playback_buffer: u32,
     lost: Arc<AtomicBool>,
     _streams: Vec<Box<dyn Any + Send>>,
 }
@@ -217,6 +221,13 @@ pub trait AudioBackend: Send + Sync {
 
     /// Starts streams on the devices of a route.
     fn open(&self, request: &OpenRequest) -> AudioSession;
+
+    /// What kind of output a route uses and how, such as `bluetooth call`, where the
+    /// system tells. Never the device's name.
+    fn output_kind(&self, route: &Route) -> Option<&'static str> {
+        let _ = route;
+        None
+    }
 
     /// Whether [`listen`](Self::listen) works on this system. May take tens of
     /// milliseconds.

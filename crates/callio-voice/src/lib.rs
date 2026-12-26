@@ -15,13 +15,13 @@ mod vad;
 
 use thiserror::Error;
 
-pub use capture::{CaptureConfig, CapturePipeline, EncodedFrame, Meter};
+pub use capture::{CaptureConfig, CapturePipeline, EncodedFrame, Meter, StepTimes};
 pub use codec::{Channels, Quality};
 pub use denoise::Suppressor;
 pub use limiter::Limiter;
 pub use mixer::Mixer;
 pub use music::{MusicEncoder, MusicQuality};
-pub use playout::Playout;
+pub use playout::{Playout, PlayoutReport};
 pub use spectrum::{BANDS, Bands, Spectrum};
 
 /// Sample rate of all audio in this crate.

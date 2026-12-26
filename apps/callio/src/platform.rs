@@ -1,7 +1,7 @@
 //! What differs between systems: the audio backend, permissions, and staying alive in
 //! the background.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use callio_client::AudioBackend;
 use serde::{Deserialize, Serialize};
@@ -15,17 +15,19 @@ pub(crate) enum CallEvent {
     Leave,
     /// The system needs the audio devices, or gives them back.
     Hold(bool),
+    /// The screen, the lock or power saving changed.
+    State,
 }
 
 #[cfg(target_os = "android")]
 pub(crate) use android::{
     CallService, ask_unrestricted, listen, open_installer, packages_folder, request_permissions,
-    share, share_sound, system, unrestricted, unshare_sound,
+    share, share_sound, state, system, unrestricted, unshare_sound,
 };
 #[cfg(not(target_os = "android"))]
 pub(crate) use other::{
-    CallService, ask_unrestricted, listen, request_permissions, share_sound, system, unrestricted,
-    unshare_sound,
+    CallService, ask_unrestricted, listen, request_permissions, share_sound, state, system,
+    unrestricted, unshare_sound,
 };
 
 /// Whether [`held`] works here.
@@ -102,9 +104,14 @@ pub(crate) fn processor_time() -> Option<Duration> {
     // SAFETY: the handle always means this process, and each time is written to its own
     // place, which outlives the call.
     let done = unsafe { GetProcessTimes(GetCurrentProcess(), created, ended, kernel, user) };
-    let time = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
-    // Windows counts in units of 100 ns.
-    (done != 0).then(|| Duration::from_nanos((time(times[2]) + time(times[3])) * 100))
+    (done != 0).then(|| filetime(times[2]) + filetime(times[3]))
+}
+
+/// Windows counts in units of 100 ns.
+#[cfg(windows)]
+fn filetime(time: windows_sys::Win32::Foundation::FILETIME) -> Duration {
+    let units = (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+    Duration::from_nanos(units * 100)
 }
 
 /// The bytes of memory that the app takes up.
@@ -124,7 +131,12 @@ pub(crate) fn memory() -> Option<u64> {
 /// How long the processor has worked for the app.
 #[cfg(not(windows))]
 pub(crate) fn processor_time() -> Option<Duration> {
-    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    stat_time(&std::fs::read_to_string("/proc/self/stat").ok()?)
+}
+
+/// The time in the `stat` file of a process or a thread.
+#[cfg(not(windows))]
+fn stat_time(stat: &str) -> Option<Duration> {
     // The name before the last parenthesis may hold spaces. After it, the times are the
     // 12th and 13th fields, in the 100 ticks a second of every kernel.
     let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(11);
@@ -139,6 +151,112 @@ pub(crate) fn memory() -> Option<u64> {
     let line = status.lines().find_map(|l| l.strip_prefix("VmRSS:"))?;
     let kilobytes: u64 = line.split_whitespace().next()?.parse().ok()?;
     Some(kilobytes * 1024)
+}
+
+/// A thread of the app, and how long the processor has worked for it.
+pub(crate) struct ThreadTime {
+    pub(crate) name: String,
+    pub(crate) time: Duration,
+}
+
+/// The app's threads by identifier.
+#[cfg(windows)]
+pub(crate) fn threads() -> HashMap<u32, ThreadTime> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE, LocalFree},
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
+                Thread32Next,
+            },
+            Threading::{
+                GetCurrentProcessId, GetThreadDescription, GetThreadTimes, OpenThread,
+                THREAD_QUERY_LIMITED_INFORMATION,
+            },
+        },
+    };
+
+    fn thread(id: u32) -> Option<ThreadTime> {
+        // SAFETY: the thread may be gone, which gives a null handle.
+        let handle = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, id) };
+        if handle.is_null() {
+            return None;
+        }
+        let mut times = [FILETIME::default(); 4];
+        let [created, ended, kernel, user] = &mut times;
+        let mut name = std::ptr::null_mut::<u16>();
+        // SAFETY: the handle is open, and each result is written to its own place. The
+        // name is a string that ends with 0, and this code frees it.
+        let (known, name) = unsafe {
+            let known = GetThreadTimes(handle, created, ended, kernel, user) != 0;
+            let mut text = String::new();
+            if GetThreadDescription(handle, &raw mut name) >= 0 && !name.is_null() {
+                let length = (0..).take_while(|at| *name.add(*at) != 0).count();
+                text = String::from_utf16_lossy(std::slice::from_raw_parts(name, length));
+                LocalFree(name.cast());
+            }
+            CloseHandle(handle);
+            (known, text)
+        };
+        known.then(|| ThreadTime {
+            name: if name.is_empty() {
+                "unnamed".to_owned()
+            } else {
+                name
+            },
+            time: filetime(times[2]) + filetime(times[3]),
+        })
+    }
+
+    let mut found = HashMap::new();
+    // SAFETY: the snapshot is closed below, and the entry says its own size.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return found;
+        }
+        let mut entry = THREADENTRY32 {
+            dwSize: size_of::<THREADENTRY32>() as u32,
+            ..THREADENTRY32::default()
+        };
+        let mut more = Thread32First(snapshot, &raw mut entry) != 0;
+        while more {
+            if entry.th32OwnerProcessID == GetCurrentProcessId()
+                && let Some(thread) = thread(entry.th32ThreadID)
+            {
+                found.insert(entry.th32ThreadID, thread);
+            }
+            more = Thread32Next(snapshot, &raw mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+    }
+    found
+}
+
+/// The app's threads by identifier.
+#[cfg(not(windows))]
+pub(crate) fn threads() -> HashMap<u32, ThreadTime> {
+    // On Android, the thread that the interface runs on has no name that tells so.
+    let interface = cfg!(target_os = "android")
+        .then(|| std::fs::read_link("/proc/thread-self").ok())
+        .flatten()
+        .and_then(|link| link.file_name()?.to_str()?.parse::<u32>().ok());
+    let threads = std::fs::read_dir("/proc/self/task").into_iter().flatten();
+    let threads = threads.flatten().filter_map(|thread| {
+        let id: u32 = thread.file_name().to_str()?.parse().ok()?;
+        let stat = std::fs::read_to_string(thread.path().join("stat")).ok()?;
+        let (_, name) = stat.split_once('(')?;
+        let (name, _) = name.rsplit_once(')')?;
+        let name = match id {
+            _ if Some(id) == interface => "interface",
+            _ if id == std::process::id() => "main",
+            _ => name,
+        };
+        let name = name.to_owned();
+        let time = stat_time(&stat)?;
+        Some((id, ThreadTime { name, time }))
+    });
+    threads.collect()
 }
 
 /// The system's audio devices.
@@ -197,6 +315,28 @@ mod other {
     }
 
     pub(crate) fn ask_unrestricted() {}
+
+    /// What may slow a call down, for the log.
+    #[cfg(windows)]
+    pub(crate) fn state() -> String {
+        use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+        let mut power = SYSTEM_POWER_STATUS::default();
+        // SAFETY: the status is written to its own place, which outlives the call.
+        if unsafe { GetSystemPowerStatus(&raw mut power) } == 0 {
+            return String::new();
+        }
+        let plugged = power.ACLineStatus == 1;
+        let saves = power.SystemStatusFlag == 1;
+        // More than 100 means that there is no battery.
+        let battery = Some(power.BatteryLifePercent).filter(|percent| *percent <= 100);
+        let battery = battery.map_or("none".to_owned(), |percent| format!("{percent}%"));
+        format!("battery={battery} plugged={plugged} power_save={saves}")
+    }
+
+    #[cfg(not(windows))]
+    pub(crate) fn state() -> String {
+        String::new()
+    }
 
     /// What the app runs on, for the log.
     pub(crate) fn system() -> String {
@@ -442,6 +582,22 @@ mod android {
         });
     }
 
+    /// What may slow a call down, for the log.
+    pub(crate) fn state() -> String {
+        let state = call_service(|env, class, context| {
+            let state = env
+                .call_static_method(
+                    class,
+                    "state",
+                    "(Landroid/content/Context;)Ljava/lang/String;",
+                    &[JValue::Object(context)],
+                )?
+                .l()?;
+            Ok(String::from(env.get_string(&JString::from(state))?))
+        });
+        state.unwrap_or_default()
+    }
+
     /// The device's model and the system, for the log.
     pub(crate) fn system() -> String {
         let known = nsh::with_env(|env| {
@@ -609,6 +765,7 @@ mod android {
                     "leave" => CallEvent::Leave,
                     "hold" => CallEvent::Hold(true),
                     "resume" => CallEvent::Hold(false),
+                    "state" => CallEvent::State,
                     "shared" | "refused" => {
                         answered(take_projection());
                         return Ok(());

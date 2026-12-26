@@ -14,6 +14,8 @@ pub const MAX_NAME: usize = 8;
 pub const MAX_ROOM_NAME: usize = 24;
 /// Most characters of the name of what someone plays.
 pub const MAX_TITLE: usize = 32;
+/// Most characters of a client program's version.
+pub const MAX_VERSION: usize = 24;
 /// Shortest password in characters.
 pub const MIN_PASSWORD: usize = 8;
 /// Largest avatar in bytes. It fits in one frame.
@@ -223,6 +225,10 @@ pub enum ClientMessage {
         /// Who plays, so that the next one is not stopped by mistake.
         sender: u32,
     },
+    /// Tells the client program's version, such as `0.1.0`, and asks for those of the
+    /// others, by [`ServerMessage::Versions`]. Only for servers that sent
+    /// [`Notice::PassesVersions`], which cut it to [`MAX_VERSION`].
+    ClientVersion(String),
 }
 
 /// A message from the server.
@@ -285,6 +291,10 @@ pub enum ServerMessage {
     /// Who plays something to this client's room. Only for those who sent
     /// [`ClientMessage::ListenTogether`].
     Playing(Option<Player>),
+    /// The client programs' versions of the people in the rooms this client can see, by
+    /// sender. Those that do not tell are missing. Sent after any change, only to those
+    /// who sent [`ClientMessage::ClientVersion`].
+    Versions(Vec<(u32, String)>),
 }
 
 /// What the server tells a client that signed in, each on a stream of its own that only
@@ -312,6 +322,8 @@ pub enum Notice {
     },
     /// This server knows [`ClientMessage::ListenTogether`] and what follows it.
     PassesMusic,
+    /// This server knows [`ClientMessage::ClientVersion`].
+    PassesVersions,
 }
 
 /// A request on a stream of its own, answered by one [`FileReply`].

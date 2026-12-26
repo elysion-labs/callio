@@ -30,6 +30,7 @@ pub(crate) fn host(session: Session) -> AnyElement {
         Some(Dialog::ResetPassword(_)) => "重置密码",
         Some(Dialog::NewPassword { .. }) => "新密码",
         Some(Dialog::ChangePassword) => "修改密码",
+        Some(Dialog::ExportLog) => "导出日志",
         Some(Dialog::Update) => "更新",
         Some(Dialog::Changelog) => "更新日志",
         None => "",
@@ -62,6 +63,7 @@ pub(crate) fn host(session: Session) -> AnyElement {
                             people::new_password(session, user, after)
                         }
                         Dialog::ChangePassword => people::change_password(session),
+                        Dialog::ExportLog => export_log(session),
                         Dialog::Update => version::update(session),
                         Dialog::Changelog => version::changelog(session),
                         Dialog::Effects => framed(
@@ -207,12 +209,34 @@ fn person(session: Session, sender: u32) -> AnyElement {
         .child(
             view()
                 .gap_1()
-                .child(fact(Icon::Signal, "延迟", move || {
+                .children((!me).then(|| {
+                    fact(Icon::Hear, "声音延迟", move || {
+                        session.snapshot(|s| match s.voice_delay(sender) {
+                            Some(ms) => format!("约 {ms} ms"),
+                            None if s.waits.contains_key(&sender) => "—".to_owned(),
+                            None => "还没说话".to_owned(),
+                        })
+                    })
+                }))
+                .child(fact(Icon::Signal, "网络延迟", move || {
                     link().map_or("—".to_owned(), |l| format!("{} ms", l.rtt_ms))
                 }))
                 .child(fact(Icon::Limiter, "丢包", move || {
                     link().map_or("—".to_owned(), |l| format!("{}%", l.loss_permille / 10))
-                })),
+                }))
+                // Only a newer server knows it.
+                .child(when(
+                    move || session.snapshot(|s| s.versions.is_some()),
+                    move || {
+                        fact(Icon::Version, "客户端版本", move || {
+                            let version = session.snapshot(|s| {
+                                let versions = s.versions.as_ref()?;
+                                versions.get(&sender).cloned()
+                            });
+                            version.unwrap_or_else(|| "旧版本".to_owned())
+                        })
+                    },
+                )),
         )
         .children((!me).then(actions));
     framed(top, body, None)
@@ -444,6 +468,38 @@ fn sign_out(session: Session) -> AnyElement {
         "你会离开当前房间，下次需要重新登录。",
         "退出登录",
         move || session.sign_out(),
+    )
+}
+
+/// The log leaves the device only this way, so the user learns first what is in it.
+fn export_log(session: Session) -> AnyElement {
+    let point = |shape, name, explanation| {
+        view()
+            .gap_1()
+            .child(ui::label(shape, name))
+            .child(ui::hint(explanation))
+    };
+    let body = view()
+        .gap_4()
+        .child(point(
+            Icon::Log,
+            "日志里有",
+            "设备型号、系统版本、网络、电量和屏幕状态，什么时候在通话，以及声音的延迟和卡顿情况。",
+        ))
+        .child(point(
+            Icon::Lock,
+            "日志里没有",
+            "昵称、房间名、服务器和 IP 地址、Wi-Fi 名、密码，也没有任何人说的话。",
+        ))
+        .child(ui::hint("Callio 不会自动上传日志。请只发给你信任的人。"));
+    let export = move || {
+        session.close();
+        session.export_log();
+    };
+    framed(
+        ui::modal_title("导出日志？", move || session.close()),
+        body,
+        Some(answers(session, Variant::Primary, "继续导出", export).into_element()),
     )
 }
 

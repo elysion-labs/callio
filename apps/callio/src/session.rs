@@ -99,6 +99,8 @@ pub(crate) enum Dialog {
         after: u64,
     },
     ChangePassword,
+    /// What is in the log, before the user gives it to someone.
+    ExportLog,
     /// The newer version of the app.
     Update,
     /// What changed in each version.
@@ -434,15 +436,52 @@ impl Session {
         });
     }
 
-    /// Measures the app while a call runs.
+    /// Writes the log, if the user lets it: measures the app while a call runs, and notes
+    /// what the system does.
     fn follow_load(self) {
-        let calls = computed(move || self.snapshot.with(|s| s.room.is_some()));
+        let writes = computed(move || self.preferences.with(|p| p.log));
+        effect(move || journal::allow(writes.get()));
+        let changes = computed(move || (lifecycle(), network()));
         effect(move || {
-            if calls.get() {
-                let load = stored(Load::new());
-                set_interval(Load::TURN, move || load.with(Load::turn));
+            let (lifecycle, network) = changes.get();
+            if writes.get() {
+                journal::write_state("changed", lifecycle, network);
             }
         });
+        let calls = computed(move || self.snapshot.with(|s| s.room.is_some()));
+        effect(move || {
+            if writes.get() && calls.get() {
+                let load = stored(Load::new());
+                set_interval(Load::TURN, move || {
+                    let lifecycle = untracked(lifecycle);
+                    load.with(|load| load.turn(lifecycle, || self.shows()));
+                });
+            }
+        });
+    }
+
+    /// What is on the screen, for the log. The numbers of people and rooms stay out.
+    fn shows(self) -> String {
+        untracked(|| {
+            let page = format!("{:?}", self.page.get());
+            let dialog = self.dialog.get().filter(|_| self.dialog_open.get());
+            let dialog = dialog.map(|dialog| format!("{dialog:?}"));
+            let dialog = dialog.as_deref().and_then(|d| d.split([' ', '(']).next());
+            let mut shows = page;
+            for more in [
+                dialog,
+                self.window_hidden.get().then_some("window hidden"),
+                self.player().is_some().then_some("music"),
+                (!self.scenes.with(Vec::is_empty)).then_some("emoji fly"),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                shows.push_str(", ");
+                shows.push_str(more);
+            }
+            shows
+        })
     }
 
     /// Obeys the notification and the system.
@@ -456,6 +495,10 @@ impl Session {
                     CallEvent::ToggleMuted => self.toggle_muted(),
                     CallEvent::Leave => self.leave(),
                     CallEvent::Hold(held) => self.command(Command::SetHeld(held)),
+                    CallEvent::State => {
+                        let (lifecycle, network) = untracked(|| (lifecycle(), network()));
+                        journal::write_state("system", lifecycle, network);
+                    }
                 }
             }
         });

@@ -211,7 +211,7 @@ async fn two_clients_hear_each_other_and_mute_works() {
     bob.command(Command::Join(HALL));
 
     let snapshot = until(&bob, "both links measured", |s| {
-        s.joined && s.links.len() == 2
+        s.joined && s.links.len() == 2 && !s.waits.is_empty()
     })
     .await;
     let alice_id = until(&alice, "online", |s| s.me.is_some())
@@ -223,6 +223,14 @@ async fn two_clients_hear_each_other_and_mute_works() {
         .collect();
     assert_eq!(names, ["alice", "bob"]);
     until_level(&bob_audio, "bob hears alice", LOUD).await;
+    let delay = snapshot.voice_delay(alice_id).unwrap();
+    assert!((60..700).contains(&delay), "{delay} ms");
+    assert_eq!(snapshot.voice_delay(snapshot.me.unwrap()), None);
+    until(&bob, "both versions", |s| {
+        let versions = s.versions.as_ref();
+        versions.is_some_and(|v| v.len() == 2 && v[&alice_id] == env!("CARGO_PKG_VERSION"))
+    })
+    .await;
     until(&bob, "alice speaks", |s| s.speaking.contains(&alice_id)).await;
 
     alice.command(Command::SetMuted(true));

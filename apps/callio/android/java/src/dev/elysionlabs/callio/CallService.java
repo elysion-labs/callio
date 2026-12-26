@@ -2,13 +2,17 @@ package dev.elysionlabs.callio;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import android.app.ActivityManager;
+import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
@@ -20,8 +24,12 @@ import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
+import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -45,7 +53,7 @@ import android.provider.Settings;
  * <p>It tells the app what the user and the system want through the {@link #ACTION} broadcast.
  */
 public final class CallService extends Service {
-    /** Broadcast with an {@link #EVENT} extra: "mute", "leave", "hold", "resume", "shared", "refused" or "unshared". */
+    /** Broadcast with an {@link #EVENT} extra: "mute", "leave", "hold", "resume", "state", "shared", "refused" or "unshared". */
     static final String ACTION = "dev.elysionlabs.callio.CALL";
 
     static final String EVENT = "event";
@@ -66,6 +74,15 @@ public final class CallService extends Service {
 
     /** Gives what other apps play, while the user shares it. */
     private static volatile MediaProjection projection;
+
+    /** Notices that the screen, the lock or power saving changed. */
+    private final BroadcastReceiver changes =
+            new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    sendBroadcast(event("state"));
+                }
+            };
 
     /** What the notification shows. */
     private Intent shown;
@@ -130,6 +147,12 @@ public final class CallService extends Service {
         getSystemService(NotificationManager.class).createNotificationChannel(channel);
         openSession();
         stayAwake();
+        IntentFilter system = new IntentFilter(Intent.ACTION_SCREEN_ON);
+        system.addAction(Intent.ACTION_SCREEN_OFF);
+        system.addAction(Intent.ACTION_USER_PRESENT);
+        system.addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED);
+        // Only the system can send these.
+        registerReceiver(changes, system);
         AudioManager audio = getSystemService(AudioManager.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             AudioManager.OnModeChangedListener listener =
@@ -341,6 +364,7 @@ public final class CallService extends Service {
     @Override
     public void onDestroy() {
         endSound();
+        unregisterReceiver(changes);
         session.release();
         AudioManager audio = getSystemService(AudioManager.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -363,6 +387,47 @@ public final class CallService extends Service {
     public static boolean unrestricted(Context context) {
         return context.getSystemService(PowerManager.class)
                 .isIgnoringBatteryOptimizations(context.getPackageName());
+    }
+
+    /**
+     * What may slow a call down, for the log. Nothing here tells who or where the user is: the
+     * Wi-Fi's name and address stay out.
+     */
+    @SuppressWarnings("deprecation") // The newer way does not see the Wi-Fi under a VPN.
+    public static String state(Context context) {
+        PowerManager power = context.getSystemService(PowerManager.class);
+        KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
+        BatteryManager battery = context.getSystemService(BatteryManager.class);
+        ConnectivityManager networks = context.getSystemService(ConnectivityManager.class);
+        StringBuilder state = new StringBuilder();
+        state.append("screen=").append(power.isInteractive() ? "on" : "off");
+        state.append(" locked=").append(keyguard.isKeyguardLocked());
+        state.append(" power_save=").append(power.isPowerSaveMode());
+        state.append(" unrestricted=").append(unrestricted(context));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            ActivityManager apps = context.getSystemService(ActivityManager.class);
+            state.append(" restricted=").append(apps.isBackgroundRestricted());
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // From 0, cool, to 6, about to turn off.
+            state.append(" heat=").append(power.getCurrentThermalStatus());
+        }
+        state.append(" battery=")
+                .append(battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY));
+        state.append("% charging=").append(battery.isCharging());
+        NetworkCapabilities network = networks.getNetworkCapabilities(networks.getActiveNetwork());
+        boolean vpn = network != null && network.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+        state.append(" vpn=").append(vpn);
+        WifiInfo wifi =
+                context.getApplicationContext()
+                        .getSystemService(WifiManager.class)
+                        .getConnectionInfo();
+        if (wifi != null && wifi.getLinkSpeed() > 0) {
+            state.append(" wifi=").append(wifi.getFrequency()).append("MHz,");
+            state.append(wifi.getRssi()).append("dBm,");
+            state.append(wifi.getLinkSpeed()).append("Mbps");
+        }
+        return state.toString();
     }
 
     /** Asks the user to let the app run in the background without limits. */

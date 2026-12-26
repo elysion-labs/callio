@@ -8,8 +8,8 @@ use std::{
 
 use bytes::Bytes;
 use callio_proto::{
-    Account, ErrorCode, LinkStats, MAX_ROOM_NAME, MAX_TITLE, Member, Person, Player, Presence,
-    Role, Room, RoomSettings, ServerMessage, Token, VoiceFlags, VoicePacket,
+    Account, ErrorCode, LinkStats, MAX_ROOM_NAME, MAX_TITLE, MAX_VERSION, Member, Person, Player,
+    Presence, Role, Room, RoomSettings, ServerMessage, Token, VoiceFlags, VoicePacket,
 };
 use quinn::Connection;
 use tokio::sync::mpsc;
@@ -99,6 +99,13 @@ struct Listener {
     told: Option<Player>,
 }
 
+/// A client that tells its version.
+struct Versioned {
+    version: String,
+    /// The others' versions that it was told last.
+    told: Vec<(u32, String)>,
+}
+
 struct Peer {
     account: Account,
     presence: Presence,
@@ -115,6 +122,7 @@ struct Peer {
     voice: Allowance,
     music: Allowance,
     listener: Option<Listener>,
+    versioned: Option<Versioned>,
     last_effect: Option<Instant>,
     /// The speakers this client was told last.
     told: Vec<u32>,
@@ -203,6 +211,38 @@ impl Inner {
             peer.push(ServerMessage::Rooms(self.visible(&peer.account)));
         }
         self.tell_players();
+        self.tell_versions();
+    }
+
+    /// Tells everyone who wants to know which versions the people around them have, when
+    /// that changed.
+    fn tell_versions(&mut self) {
+        let versions: Vec<_> = self
+            .peers
+            .iter()
+            .filter_map(|(sender, peer)| {
+                Some((
+                    *sender,
+                    peer.room?,
+                    peer.versioned.as_ref()?.version.clone(),
+                ))
+            })
+            .collect();
+        for peer in self.peers.values_mut() {
+            let Some(versioned) = &mut peer.versioned else {
+                continue;
+            };
+            let admits = |room| {
+                let room = self.rooms.get(room);
+                room.is_some_and(|room| room.admits(&peer.account))
+            };
+            let seen = versions.iter().filter(|(_, room, _)| admits(room));
+            let seen: Vec<_> = seen.map(|(s, _, version)| (*s, version.clone())).collect();
+            if versioned.told != seen {
+                versioned.told.clone_from(&seen);
+                peer.push(ServerMessage::Versions(seen));
+            }
+        }
     }
 
     /// Ends what those play who left the room, then tells everyone who plays in theirs,
@@ -320,6 +360,7 @@ impl State {
                     voice: Allowance::new(),
                     music: Allowance::new(),
                     listener: None,
+                    versioned: None,
                     last_effect: None,
                     told: Vec::new(),
                 };
@@ -373,6 +414,19 @@ impl State {
             peer.room = None;
         }
         inner.sync();
+    }
+
+    pub(crate) fn set_version(&self, sender: u32, version: String) {
+        let version = version.chars().filter(|c| c.is_ascii_graphic());
+        let version: String = version.take(MAX_VERSION).collect();
+        let mut inner = self.lock();
+        if let Some(peer) = inner.peers.get_mut(&sender)
+            && !version.is_empty()
+        {
+            let told = peer.versioned.take().map(|v| v.told).unwrap_or_default();
+            peer.versioned = Some(Versioned { version, told });
+            inner.tell_versions();
+        }
     }
 
     pub(crate) fn set_presence(&self, sender: u32, presence: Presence) {

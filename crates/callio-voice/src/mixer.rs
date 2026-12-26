@@ -2,18 +2,21 @@
 
 use std::collections::HashMap;
 
-use crate::{Limiter, PLAYBACK_FRAME, Playout};
+use crate::{Limiter, PLAYBACK_FRAME, Playout, PlayoutReport};
 
 const MAX_VOLUME: f32 = 2.0;
 
 struct Speaker {
     playout: Playout,
     volume: f32,
+    number: u32,
 }
 
 /// Decodes and mixes the speakers of a room.
 pub struct Mixer {
     speakers: HashMap<u32, Speaker>,
+    /// How many were added since the last [`clear`](Self::clear).
+    added: u32,
     /// What someone plays to everyone.
     music: Option<Playout>,
     music_volume: f32,
@@ -25,6 +28,7 @@ impl Default for Mixer {
     fn default() -> Self {
         Self {
             speakers: HashMap::new(),
+            added: 0,
             music: None,
             music_volume: 1.0,
             master: 1.0,
@@ -37,6 +41,7 @@ impl Mixer {
     /// Removes all speakers and the music.
     pub fn clear(&mut self) {
         self.speakers.clear();
+        self.added = 0;
         self.music = None;
     }
 
@@ -69,9 +74,13 @@ impl Mixer {
 
     /// Starts playing a sender at normal volume. Does nothing when it is known.
     pub fn add(&mut self, sender: u32) {
-        self.speakers.entry(sender).or_insert_with(|| Speaker {
-            playout: Playout::default(),
-            volume: 1.0,
+        self.speakers.entry(sender).or_insert_with(|| {
+            self.added += 1;
+            Speaker {
+                playout: Playout::default(),
+                volume: 1.0,
+                number: self.added,
+            }
         });
     }
 
@@ -97,18 +106,29 @@ impl Mixer {
         }
     }
 
-    /// The longest delay that a speaker's buffer aims for.
-    #[must_use]
-    pub fn delay_ms(&self) -> u32 {
-        let delays = self.speakers.values().map(|s| s.playout.target_delay_ms());
-        delays.max().unwrap_or(0)
+    /// The delay that each speaker's buffer aims for, of those who said something.
+    pub fn delays(&self) -> impl Iterator<Item = (u32, u32)> {
+        let heard = self
+            .speakers
+            .iter()
+            .filter(|(_, s)| s.playout.has_started());
+        heard.map(|(sender, s)| (*sender, s.playout.target_delay_ms()))
     }
 
-    /// How much sound was made up for missing packets since the last call, of all
-    /// speakers together. The end of a sentence counts too.
-    pub fn take_concealed_ms(&mut self) -> u64 {
+    /// How the packets of each speaker came since the last call. Speakers have numbers,
+    /// in the order they were added since [`clear`](Self::clear), that say nothing about
+    /// who they are.
+    pub fn take_reports(&mut self) -> Vec<(u32, PlayoutReport)> {
         let speakers = self.speakers.values_mut();
-        speakers.map(|s| s.playout.take_concealed_ms()).sum()
+        let reports = speakers.map(|s| (s.number, s.playout.take_report()));
+        let mut reports: Vec<_> = reports.collect();
+        reports.sort_unstable_by_key(|(number, _)| *number);
+        reports
+    }
+
+    /// The same of the music, if there is some.
+    pub fn take_music_report(&mut self) -> Option<PlayoutReport> {
+        self.music.as_mut().map(Playout::take_report)
     }
 
     /// Writes the next 20 ms of interleaved stereo. Returns the music in it as it came,
@@ -179,6 +199,16 @@ mod tests {
         mixer.set_volume(8, f32::NAN);
         mixer.remove(8);
         assert_eq!(play(&mut mixer, 50), 0.0);
+
+        assert_eq!(mixer.delays().count(), 7);
+        let reports = mixer.take_reports();
+        let numbers: Vec<_> = reports.iter().map(|(number, _)| *number).collect();
+        assert_eq!(numbers, [1, 2, 3, 4, 5, 6, 7]);
+        assert!(reports.iter().all(|(_, report)| report.packets == 51));
+        mixer.clear();
+        mixer.add(9);
+        assert_eq!(mixer.delays().count(), 0, "nothing came from them yet");
+        assert_eq!(mixer.take_reports()[0].0, 1);
     }
 
     #[test]

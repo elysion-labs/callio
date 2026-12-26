@@ -391,6 +391,12 @@ pub struct Snapshot {
     pub joined: bool,
     /// Links of the members of this client's room, once measured.
     pub links: BTreeMap<u32, Link>,
+    /// How many milliseconds the voice of each speaker waits on this device before the
+    /// system gets it, of those who spoke since this client came.
+    pub waits: BTreeMap<u32, u32>,
+    /// The client programs' versions by sender, of the people in sight. An older client
+    /// does not tell its own. `None` until a server that knows them tells some.
+    pub versions: Option<BTreeMap<u32, String>>,
     /// The senders that speak, in any room.
     pub speaking: BTreeSet<u32>,
     /// The last request that did not work.
@@ -435,6 +441,19 @@ impl Snapshot {
     #[must_use]
     pub fn current(&self) -> Option<&Room> {
         self.rooms.iter().find(|room| Some(room.id) == self.room)
+    }
+
+    /// About how many milliseconds pass from what someone says until this device plays
+    /// it, once they spoke. What the systems, the devices and Bluetooth add on both sides
+    /// is not in it.
+    #[must_use]
+    pub fn voice_delay(&self, sender: u32) -> Option<u32> {
+        /// A frame is complete only after its own length.
+        const FRAME_MS: u32 = 20;
+        let theirs = self.links.get(&sender)?.rtt_ms;
+        let mine = self.links.get(&self.me?)?.rtt_ms;
+        let way = theirs.saturating_add(mine) / 2;
+        Some(way.saturating_add(FRAME_MS + self.waits.get(&sender)?))
     }
 }
 

@@ -159,9 +159,11 @@ impl AudioBackend for FakeBackend {
                     samples,
                     channels: 1,
                     system_aec: false,
+                    buffer: TICK_SAMPLES as u32,
                 })
             }),
             playback: route.output.is_some().then_some(Ok(playback)),
+            playback_buffer: TICK_SAMPLES as u32,
             lost,
             _streams: vec![Box::new(StopOnDrop(stop))],
         }

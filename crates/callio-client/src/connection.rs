@@ -112,6 +112,8 @@ struct Session {
     transfers: RefCell<JoinSet<Transfer>>,
     /// The server knows what the next ones are about.
     passes_music: Cell<bool>,
+    /// The server wants to know this client's version, and was not told yet.
+    wants_version: Cell<bool>,
     /// Whether to get what others play, as the server was told.
     hears: Cell<Option<bool>>,
     /// When the voice of the room began.
@@ -402,6 +404,7 @@ impl Connector {
             applause: RefCell::default(),
             transfers: RefCell::default(),
             passes_music: Cell::new(false),
+            wants_version: Cell::new(false),
             hears: Cell::new(None),
             linked_at: Cell::new(Instant::now()),
             asked_to_play: Cell::new(false),
@@ -420,6 +423,7 @@ impl Connector {
             s.connection = ConnectionState::Online;
             s.throws = false;
             s.music = false;
+            s.versions = None;
             s.me = Some(session.me);
             s.account = Some(welcome.account);
         });
@@ -469,6 +473,10 @@ impl Connector {
                         session.passes_music.set(true);
                         session.changed.notify_one();
                         update(&self.shared, |s| s.music = true);
+                    }
+                    Ok(Ok(Some(Notice::PassesVersions))) => {
+                        session.wants_version.set(true);
+                        session.changed.notify_one();
                     }
                     // Perhaps a newer server says something new.
                     _ => debug!("a notice is not understood"),
@@ -520,6 +528,12 @@ impl Connector {
                 .await?;
         }
         loop {
+            if session.wants_version.take() {
+                let version = env!("CARGO_PKG_VERSION").to_owned();
+                control_out
+                    .send(&ClientMessage::ClientVersion(version))
+                    .await?;
+            }
             while let Some(message) = self.next_move(session).or_else(|| self.next_play(session)) {
                 control_out.send(&message).await?;
             }
@@ -812,6 +826,11 @@ impl Connector {
                 }
             }
             ServerMessage::Playing(player) => self.played_by(player, session),
+            ServerMessage::Versions(versions) => {
+                update(&self.shared, |s| {
+                    s.versions = Some(versions.into_iter().collect())
+                });
+            }
             ServerMessage::Error { code } => {
                 if code == ErrorCode::AlreadyPlaying {
                     session.asked_to_play.set(false);

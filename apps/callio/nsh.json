@@ -32,6 +32,7 @@
       "FOREGROUND_SERVICE_MEDIA_PROJECTION",
       "POST_NOTIFICATIONS",
       "WAKE_LOCK",
+      "ACCESS_WIFI_STATE",
       "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
     ],
     "libraries": ["android/callio.jar"],

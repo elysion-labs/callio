@@ -130,12 +130,14 @@ impl AudioBackend for AndroidBackend {
         // Trying the microphone alone must not end the route of what plays.
         let calls = !media && request.route.output.is_some();
         let route = calls.then(|| CallRoute::start(request.route.output.as_deref()));
+        let mut playback_buffer = 0;
         let playback = request.route.output.clone().map(|output| {
             let (producer, consumer) = RingBuffer::new(RING);
-            let (thread, ()) =
+            let (thread, buffer) =
                 StreamThread::start("callio-playback", &lost, move |env, run, ready| {
                     play(env, media.then_some(output.as_str()), consumer, run, ready)
                 })?;
+            playback_buffer = buffer;
             streams.push(Box::new(thread));
             Ok(producer)
         });
@@ -143,7 +145,7 @@ impl AudioBackend for AndroidBackend {
         let system_aec = request.system_aec && !media;
         let capture = request.route.input.as_ref().map(|_| {
             let (producer, samples) = RingBuffer::new(RING);
-            let (thread, system_aec) =
+            let (thread, (system_aec, buffer)) =
                 StreamThread::start("callio-capture", &lost, move |env, run, ready| {
                     record(env, system_aec, media, producer, run, ready)
                 })?;
@@ -152,15 +154,32 @@ impl AudioBackend for AndroidBackend {
                 samples,
                 channels: 1,
                 system_aec,
+                buffer,
             })
         });
         streams.push(Box::new(route));
         AudioSession {
             capture,
             playback,
+            playback_buffer,
             lost,
             _streams: streams,
         }
+    }
+
+    fn output_kind(&self, route: &Route) -> Option<&'static str> {
+        let kind = kind_of(route.output.as_deref()?)?;
+        Some(match (kind, plays_as_media(route)) {
+            (TYPE_EARPIECE, _) => "earpiece",
+            (TYPE_SPEAKER, false) => "speaker, call",
+            (TYPE_SPEAKER, true) => "speaker, media",
+            (3 | 4, _) => "wired",
+            (TYPE_BLUETOOTH_CALL | 26 | 27, false) => "bluetooth, call",
+            (TYPE_BLUETOOTH_CALL | 26 | 27, true) => "bluetooth, media",
+            (11 | 22, _) => "usb",
+            (23, _) => "hearing aid",
+            _ => return None,
+        })
     }
 
     fn can_listen(&self) -> bool {
@@ -240,8 +259,18 @@ fn with_env<T>(work: impl FnOnce(&mut JNIEnv<'_>) -> JniResult<T>) -> Result<T, 
     let mut env = vm
         .attach_current_thread()
         .map_err(|error| AudioError(error.to_string()))?;
+    keep_name();
     let result = env.with_local_frame(64, work);
     result.map_err(|error| describe(&mut env, &error))
+}
+
+/// Java gives a thread that it gets to know a name of its own. The log tells by the names
+/// which thread works how much.
+fn keep_name() {
+    if let Some(name) = thread::current().name() {
+        // Without its name it works as well.
+        let _ = std::fs::write("/proc/thread-self/comm", name);
+    }
 }
 
 fn describe(env: &mut JNIEnv<'_>, error: &jni::errors::Error) -> AudioError {
@@ -575,7 +604,7 @@ fn play(
     media: Option<&str>,
     mut samples: Consumer<f32>,
     run: &Run,
-    ready: &Ready<()>,
+    ready: &Ready<u32>,
 ) -> JniResult<()> {
     const ATTRIBUTES: &str = "android/media/AudioAttributes$Builder";
     const TRACK: &str = "android/media/AudioTrack$Builder";
@@ -656,11 +685,11 @@ fn play_on(
     track: &JObject<'_>,
     samples: &mut Consumer<f32>,
     run: &Run,
-    ready: &Ready<()>,
+    ready: &Ready<u32>,
 ) -> JniResult<()> {
     env.call_method(track, "play", "()V", &[])?;
     let array = env.new_float_array(BLOCK as i32 * 2)?;
-    ready.send(());
+    ready.send(buffer_of(env, track)?);
     while run.goes_on() {
         let mut block = [0.0; BLOCK * 2];
         // Whole frames only, so that the channels never swap after an underrun.
@@ -673,13 +702,21 @@ fn play_on(
     Ok(())
 }
 
+/// Frames that the buffer of an `AudioTrack` or `AudioRecord` holds.
+fn buffer_of(env: &mut JNIEnv<'_>, stream: &JObject<'_>) -> JniResult<u32> {
+    let frames = env
+        .call_method(stream, "getBufferSizeInFrames", "()I", &[])?
+        .i()?;
+    Ok(u32::try_from(frames).unwrap_or(0))
+}
+
 fn record(
     env: &mut JNIEnv<'_>,
     system_aec: bool,
     built_in: bool,
     mut samples: Producer<f32>,
     run: &Run,
-    ready: &Ready<bool>,
+    ready: &Ready<(bool, u32)>,
 ) -> JniResult<()> {
     const RECORD: &str = "android/media/AudioRecord$Builder";
     let format = audio_format(env, CHANNEL_IN_MONO)?;
@@ -753,7 +790,7 @@ fn record_on<'a>(
     canceller: &mut JObject<'a>,
     samples: &mut Producer<f32>,
     run: &Run,
-    ready: &Ready<bool>,
+    ready: &Ready<(bool, u32)>,
 ) -> JniResult<()> {
     let session = env
         .call_method(record, "getAudioSessionId", "()I", &[])?
@@ -783,7 +820,7 @@ fn record_on<'a>(
         return Err(fail(env, "another app is using the microphone"));
     }
     let array = env.new_float_array(BLOCK as i32)?;
-    ready.send(cancels);
+    ready.send((cancels, buffer_of(env, record)?));
     while run.goes_on() {
         let count = transfer(env, record, "read", &array, BLOCK)?;
         let mut block = [0.0; BLOCK];

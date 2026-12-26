@@ -594,6 +594,41 @@ fn the_shown_version_is_the_packages() {
 }
 
 #[test]
+fn someones_delays_and_version_show() {
+    let server = TestServer::start();
+    let friend = server.friend("小红", &server.setup_code, 440.0);
+    friend.command(Command::Join(1));
+    let mut app = server.app(server.register("小明", ""));
+    app.press("text:大厅").unwrap();
+    app.wait_for_within("text:小红", WAIT).unwrap();
+    app.press("text:小红").unwrap();
+    app.wait_for("text:网络延迟").unwrap();
+    app.wait_for("text:声音延迟").unwrap();
+    app.wait_for_within("text:/^约 [0-9]+ ms$/", WAIT).unwrap();
+    app.wait_for("text:客户端版本").unwrap();
+    let version = format!("text:{}", env!("CARGO_PKG_VERSION"));
+    app.wait_for_within(&version, WAIT).unwrap();
+}
+
+#[test]
+fn the_user_learns_what_is_in_the_log_and_can_stop_it() {
+    let server = TestServer::start();
+    let mut app = server.app(server.register("小明", &server.setup_code));
+    app.press("label:设置").unwrap();
+    app.press("text:版本").unwrap();
+    let switch = "label:记录日志";
+    app.wait_for(switch).unwrap();
+    let is_on = |app: &Headless| app.screen().accessibility_state(switch).unwrap().checked;
+    assert_eq!(is_on(&app), Some(Checked::True));
+    app.press(switch).unwrap();
+    assert_eq!(is_on(&app), Some(Checked::False));
+    app.press("label:导出日志").unwrap();
+    app.wait_for("text:日志里没有").unwrap();
+    app.press("role:button[取消]").unwrap();
+    app.wait_for_gone("text:日志里没有", WAIT).unwrap();
+}
+
+#[test]
 fn owners_manage_accounts_passwords_and_invites() {
     let server = TestServer::start();
     let token = server.register("小明", &server.setup_code);
@@ -967,6 +1002,10 @@ const OVER_THE_ROOMS: &[Dialogs] = &[
     &[
         (&["label:设置", "text:版本"], "text:应用版本"),
         (&["label:更新日志"], "text:当前版本"),
+    ],
+    &[
+        (&["label:设置", "text:版本"], "text:应用版本"),
+        (&["label:导出日志"], "role:button[继续导出]"),
     ],
     &[
         (&["label:设置", "text:账号"], "label:修改密码"),
