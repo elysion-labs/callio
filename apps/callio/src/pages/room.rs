@@ -85,21 +85,6 @@ fn top(session: Session) -> impl IntoElement {
             session.show(Page::Rooms);
         },
     );
-    let room_settings = when(
-        move || session.role().manages(),
-        move || {
-            ui::bare_button(
-                ui::Edge::None,
-                "房间设置",
-                ui::icon(Icon::RoomSettings, 24.0),
-                move || {
-                    if let Some(room) = untracked(|| session.current_room()) {
-                        session.open(Dialog::Room(room.id));
-                    }
-                },
-            )
-        },
-    );
     let actions = view().child(ui::bare_button(
         ui::Edge::Right,
         "设置",
@@ -110,7 +95,6 @@ fn top(session: Session) -> impl IntoElement {
         Some(back.into_element()),
         move || settings.get().map(|s| s.name).unwrap_or_default(),
         count,
-        Some(room_settings.into_element()),
         actions,
     )
 }

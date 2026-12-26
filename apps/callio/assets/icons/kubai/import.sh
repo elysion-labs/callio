@@ -53,6 +53,7 @@ log file-text EC4899
 members users 06B6D4
 mic mic 5393FF
 mic-off mic-off F97316
+more more-horizontal 8B5CF6
 name user EC4899
 noise sparkles 8B5CF6
 owner crown F59E0B

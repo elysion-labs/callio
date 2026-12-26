@@ -9,7 +9,7 @@ use crate::ui::Corners;
 
 use crate::{
     session::{Dialog, Page, Session},
-    ui::{self, Icon, motion},
+    ui::{self, Choice, Icon, motion},
 };
 
 /// The most buttons that the bar holds.
@@ -89,6 +89,26 @@ const BORDERS: f32 = 2.0;
 /// Between the row that says who plays and the buttons.
 const UNDER_ROW: f32 = 4.0;
 
+/// What the last button does. Everyone has the first five.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sixth {
+    Listen,
+    RoomSettings,
+    /// Both, in a menu.
+    More,
+}
+
+impl Sixth {
+    fn of(can_play: bool, manages: bool) -> Option<Self> {
+        match (can_play, manages) {
+            (true, true) => Some(Self::More),
+            (true, false) => Some(Self::Listen),
+            (false, true) => Some(Self::RoomSettings),
+            (false, false) => None,
+        }
+    }
+}
+
 /// Only buttons inside the room, and above them who plays music. Elsewhere it grows and
 /// says which room it is.
 pub(crate) fn call_bar(session: Session, page: Memo<Page>) -> impl IntoElement {
@@ -105,10 +125,10 @@ pub(crate) fn call_bar(session: Session, page: Memo<Page>) -> impl IntoElement {
                 motion::stretch(bar);
             }
         });
-        let can_play = computed(move || session.can_play());
-        let width = move || match (inside.get(), can_play.get()) {
-            (true, true) => Sizes::now().around(6.0),
-            (true, false) => Sizes::now().around(5.0),
+        let sixth = computed(move || Sixth::of(session.can_play(), session.role().manages()));
+        let width = move || match (inside.get(), sixth.get()) {
+            (true, Some(_)) => Sizes::now().around(6.0),
+            (true, None) => Sizes::now().around(5.0),
             (false, _) => Sizes::long(),
         };
         let buttons = view()
@@ -121,10 +141,15 @@ pub(crate) fn call_bar(session: Session, page: Memo<Page>) -> impl IntoElement {
             .child(emojis(session, inside))
             .child(only_inside(inside, effects(session)))
             .child(leave(session).ml(gap))
-            .child(when(
-                move || can_play.get(),
-                move || only_inside(inside, listen(session)),
-            ));
+            .child(dynamic(move || {
+                sixth.get().map(|sixth| match sixth {
+                    Sixth::Listen => only_inside(inside, listen(session)).into_element(),
+                    Sixth::RoomSettings => {
+                        only_inside(inside, room_settings(session)).into_element()
+                    }
+                    Sixth::More => place_inside(inside, more(session)).into_element(),
+                })
+            }));
         let content = view()
             .element_ref(&bar)
             .self_center()
@@ -369,6 +394,52 @@ fn listen(session: Session) -> ButtonElement {
         ui::icon(Icon::Listen, Sizes::now().icon),
         || false,
         move || session.open(Dialog::Listen),
+    )
+}
+
+/// Listening together and the settings of the room.
+fn more(session: Session) -> impl IntoElement {
+    ui::menu_key(
+        "更多",
+        ui::icon(Icon::More, Sizes::now().icon),
+        || px(Sizes::now().button),
+        // Over the whole bar.
+        move || {
+            let sizes = Sizes::now();
+            let row = if session.player().is_some() {
+                sizes.row + UNDER_ROW
+            } else {
+                0.0
+            };
+            px(sizes.padding + row + 8.0)
+        },
+        [
+            Choice {
+                icon: Icon::Listen,
+                name: "一起听",
+                on_choose: Box::new(move || session.open(Dialog::Listen)),
+            },
+            Choice {
+                icon: Icon::RoomSettings,
+                name: "房间设置",
+                on_choose: Box::new(move || open_settings(session)),
+            },
+        ],
+    )
+}
+
+fn open_settings(session: Session) {
+    if let Some(room) = untracked(|| session.current_room()) {
+        session.open(Dialog::Room(room.id));
+    }
+}
+
+fn room_settings(session: Session) -> ButtonElement {
+    key(
+        "房间设置",
+        ui::icon(Icon::RoomSettings, Sizes::now().icon),
+        || false,
+        move || open_settings(session),
     )
 }
 

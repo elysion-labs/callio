@@ -70,6 +70,7 @@ icons! {
     Members = "members",
     Mic = "mic",
     MicOff = "mic-off",
+    More = "more",
     Name = "name",
     Noise = "noise",
     Owner = "owner",

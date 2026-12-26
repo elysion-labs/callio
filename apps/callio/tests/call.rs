@@ -227,8 +227,9 @@ fn an_owner_sets_up_the_server_and_makes_a_room() {
     app.wait_for_within("text:开黑", WAIT).unwrap();
 
     app.press("text:开黑").unwrap();
-    app.wait_for_within("label:房间设置", WAIT).unwrap();
-    app.press("label:房间设置").unwrap();
+    app.wait_for_within("label:更多", WAIT).unwrap();
+    app.press("label:更多").unwrap();
+    app.press("text:房间设置").unwrap();
     app.wait_for("role:button[删除房间]").unwrap();
     app.press("label:关闭").unwrap();
     app.press("label:返回房间列表").unwrap();
@@ -397,13 +398,16 @@ fn a_manager_stops_what_others_play() {
     app.wait_for_within("text:小红 正在播放 哔哩哔哩", WAIT)
         .unwrap();
 
-    app.press("role:button[一起听]").unwrap();
+    app.press("label:更多").unwrap();
+    app.wait_for("text:房间设置").unwrap();
+    app.press("text:一起听").unwrap();
     app.press("text:停止播放").unwrap();
     app.wait_for_gone("text:小红 正在播放 哔哩哔哩", WAIT)
         .unwrap();
     server.until(&friend, "it stopped", |s| s.player.is_none());
 
-    app.press("label:房间设置").unwrap();
+    app.press("label:更多").unwrap();
+    app.press("text:房间设置").unwrap();
     app.wait_for("text:删除房间").unwrap();
 }
 
@@ -968,7 +972,7 @@ const OVER_THE_ROOMS: &[Dialogs] = &[
 
 const OVER_A_ROOM: &[Dialogs] = &[
     &[
-        (&["label:房间设置"], "label:房间名"),
+        (&["label:更多", "text:房间设置"], "label:房间名"),
         (&["role:button[删除房间]"], "text:/^删除“/"),
     ],
     &[
@@ -976,7 +980,7 @@ const OVER_A_ROOM: &[Dialogs] = &[
         (&["role:button[移出房间]"], "role:button[取消]"),
     ],
     &[(&["label:音效"], "text:掌声")],
-    &[(&["role:button[一起听]"], "text:输出设备")],
+    &[(&["label:更多", "text:一起听"], "text:输出设备")],
     &[(&["label:表情"], "label:爱心")],
     &[(&["label:设置", "text:设备"], "label:扬声器")],
 ];
