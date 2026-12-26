@@ -11,6 +11,7 @@ use callio_proto::ServerMessage;
 use callio_transport::{ServerIdentity, server_endpoint};
 use quinn::{Connection, Endpoint};
 use tokio::{
+    sync::Semaphore,
     task::JoinSet,
     time::{MissedTickBehavior, interval},
 };
@@ -75,6 +76,8 @@ struct Shared {
     store: Arc<Store>,
     accounts: Accounts,
     state: State,
+    /// Places for clients. One is taken before anything is stored for a client.
+    places: Semaphore,
 }
 
 /// A bound server.
@@ -105,6 +108,7 @@ impl Server {
                 store,
                 accounts,
                 state,
+                places: Semaphore::new(MAX_CLIENTS),
             }),
         })
     }
@@ -149,14 +153,15 @@ impl Server {
 impl Shared {
     async fn reset_password(&self, sender: u32, user: u32) -> Outcome<()> {
         self.state.outranks(sender, user)?;
-        let password = self.accounts.reset_password(user).await?;
-        self.state.disconnect(user, None);
+        let (password, hash) = self.accounts.random_password().await?;
+        self.state.reset_password(sender, user, &hash)?;
         let message = ServerMessage::NewPassword { user, password };
         self.state.send(sender, message);
         Ok(())
     }
 
-    fn use_invite(&self, connection: &Connection, user: u32, code: &str) -> Outcome<()> {
+    /// Returns the private room that the invite opened.
+    fn use_invite(&self, connection: &Connection, user: u32, code: &str) -> Outcome<Option<u32>> {
         let address = connection.remote_address().ip();
         self.accounts
             .limited(address, || self.state.use_invite(user, code))

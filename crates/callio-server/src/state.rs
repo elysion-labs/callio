@@ -9,13 +9,13 @@ use std::{
 use bytes::Bytes;
 use callio_proto::{
     Account, ErrorCode, LinkStats, MAX_ROOM_NAME, Member, Person, Presence, Role, Room,
-    RoomSettings, ServerMessage, VoicePacket,
+    RoomSettings, ServerMessage, Token, VoicePacket,
 };
 use quinn::Connection;
 use tokio::sync::mpsc;
 
 use crate::{
-    MAX_CLIENTS, MAX_ROOM_MEMBERS, MAX_ROOMS, accounts,
+    MAX_ROOM_MEMBERS, MAX_ROOMS, accounts,
     store::{Outcome, Store, StoreError},
 };
 
@@ -28,9 +28,16 @@ const SPEAKING: Duration = Duration::from_millis(300);
 const SILENT_ROUNDS: u8 = 3;
 /// Sound effects and emoji of one client that come faster than this are dropped.
 const EFFECT_GAP: Duration = Duration::from_millis(250);
+/// Voice packets that one client may send in a second: twice what a microphone makes.
+const VOICE_RATE: f32 = 100.0;
+/// Voice packets that may come at once after the network held them back.
+const VOICE_BURST: f32 = 100.0;
 
 pub(crate) struct State {
     store: Arc<Store>,
+    /// Held while the database changes and then the memory, so that both agree. Voice
+    /// needs only `inner`, so it never waits for the database.
+    changes: Mutex<()>,
     inner: Mutex<Inner>,
 }
 
@@ -65,6 +72,8 @@ struct Peer {
     /// Rounds since the last one.
     silent: u8,
     last_voice: Option<Instant>,
+    /// Voice packets that may come now, as of the last one.
+    voice_left: f32,
     last_effect: Option<Instant>,
     /// The speakers this client was told last.
     told: Vec<u32>,
@@ -97,6 +106,20 @@ impl Peer {
         if self.silent >= SILENT_ROUNDS {
             self.connection.close(1_u32.into(), b"silent");
         }
+    }
+
+    /// Counts a voice packet that came now. Whether it is within the limit.
+    fn may_speak(&mut self) -> bool {
+        let now = Instant::now();
+        let passed = self.last_voice.replace(now).map_or(0.0, |last| {
+            now.saturating_duration_since(last).as_secs_f32()
+        });
+        self.voice_left = (self.voice_left + passed * VOICE_RATE).min(VOICE_BURST);
+        let may = self.voice_left >= 1.0;
+        if may {
+            self.voice_left -= 1.0;
+        }
+        may
     }
 
     /// Whether this client may play or show something to its room now.
@@ -200,31 +223,40 @@ impl State {
         };
         Ok(Self {
             store,
+            changes: Mutex::default(),
             inner: Mutex::new(inner),
         })
+    }
+
+    /// Lets one change of the database and the memory happen at a time. Comes before
+    /// [`lock`](Self::lock).
+    fn changing(&self) -> MutexGuard<'_, ()> {
+        self.changes.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Adds a client. [`announce`](Self::announce) then sends it the rooms.
+    /// Adds a client with the account that its token has now: the role may have changed
+    /// since it signed in, or the token may be gone. [`announce`](Self::announce) then
+    /// sends it the rooms.
     pub(crate) fn add(
         &self,
-        account: Account,
+        token: &Token,
         connection: Connection,
         outbox: mpsc::Sender<ServerMessage>,
-    ) -> Outcome<u32> {
+    ) -> Outcome<(u32, Account)> {
+        let _changing = self.changing();
+        let account = self.store.token_account(token)?;
+        let account = account.ok_or(ErrorCode::SignedOut)?;
         let mut inner = self.lock();
-        if inner.peers.len() >= MAX_CLIENTS {
-            return Err(ErrorCode::ServerFull);
-        }
         loop {
             inner.last_sender = inner.last_sender.wrapping_add(1);
             let sender = inner.last_sender;
             if sender != 0 && !inner.peers.contains_key(&sender) {
                 let peer = Peer {
-                    account,
+                    account: account.clone(),
                     presence: Presence::default(),
                     room: None,
                     connection,
@@ -234,11 +266,12 @@ impl State {
                     received: 0,
                     silent: 0,
                     last_voice: None,
+                    voice_left: VOICE_BURST,
                     last_effect: None,
                     told: Vec::new(),
                 };
                 inner.peers.insert(sender, peer);
-                return Ok(sender);
+                return Ok((sender, account));
             }
         }
     }
@@ -303,6 +336,7 @@ impl State {
 
     pub(crate) fn create_room(&self, sender: u32, settings: RoomSettings) -> Outcome<()> {
         let settings = valid(settings)?;
+        let _changing = self.changing();
         {
             let inner = self.lock();
             inner.manager(sender)?;
@@ -320,6 +354,7 @@ impl State {
 
     pub(crate) fn edit_room(&self, sender: u32, room: u32, settings: RoomSettings) -> Outcome<()> {
         let settings = valid(settings)?;
+        let _changing = self.changing();
         let inside: Vec<_> = {
             let inner = self.lock();
             inner.manager(sender)?;
@@ -340,6 +375,7 @@ impl State {
     }
 
     pub(crate) fn delete_room(&self, sender: u32, room: u32) -> Outcome<()> {
+        let _changing = self.changing();
         self.lock().manager(sender)?;
         self.store.delete_room(room)?;
         let mut inner = self.lock();
@@ -349,6 +385,7 @@ impl State {
     }
 
     pub(crate) fn set_role(&self, sender: u32, user: u32, role: Role) -> Outcome<()> {
+        let _changing = self.changing();
         let mine = self.lock().peers.get(&sender).map(|p| p.account.role);
         if mine != Some(Role::Owner) || role == Role::Owner {
             return Err(ErrorCode::NotAllowed);
@@ -398,10 +435,21 @@ impl State {
     }
 
     pub(crate) fn remove_account(&self, sender: u32, user: u32) -> Outcome<()> {
+        let _changing = self.changing();
         self.outranks(sender, user)?;
         self.store.remove_user(user)?;
         self.disconnect(user, None);
         self.list_people(sender)
+    }
+
+    /// Gives an account the password of this hash and signs it out everywhere. The roles
+    /// may have changed since the hash was asked for.
+    pub(crate) fn reset_password(&self, sender: u32, user: u32, hash: &str) -> Outcome<()> {
+        let _changing = self.changing();
+        self.outranks(sender, user)?;
+        self.store.set_password(user, hash, None)?;
+        self.disconnect(user, None);
+        Ok(())
     }
 
     /// Ends the connections of an account, except one. Those whose token is gone do not
@@ -441,10 +489,11 @@ impl State {
         Ok(())
     }
 
-    pub(crate) fn use_invite(&self, user: u32, code: &str) -> Outcome<()> {
+    /// Returns the private room that the invite opened.
+    pub(crate) fn use_invite(&self, user: u32, code: &str) -> Outcome<Option<u32>> {
         let room = self.store.use_invite(user, &accounts::normal(code))?;
         self.admit(user, room);
-        Ok(())
+        Ok(room)
     }
 
     /// Lets an account into a room after the database did.
@@ -457,6 +506,7 @@ impl State {
     }
 
     pub(crate) fn set_avatar(&self, user: u32, image: Option<&[u8]>) -> Outcome<()> {
+        let _changing = self.changing();
         let avatar = self.store.set_avatar(user, image)?;
         self.lock()
             .change_account(user, |account| account.avatar = avatar);
@@ -464,7 +514,7 @@ impl State {
     }
 
     /// Forwards a voice datagram to the rest of the sender's room. Invalid packets,
-    /// and packets that claim another sender or room, are dropped.
+    /// packets that claim another sender or room, and those over the limit are dropped.
     pub(crate) fn relay(&self, sender: u32, datagram: &Bytes) {
         let Ok(packet) = VoicePacket::decode(datagram) else {
             return;
@@ -477,7 +527,9 @@ impl State {
         if packet.header.sender != sender || peer.room != Some(room) {
             return;
         }
-        peer.last_voice = Some(Instant::now());
+        if !peer.may_speak() {
+            return;
+        }
         for (id, peer) in inner.members(room) {
             if *id != sender && !peer.presence.deafened {
                 // Voice is best effort: a peer that cannot take the packet misses it.

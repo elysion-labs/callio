@@ -51,6 +51,26 @@ INSERT INTO rooms (name, capacity, private) VALUES ('大厅', 32, 0);
 PRAGMA user_version = 1;
 ";
 
+/// What changed since. Invites got numbers that are never used again, so that an old list
+/// cannot revoke a new invite.
+const NUMBERED_INVITES: &str = "
+CREATE TABLE numbered_invites (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    hash BLOB NOT NULL UNIQUE,
+    room INTEGER REFERENCES rooms ON DELETE CASCADE,
+    expires INTEGER NOT NULL,
+    uses INTEGER NOT NULL
+) STRICT;
+INSERT INTO numbered_invites (id, hash, room, expires, uses)
+    SELECT rowid, hash, room, expires, uses FROM invites;
+DROP TABLE invites;
+ALTER TABLE numbered_invites RENAME TO invites;
+PRAGMA user_version = 2;
+";
+
+/// Each brings the database from the version of its index to the next.
+const STEPS: [&str; 2] = [SCHEMA, NUMBERED_INVITES];
+
 /// How long an invite works.
 const INVITE_SECONDS: u64 = 7 * 24 * 60 * 60;
 /// How many accounts an invite lets in.
@@ -98,9 +118,9 @@ impl Store {
     fn prepare(mut connection: Connection) -> Result<Self, StoreError> {
         connection.pragma_update(None, "foreign_keys", true)?;
         let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version == 0 {
+        for step in STEPS.iter().skip(version as usize) {
             let transaction = connection.transaction()?;
-            transaction.execute_batch(SCHEMA)?;
+            transaction.execute_batch(step)?;
             transaction.commit()?;
         }
         Ok(Self(Mutex::new(connection)))
@@ -153,7 +173,7 @@ impl Store {
             let opened = if open && code.is_empty() {
                 None
             } else {
-                use_invite(db, account.user, code)?
+                use_invite(db, account.user, code, true)?
             };
             Ok((account, opened))
         })
@@ -171,14 +191,33 @@ impl Store {
             .map_err(internal)
     }
 
-    pub(crate) fn add_token(&self, user: u32, token: &Token) -> Outcome<()> {
-        self.lock()
-            .execute(
-                "INSERT INTO tokens (hash, user, created) VALUES (?, ?, ?)",
-                params![hash(&token.0), user, now()],
-            )
-            .map_err(internal)?;
-        Ok(())
+    /// Stores a token, if `password` is still the account's password hash: it may have
+    /// changed while the password was checked. Also uses the invite `code`, unless it is
+    /// empty, and returns the private room that it opened.
+    pub(crate) fn sign_in(
+        &self,
+        user: u32,
+        password: &str,
+        token: &Token,
+        code: &str,
+    ) -> Outcome<Option<u32>> {
+        self.change(|db| {
+            let added = db
+                .execute(
+                    "INSERT INTO tokens (hash, user, created)
+                     SELECT ?, id, ? FROM users WHERE id = ? AND password = ?",
+                    params![hash(&token.0), now(), user, password],
+                )
+                .map_err(internal)?;
+            if added == 0 {
+                return Err(ErrorCode::WrongCredentials);
+            }
+            if code.is_empty() {
+                Ok(None)
+            } else {
+                use_invite(db, user, code, false)
+            }
+        })
     }
 
     pub(crate) fn remove_token(&self, token: &Token) -> Outcome<()> {
@@ -254,22 +293,31 @@ impl Store {
         })
     }
 
-    /// Replaces a password hash and makes every token but `keep` useless.
+    /// Replaces a password hash and makes the account's tokens useless. Someone who knows
+    /// the password keeps their token, and the hash they knew must still be the one.
     pub(crate) fn set_password(
         &self,
         user: u32,
         password: &str,
-        keep: Option<&Token>,
+        known: Option<(&str, &Token)>,
     ) -> Outcome<()> {
         self.change(|db| {
-            db.execute(
-                "UPDATE users SET password = ? WHERE id = ?",
-                params![password, user],
-            )
-            .map_err(internal)?;
+            let changed = db
+                .execute(
+                    "UPDATE users SET password = ?1
+                     WHERE id = ?2 AND password = ifnull(?3, password)",
+                    params![password, user, known.map(|(hash, _)| hash)],
+                )
+                .map_err(internal)?;
+            if changed == 0 {
+                return Err(match known {
+                    Some(_) => ErrorCode::WrongCredentials,
+                    None => ErrorCode::NotAllowed,
+                });
+            }
             db.execute(
                 "DELETE FROM tokens WHERE user = ? AND hash IS NOT ?",
-                params![user, keep.map(|token| hash(&token.0))],
+                params![user, known.map(|(_, token)| hash(&token.0))],
             )
             .map_err(internal)?;
             Ok(())
@@ -326,7 +374,7 @@ impl Store {
             .map_err(|error| taken(error, ErrorCode::RoomNameTaken))?;
             guests
                 .iter()
-                .try_for_each(|user| add_guest(db, room, *user))
+                .try_for_each(|user| add_guest(db, room, *user).map(drop))
         })
     }
 
@@ -361,8 +409,8 @@ impl Store {
         let db = self.lock();
         let mut invites = db
             .prepare(
-                "SELECT rowid, room, uses, expires FROM invites
-                 WHERE uses > 0 AND expires >= ? ORDER BY expires DESC, rowid DESC LIMIT ?",
+                "SELECT id, room, uses, expires FROM invites
+                 WHERE uses > 0 AND expires >= ? ORDER BY expires DESC, id DESC LIMIT ?",
             )
             .map_err(internal)?;
         invites
@@ -380,14 +428,14 @@ impl Store {
 
     pub(crate) fn remove_invite(&self, id: u32) -> Outcome<()> {
         self.lock()
-            .execute("DELETE FROM invites WHERE rowid = ?", [id])
+            .execute("DELETE FROM invites WHERE id = ?", [id])
             .map_err(internal)?;
         Ok(())
     }
 
-    /// Uses an invite. Returns the private room it opened.
+    /// Uses an invite for someone who has an account. Returns the private room it opens.
     pub(crate) fn use_invite(&self, user: u32, code: &str) -> Outcome<Option<u32>> {
-        self.change(|db| use_invite(db, user, code))
+        self.change(|db| use_invite(db, user, code, false))
     }
 
     /// Replaces an account's avatar and drops images that nobody uses.
@@ -445,30 +493,38 @@ fn drop_unused_avatars(db: &Transaction<'_>) -> Outcome<()> {
     Ok(())
 }
 
-fn use_invite(db: &Transaction<'_>, user: u32, code: &str) -> Outcome<Option<u32>> {
-    let room = db
+/// Uses up an invite only when it gives something: an account to someone `new`, or a room
+/// to someone it did not let in yet.
+fn use_invite(db: &Transaction<'_>, user: u32, code: &str, new: bool) -> Outcome<Option<u32>> {
+    let (id, room) = db
         .query_row(
-            "UPDATE invites SET uses = uses - 1
-             WHERE hash = ? AND uses > 0 AND expires >= ? RETURNING room",
+            "SELECT id, room FROM invites WHERE hash = ? AND uses > 0 AND expires >= ?",
             params![hash(code.as_bytes()), now()],
-            |row| row.get::<_, Option<u32>>(0),
+            |row| Ok((row.get::<_, u32>(0)?, row.get::<_, Option<u32>>(1)?)),
         )
         .optional()
         .map_err(internal)?
         .ok_or(ErrorCode::InvalidCode)?;
-    if let Some(room) = room {
-        add_guest(db, room, user)?;
+    let came = match room {
+        Some(room) => add_guest(db, room, user)?,
+        None => false,
+    };
+    if new || came {
+        db.execute("UPDATE invites SET uses = uses - 1 WHERE id = ?", [id])
+            .map_err(internal)?;
     }
     Ok(room)
 }
 
-fn add_guest(db: &Transaction<'_>, room: u32, user: u32) -> Outcome<()> {
-    db.execute(
-        "INSERT OR IGNORE INTO guests (room, user) VALUES (?, ?)",
-        [room, user],
-    )
-    .map_err(internal)?;
-    Ok(())
+/// Returns whether the account was not a guest before.
+fn add_guest(db: &Transaction<'_>, room: u32, user: u32) -> Outcome<bool> {
+    let added = db
+        .execute(
+            "INSERT OR IGNORE INTO guests (room, user) VALUES (?, ?)",
+            [room, user],
+        )
+        .map_err(internal)?;
+    Ok(added == 1)
 }
 
 fn account(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
@@ -579,18 +635,90 @@ mod tests {
         let other = store.create_member("b", "hash", "", true).unwrap().0.user;
         let tokens = [1, 2, 3].map(|byte| Token([byte; 32]));
         for (user, token) in [user, user, other].into_iter().zip(&tokens) {
-            store.add_token(user, token).unwrap();
+            store.sign_in(user, "hash", token, "").unwrap();
         }
         let valid = || {
             tokens
                 .each_ref()
                 .map(|t| store.token_account(t).unwrap().is_some())
         };
-        store.set_password(user, "new", Some(&tokens[0])).unwrap();
+        let known = Some(("hash", &tokens[0]));
+        store.set_password(user, "new", known).unwrap();
         assert_eq!(valid(), [true, false, true]);
         store.set_password(user, "newer", None).unwrap();
         assert_eq!(valid(), [false, false, true]);
         assert_eq!(store.credentials("a").unwrap().unwrap().1, "newer");
+    }
+
+    #[test]
+    fn a_password_that_changed_meanwhile_opens_nothing() {
+        let store = Store::in_memory().unwrap();
+        let user = store.create_owner("a", "old").unwrap().user;
+        store.add_invite("code", None).unwrap();
+        // It was right when it was checked.
+        store.set_password(user, "new", None).unwrap();
+        let token = Token([1; 32]);
+        let late = store.sign_in(user, "old", &token, "code");
+        assert_eq!(late, Err(ErrorCode::WrongCredentials));
+        assert_eq!(store.token_account(&token).unwrap(), None);
+        let late = store.set_password(user, "newer", Some(("old", &token)));
+        assert_eq!(late, Err(ErrorCode::WrongCredentials));
+        assert_eq!(store.credentials("a").unwrap().unwrap().1, "new");
+        let gone = store.set_password(99, "any", None);
+        assert_eq!(gone, Err(ErrorCode::NotAllowed));
+    }
+
+    #[test]
+    fn an_invite_is_used_up_only_by_what_it_gives() {
+        let store = Store::in_memory().unwrap();
+        let user = store.create_owner("a", "hash").unwrap().user;
+        let settings = RoomSettings {
+            name: "secret".into(),
+            capacity: 4,
+            private: true,
+        };
+        let room = store.create_room(&settings).unwrap();
+        store.add_invite("account", None).unwrap();
+        store.add_invite("room", Some(room)).unwrap();
+        for _ in 0..2 {
+            assert_eq!(store.use_invite(user, "account"), Ok(None));
+            assert_eq!(store.use_invite(user, "room"), Ok(Some(room)));
+        }
+        let uses = store.invites().unwrap();
+        let uses: Vec<_> = uses.iter().map(|i| (i.room, i.uses)).collect();
+        assert_eq!(uses, [(Some(room), INVITE_USES - 1), (None, INVITE_USES)]);
+    }
+
+    #[test]
+    fn numbers_of_invites_do_not_return() {
+        let store = Store::in_memory().unwrap();
+        let only = || store.invites().unwrap()[0].id;
+        store.add_invite("old", None).unwrap();
+        let old = only();
+        store.remove_invite(old).unwrap();
+        store.add_invite("new", None).unwrap();
+        assert_ne!(only(), old);
+        store.remove_invite(old).unwrap();
+        assert_eq!(store.invites().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_database_of_the_first_version_keeps_its_invites() {
+        let old = Connection::open_in_memory().unwrap();
+        old.execute_batch(SCHEMA).unwrap();
+        old.execute(
+            "INSERT INTO invites (hash, room, expires, uses) VALUES (?, 1, ?, 3)",
+            params![hash(b"code"), now() + 60],
+        )
+        .unwrap();
+        let store = Store::prepare(old).unwrap();
+        let invites = store.invites().unwrap();
+        assert_eq!((invites[0].room, invites[0].uses), (Some(1), 3));
+        let user = store.create_owner("a", "hash").unwrap().user;
+        assert_eq!(store.use_invite(user, "code"), Ok(Some(1)));
+        // The room still takes its invites along.
+        store.delete_room(1).unwrap();
+        assert_eq!(store.invites().unwrap(), []);
     }
 
     #[test]
@@ -599,7 +727,7 @@ mod tests {
         let owner = store.create_owner("a", "hash").unwrap().user;
         let user = store.create_member("b", "hash", "", true).unwrap().0.user;
         let image = store.set_avatar(user, Some(b"one")).unwrap().unwrap();
-        store.add_token(user, &Token([1; 32])).unwrap();
+        store.sign_in(user, "hash", &Token([1; 32]), "").unwrap();
         store.remove_user(user).unwrap();
         store.remove_user(owner).unwrap();
         let left = store.people().unwrap();
@@ -615,7 +743,7 @@ mod tests {
         {
             let store = Store::open(&path).unwrap();
             let user = store.create_owner("小明", "hash").unwrap().user;
-            store.add_token(user, &token).unwrap();
+            store.sign_in(user, "hash", &token, "").unwrap();
         }
         let account = Store::open(&path).unwrap().token_account(&token).unwrap();
         let _ = std::fs::remove_file(&path);

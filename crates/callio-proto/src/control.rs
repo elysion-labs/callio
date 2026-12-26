@@ -279,6 +279,12 @@ pub enum Notice {
         /// Which one.
         emoji: u8,
     },
+    /// Answers a [`ClientMessage::UseInvite`] that was not refused.
+    InviteUsed {
+        /// The private room that is open now, or `None` when the invite only makes
+        /// accounts, which leaves it unused.
+        room: Option<u32>,
+    },
 }
 
 /// A request on a stream of its own, answered by one [`FileReply`].

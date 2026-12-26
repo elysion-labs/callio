@@ -852,3 +852,83 @@ async fn a_different_fingerprint_is_refused() {
     let result = connect(&endpoint, server.addr, other).await;
     assert!(matches!(result, Err(ConnectError::FingerprintMismatch)));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_server_makes_no_account_and_keeps_the_invite() {
+    let server = start(false);
+    let mut owner = Client::owner(&server).await;
+    let code = owner.invite(None).await;
+    let token = owner.token.unwrap();
+    let mut others = tokio::task::JoinSet::new();
+    for _ in 1..callio_server::MAX_CLIENTS {
+        let server = server.clone();
+        others.spawn(async move { Client::sign_in(&server, Auth::Token(token)).await });
+    }
+    let mut others = others.join_all().await;
+    assert!(others.iter().all(Result::is_ok));
+
+    let auth = || register("alice", &code);
+    let refused = Client::sign_in(&server, auth()).await;
+    assert_eq!(refused.err(), Some(ErrorCode::ServerFull));
+    let last = others.pop().unwrap().unwrap();
+    last.connection.close(0_u32.into(), b"");
+    let entered = async {
+        loop {
+            match Client::sign_in(&server, auth()).await {
+                Ok(alice) => return alice,
+                Err(code) => assert_eq!(code, ErrorCode::ServerFull),
+            }
+        }
+    };
+    let alice = timeout(WAIT, entered).await.expect("there is a place now");
+    assert_eq!(alice.account.name, "alice");
+}
+
+#[tokio::test]
+async fn an_answered_invite_tells_what_it_opened() {
+    let server = start(true);
+    let mut owner = Client::owner(&server).await;
+    let room = owner.create_room(settings("secret", 4, true)).await;
+    let codes = [owner.invite(Some(room)).await, owner.invite(None).await];
+    let mut bob = Client::guest(&server, "bob").await;
+    // Again for a room that is open already.
+    let expected = [(0, Some(room)), (0, Some(room)), (1, None)];
+    for (code, room) in expected {
+        let code = codes[code].clone();
+        bob.send(ClientMessage::UseInvite { code }).await;
+        let answer = async {
+            loop {
+                let stream = bob.connection.accept_uni().await.unwrap();
+                let notice = ControlReceiver::new(stream).recv().await.unwrap();
+                if let Some(Notice::InviteUsed { room }) = notice {
+                    return room;
+                }
+            }
+        };
+        assert_eq!(timeout(WAIT, answer).await.unwrap(), room);
+    }
+}
+
+#[tokio::test]
+async fn nobody_floods_a_room_with_voice() {
+    let server = start(true);
+    let _owner = Client::owner(&server).await;
+    let alice = Client::guest(&server, "alice").await;
+    let bob = Client::guest(&server, "bob").await;
+    let speak = || alice.speak(HALL, alice.sender, b"voice");
+    for _ in 0..40 {
+        for _ in 0..20 {
+            speak();
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let mut heard = 0;
+    while let Ok(datagram) = timeout(QUIET, bob.connection.read_datagram()).await {
+        datagram.expect("bob is still connected");
+        heard += 1;
+    }
+    // A second's worth, and what the sending itself took.
+    assert!((50..300).contains(&heard), "heard {heard} of 800");
+    speak();
+    bob.hears(b"voice").await;
+}

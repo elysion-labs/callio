@@ -4,13 +4,16 @@ use std::{io::Cursor, sync::Arc, time::Duration};
 
 use anyhow::{Context, bail};
 use callio_proto::{
-    ClientMessage, ErrorCode, FileReply, FileRequest, MAX_AVATAR, MAX_AVATAR_SIDE, Notice,
-    PROTOCOL_VERSION, ServerMessage,
+    Account, Auth, ClientMessage, ErrorCode, FileReply, FileRequest, MAX_AVATAR, MAX_AVATAR_SIDE,
+    Notice, PROTOCOL_VERSION, ServerMessage, Token,
 };
 use callio_transport::{ControlReceiver, ControlSender};
 use image::{ImageFormat, ImageReader, Limits};
 use quinn::{Connection, Incoming};
-use tokio::{sync::mpsc, time::timeout};
+use tokio::{
+    sync::{SemaphorePermit, mpsc},
+    time::timeout,
+};
 use tracing::{debug, info};
 
 use crate::{
@@ -56,37 +59,23 @@ async fn run(incoming: Incoming, shared: &Shared) -> anyhow::Result<()> {
     let auth = timeout(AUTH_TIMEOUT, control_in.recv())
         .await
         .context("no sign-in in time")??;
-    let signed_in = match auth {
+    let auth = match auth {
         // The client only looked at the greeting.
         None => return Ok(()),
-        Some(ClientMessage::Auth(auth)) => {
-            let address = connection.remote_address().ip();
-            shared.accounts.sign_in(address, auth).await
-        }
+        Some(ClientMessage::Auth(auth)) => Ok(auth),
         Some(_) => Err(ErrorCode::UnexpectedMessage),
     };
     let (outbox, mut messages) = mpsc::channel(OUTBOX);
-    let registered = signed_in.and_then(|signed_in| {
-        let SignedIn {
-            account,
-            token,
-            new,
-            opened,
-        } = signed_in;
-        state.admit(account.user, opened);
-        let sender = state.add(account.clone(), connection.clone(), outbox)?;
-        Ok((sender, account, token, new))
-    });
-    let (sender, account, token, new) = match registered {
+    let registered = tokio::select! {
+        registered = register(&connection, auth, outbox, shared) => registered,
+        // Nobody waits for the answer any more.
+        _ = connection.closed() => return Ok(()),
+    };
+    let (_place, sender, account, token, new) = match registered {
         Ok(registered) => registered,
         Err(code) => return refuse(&connection, &mut control_out, code).await,
     };
     let _registration = Registration { state, sender };
-    // The account may have been removed, or signed out by a new password, meanwhile.
-    // Whoever did that ended the connections it saw then.
-    if !matches!(shared.store.token_account(&token), Ok(Some(_))) {
-        return refuse(&connection, &mut control_out, ErrorCode::SignedOut).await;
-    }
     let user = account.user;
     info!(sender, user, "client connected");
     let welcome = ServerMessage::Welcome {
@@ -124,7 +113,12 @@ async fn run(incoming: Incoming, shared: &Shared) -> anyhow::Result<()> {
                 ClientMessage::DeleteRoom { room } => state.delete_room(sender, room),
                 ClientMessage::SetRole { user, role } => state.set_role(sender, user, role),
                 ClientMessage::CreateInvite { room } => state.create_invite(sender, room),
-                ClientMessage::UseInvite { code } => shared.use_invite(&connection, user, &code),
+                ClientMessage::UseInvite { code } => {
+                    let used = shared.use_invite(&connection, user, &code);
+                    used.map(|room| {
+                        tokio::spawn(tell(connection.clone(), Notice::InviteUsed { room }));
+                    })
+                }
                 ClientMessage::PlayEffect { effect } => {
                     state.play_effect(sender, effect);
                     Ok(())
@@ -196,6 +190,29 @@ async fn run(incoming: Incoming, shared: &Shared) -> anyhow::Result<()> {
     };
     info!(sender, "client disconnected");
     result
+}
+
+/// Signs a client in and adds it. Its place comes first, so that a full server neither
+/// makes an account nor uses up an invite.
+async fn register<'a>(
+    connection: &Connection,
+    auth: Outcome<Auth>,
+    outbox: mpsc::Sender<ServerMessage>,
+    shared: &'a Shared,
+) -> Outcome<(SemaphorePermit<'a>, u32, Account, Token, bool)> {
+    let auth = auth?;
+    let place = shared.places.try_acquire();
+    let place = place.map_err(|_| ErrorCode::ServerFull)?;
+    let address = connection.remote_address().ip();
+    let SignedIn {
+        user,
+        token,
+        new,
+        opened,
+    } = shared.accounts.sign_in(address, auth).await?;
+    shared.state.admit(user, opened);
+    let (sender, account) = shared.state.add(&token, connection.clone(), outbox)?;
+    Ok((place, sender, account, token, new))
 }
 
 /// Gives up on a client that does not take it in time.
