@@ -39,6 +39,8 @@ pub(crate) fn tray_option(
 ) -> ButtonElement {
     let spoken = name.clone();
     let name = text(name)
+        // A long name without spaces would else be as wide as it is.
+        .w_full()
         .text_xs()
         .text_center()
         .number_of_lines(2)
