@@ -9,7 +9,8 @@ const GAP: f32 = 32.0;
 /// Where it fades at both ends.
 const FADE: f32 = 8.0;
 
-/// One line of text that `style` draws. Without enough room it passes by, without end.
+/// One line of text that `style` draws, no wider than it needs. Without enough room it
+/// passes by, without end.
 /// Without motion it is cut.
 pub(crate) fn marquee(
     content: Memo<SharedString>,
@@ -28,7 +29,6 @@ pub(crate) fn marquee(
     };
     // It takes the place, and is seen while it fits.
     let still = style(text(move || content.get()))
-        .w_full()
         .number_of_lines(1)
         .style_when(move || way.get().is_some(), |s| s.opacity(0.0));
     let place = view()

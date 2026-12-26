@@ -17,7 +17,6 @@ import android.graphics.drawable.Icon;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.projection.MediaProjection;
-import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -101,13 +100,7 @@ public final class CallService extends Service {
 
     /** The system's dialog that asks whether the app may take what others play. From Android 10. */
     public static Intent askToShare(Context context) {
-        MediaProjectionManager projections = context.getSystemService(MediaProjectionManager.class);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            // Not a single app: it is about the sound, and music plays on behind others.
-            return projections.createScreenCaptureIntent(
-                    MediaProjectionConfig.createConfigForDefaultDisplay());
-        }
-        return projections.createScreenCaptureIntent();
+        return context.getSystemService(MediaProjectionManager.class).createScreenCaptureIntent();
     }
 
     /** Uses what the user answered in that dialog. "shared" or "unshared" follows. */

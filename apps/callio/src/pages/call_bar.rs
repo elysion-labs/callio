@@ -28,8 +28,7 @@ struct Sizes {
     /// The row that says who plays, and its icon.
     row: f32,
     disc: f32,
-    /// Of the text in that row, however long it is, so that the waves always have the
-    /// same room.
+    /// The most that the text in that row takes, so that the waves keep some room.
     who: f32,
 }
 
@@ -206,7 +205,7 @@ fn playing(session: Session, inside: Memo<bool>) -> impl IntoElement {
                     who.text_size(px(if is_desktop() { 12.0 } else { 13.0 }))
                 })
                 .flex_shrink_0()
-                .w(px(sizes.who))
+                .max_w(px(sizes.who))
                 .mr_1(),
             );
         let waves = view().flex_1().min_w(px(0.0));
