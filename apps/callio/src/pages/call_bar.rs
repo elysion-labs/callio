@@ -318,14 +318,12 @@ fn over_bar(session: Session) -> Points {
 
 /// One of the bar's buttons.
 fn key(
-    session: Session,
     label: impl IntoReactive<SharedString>,
     content: impl IntoElement,
     off: impl Fn() -> bool + 'static,
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
-    ui::icon_button(label, move || over_bar(session), content, off, on_press)
-        .size(|| px(Sizes::now().button))
+    ui::icon_button(label, content, off, on_press).size(|| px(Sizes::now().button))
 }
 
 fn gap() -> Points {
@@ -335,7 +333,6 @@ fn gap() -> Points {
 fn mute(session: Session) -> ButtonElement {
     let muted = move || session.snapshot(|s| s.muted);
     key(
-        session,
         move || if muted() { "取消静音" } else { "静音" },
         ui::swap(Icon::Mic, Icon::MicOff, Sizes::now().icon, muted),
         muted,
@@ -346,7 +343,6 @@ fn mute(session: Session) -> ButtonElement {
 fn deafen(session: Session) -> ButtonElement {
     let deafened = move || session.snapshot(|s| s.deafened);
     key(
-        session,
         move || {
             if deafened() {
                 "恢复声音"
@@ -365,7 +361,6 @@ fn deafen(session: Session) -> ButtonElement {
 fn emojis(session: Session, inside: Memo<bool>) -> impl IntoElement {
     let held = computed(move || session.in_hand());
     let button = key(
-        session,
         move || match held.get() {
             Some(emoji) => format!("放下{}", emojis::name(emoji)),
             None => "表情".to_owned(),
@@ -393,7 +388,6 @@ fn emojis(session: Session, inside: Memo<bool>) -> impl IntoElement {
 
 fn effects(session: Session) -> ButtonElement {
     key(
-        session,
         "音效",
         ui::icon(Icon::Effects, Sizes::now().icon),
         || false,
@@ -403,7 +397,6 @@ fn effects(session: Session) -> ButtonElement {
 
 fn leave(session: Session) -> ButtonElement {
     key(
-        session,
         "离开房间",
         ui::icon(Icon::Leave, Sizes::now().icon),
         || false,
@@ -413,7 +406,6 @@ fn leave(session: Session) -> ButtonElement {
 
 fn listen(session: Session) -> ButtonElement {
     key(
-        session,
         "一起听",
         ui::icon(Icon::Listen, Sizes::now().icon),
         || false,
@@ -451,7 +443,6 @@ fn open_settings(session: Session) {
 
 fn room_settings(session: Session) -> ButtonElement {
     key(
-        session,
         "房间设置",
         ui::icon(Icon::RoomSettings, Sizes::now().icon),
         || false,

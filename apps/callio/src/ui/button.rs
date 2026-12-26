@@ -145,11 +145,9 @@ pub(crate) fn quiet_button(label: &'static str, on_press: impl Fn() + 'static) -
         .child(text(label).text_sm().text_color(tokens::muted))
 }
 
-/// A square button with only an icon. `off` marks something that is switched off. Its
-/// name shows at a `distance` above it.
+/// A square button with only an icon. `off` marks something that is switched off.
 pub(crate) fn icon_button(
     label: impl IntoReactive<SharedString>,
-    distance: impl Fn() -> Points + 'static,
     content: impl IntoElement,
     off: impl Fn() -> bool + 'static,
     on_press: impl Fn() + 'static,
@@ -161,7 +159,7 @@ pub(crate) fn icon_button(
         .corners(move || theme().radius)
         .style_when(off, |s| s.bg(|| tokens::named("secondary-off")))
         .accessibility_label(label.clone().map(Some))
-        .when(is_desktop(), |b| b.tooltip(tip(label).offset(distance)))
+        .when(is_desktop(), |b| b.tooltip(tip(label)))
         .child(content)
 }
 
