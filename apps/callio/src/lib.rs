@@ -7,6 +7,7 @@ mod platform;
 mod preferences;
 mod session;
 mod setup;
+mod tray;
 mod ui;
 mod updates;
 
@@ -16,7 +17,7 @@ use callio_client::AudioBackend;
 use nsh_base::theme;
 use nsh_core::{
     desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes},
-    element::desktop::window as app_window,
+    element::desktop::{current_window, window as app_window},
     geometry::size,
     prelude::*,
 };
@@ -52,9 +53,13 @@ pub fn app_with(audio: Arc<dyn AudioBackend>) -> impl IntoElement {
     let mut title_bar = TitleBarOptions::default();
     title_bar.style = TitleBarStyle::Hidden;
     title_bar.height = Some(px(ui::WINDOW_BUTTONS));
-    let mut attributes = WindowAttributes::default();
-    attributes.min_size = Some(Some(size(px(340.0), px(480.0))));
-    attributes.title_bar = Some(title_bar);
+    let attributes = move || {
+        let mut attributes = WindowAttributes::default();
+        attributes.min_size = Some(Some(size(px(340.0), px(480.0))));
+        attributes.title_bar = Some(title_bar);
+        attributes.close_on_press = Some(!session.preferences(|p| p.tray));
+        attributes
+    };
 
     app_window()
         .id("main")
@@ -62,6 +67,14 @@ pub fn app_with(audio: Arc<dyn AudioBackend>) -> impl IntoElement {
         .default_size(size(px(760.0), px(640.0)))
         .attributes(attributes)
         .content(move || {
+            let window = current_window();
+            tray::follow(session, &window);
+            window.clone().on_close_press(move |_| {
+                if session.preferences.with_untracked(|p| p.tray) {
+                    session.window_hidden.set(true);
+                    window.hide();
+                }
+            });
             view()
                 .flex_1()
                 .bg(move || theme().background)
