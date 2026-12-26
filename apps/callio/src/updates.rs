@@ -2,7 +2,10 @@
 //! and its installation. The release's manifest is signed, and it carries the size and the
 //! SHA-256 of every package.
 
-use std::path::{Path, PathBuf};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 use nsh_core::{platform::HttpRequest, prelude::*};
 use nsh_updater::{Available, Config, Download};
@@ -83,7 +86,7 @@ pub(crate) async fn download(offer: Available, progress: impl Fn(f32)) -> Result
     let mut failures = 0;
     while (package.len() as u64) < size {
         let from = package.len() as u64;
-        match part(&offer.url, from, (from + PART).min(size) - 1).await {
+        match part(&offer.url, from..(from + PART).min(size), size).await {
             Ok((true, bytes)) => package.extend(bytes),
             // The server sent all of it.
             Ok((false, bytes)) => package = bytes,
@@ -105,14 +108,21 @@ pub(crate) async fn download(offer: Available, progress: impl Fn(f32)) -> Result
         .map_err(|error| error.to_string())?
 }
 
-/// The bytes `from` to `to`, and whether they are only that part of the whole.
-async fn part(url: &str, from: u64, to: u64) -> Result<(bool, Vec<u8>), String> {
-    let request = HttpRequest::get(url).header("Range", format!("bytes={from}-{to}"));
-    let response = fetch(request).await?;
-    match response.status() {
-        206 if !response.body.is_empty() => Ok((true, response.body)),
-        200 => Ok((false, response.body)),
-        status => Err(format!("HTTP {status}")),
+/// The next bytes of `asked`, and whether they are only a part of the whole.
+async fn part(url: &str, asked: Range<u64>, size: u64) -> Result<(bool, Vec<u8>), String> {
+    let range = format!("bytes={}-{}", asked.start, asked.end - 1);
+    let response = fetch(HttpRequest::get(url).header("Range", range)).await?;
+    let is_part = accept(response.status(), response.body.len() as u64, &asked, size)?;
+    Ok((is_part, response.body))
+}
+
+/// Whether an answer of this length is only a part. Refuses what brings nothing further,
+/// or the download would never end.
+fn accept(status: u16, length: u64, asked: &Range<u64>, size: u64) -> Result<bool, String> {
+    match status {
+        206 if (1..=asked.end - asked.start).contains(&length) => Ok(true),
+        200 if length == size => Ok(false),
+        _ => Err(format!("HTTP {status} with {length} bytes")),
     }
 }
 
@@ -234,6 +244,17 @@ mod tests {
         let all: Vec<_> = changes(changelog).collect();
         assert_eq!(all, [("0.2.0", "### 新功能\n\n- 一"), ("0.1.0", "- 二")]);
         assert_eq!(changes("# 更新日志\n").count(), 0);
+    }
+
+    #[test]
+    fn every_answer_brings_the_download_further() {
+        let answer = |status, length| accept(status, length, &(2..6), 7).ok();
+        assert_eq!(answer(206, 4), Some(true));
+        assert_eq!(answer(206, 1), Some(true), "less than asked is still more");
+        assert_eq!(answer(200, 7), Some(false));
+        for (status, length) in [(206, 0), (206, 5), (200, 0), (200, 3), (200, 8), (404, 4)] {
+            assert_eq!(answer(status, length), None, "{status} with {length}");
+        }
     }
 
     #[test]

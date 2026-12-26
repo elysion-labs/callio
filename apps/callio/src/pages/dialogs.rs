@@ -19,7 +19,7 @@ pub(crate) fn host(session: Session) -> AnyElement {
         Some(Dialog::Room(_)) => "房间设置",
         Some(Dialog::AddRoom) => "添加房间",
         Some(Dialog::DeleteRoom(_)) => "删除房间",
-        Some(Dialog::Invite(_)) => "邀请朋友",
+        Some(Dialog::Invite { .. }) => "邀请朋友",
         Some(Dialog::SignOut) => "退出登录",
         Some(Dialog::Effects) => "音效",
         Some(Dialog::Emojis) => "表情",
@@ -27,7 +27,7 @@ pub(crate) fn host(session: Session) -> AnyElement {
         Some(Dialog::People | Dialog::Account(_)) => "成员",
         Some(Dialog::RemoveAccount(_)) => "移除账号",
         Some(Dialog::ResetPassword(_)) => "重置密码",
-        Some(Dialog::NewPassword(_)) => "新密码",
+        Some(Dialog::NewPassword { .. }) => "新密码",
         Some(Dialog::ChangePassword) => "修改密码",
         Some(Dialog::Update) => "更新",
         Some(Dialog::Changelog) => "更新日志",
@@ -50,14 +50,16 @@ pub(crate) fn host(session: Session) -> AnyElement {
                         Dialog::Room(room) => edit_room(session, room),
                         Dialog::AddRoom => add_room(session),
                         Dialog::DeleteRoom(room) => delete_room(session, room),
-                        Dialog::Invite(after) => invite(session, after),
+                        Dialog::Invite { room, after } => invite(session, room, after),
                         Dialog::SignOut => sign_out(session),
                         Dialog::Kick(sender) => kick(session, sender),
                         Dialog::People => people::people(session),
                         Dialog::Account(user) => people::account(session, user),
                         Dialog::RemoveAccount(user) => people::remove_account(session, user),
                         Dialog::ResetPassword(user) => people::reset_password(session, user),
-                        Dialog::NewPassword(after) => people::new_password(session, after),
+                        Dialog::NewPassword { user, after } => {
+                            people::new_password(session, user, after)
+                        }
                         Dialog::ChangePassword => people::change_password(session),
                         Dialog::Update => version::update(session),
                         Dialog::Changelog => version::changelog(session),
@@ -355,6 +357,16 @@ fn room_form(session: Session, room: Option<u32>, draft: RoomDraft) -> View {
         session.save_room(room, settings);
     };
     let done = if room.is_some() { "保存" } else { "创建" };
+    // An open room that becomes private with people in it.
+    let closes = move || {
+        private.get()
+            && session.snapshot(|s| {
+                let mut rooms = s.rooms.iter();
+                rooms.any(|entry| {
+                    Some(entry.id) == room && !entry.settings.private && !entry.members.is_empty()
+                })
+            })
+    };
     let body = view()
         .child(ui::field(
             Icon::Room,
@@ -383,6 +395,9 @@ fn room_form(session: Session, room: Option<u32>, draft: RoomDraft) -> View {
             move || private.get(),
             move |on| private.set(on),
         ))
+        .child(when(closes, || {
+            ui::hint("现在在房间里的人，以后也能进来。")
+        }))
         .children(room.map(|room| {
             view()
                 .gap_1()
@@ -456,8 +471,8 @@ pub(super) fn confirm(
     )
 }
 
-fn invite(session: Session, after: u64) -> AnyElement {
-    let link = computed(move || session.invite_after(after));
+fn invite(session: Session, room: Option<u32>, after: u64) -> AnyElement {
+    let link = computed(move || session.invite_after(room, after));
     let body = view()
         .child(ui::hint("朋友粘贴这个链接就能注册，不用输入地址和指纹。"))
         .child(ui::copyable(move || link.get()))
@@ -498,11 +513,7 @@ fn invite_form(session: Session, link: Signal<String>) -> View {
                     .on_submit(move |_: &str| submit())
             },
         ));
-    let bottom = answers(session, Variant::Primary, "加入", move || {
-        if !untracked(|| session.opening()) {
-            submit();
-        }
-    });
+    let bottom = answers(session, Variant::Primary, "加入", submit);
     fitted(body, Some(bottom.into_element()))
 }
 

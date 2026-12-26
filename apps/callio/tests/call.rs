@@ -215,8 +215,14 @@ fn an_owner_sets_up_the_server_and_makes_a_room() {
     // A look at the other tab loses nothing.
     app.press("text:加入私有房间").unwrap();
     app.wait_for("label:邀请链接").unwrap();
+    let typed = |app: &Headless, field: &str| {
+        let typed = app.screen().input_text(field).unwrap();
+        typed.unwrap_or_default().to_owned()
+    };
+    assert_eq!(typed(&app, "label:邀请链接"), "");
     app.press("text:新建").unwrap();
     app.wait_for("label:房间名").unwrap();
+    assert_eq!(typed(&app, "label:房间名"), "开黑");
     app.press("role:button[创建]").unwrap();
     app.wait_for_within("text:开黑", WAIT).unwrap();
 
@@ -713,6 +719,41 @@ fn shows_reconnecting_when_the_server_vanishes() {
 }
 
 #[test]
+fn another_server_gets_no_password_or_code_of_the_last_one() {
+    let (first, second) = (TestServer::start(), TestServer::start());
+    let mut app = start(Vec::new());
+    app.wait_for("text:和朋友开口就聊").unwrap();
+    app.press("role:button[连接服务器]").unwrap();
+    app.type_text("label:邀请链接", &first.link(&first.setup_code))
+        .unwrap();
+    app.press("role:button[下一步]").unwrap();
+    app.wait_for_within("text:创建所有者账号", WAIT).unwrap();
+    app.type_text("label:名字", "小明").unwrap();
+    app.type_text("label:密码", PASSWORD).unwrap();
+
+    app.press("role:button[返回]").unwrap();
+    app.press("text:手动填写").unwrap();
+    app.wait_for("label:服务器地址").unwrap();
+    let address = second.address();
+    app.type_text("label:服务器地址", &address.host).unwrap();
+    app.type_text("label:证书指纹", &address.fingerprint.to_string())
+        .unwrap();
+    app.press("role:button[下一步]").unwrap();
+    app.wait_for_within("label:一次性密码", WAIT).unwrap();
+    app.type_text("label:一次性密码", &second.setup_code)
+        .unwrap();
+    app.press("role:button[创建]").unwrap();
+    app.wait_for("text:密码至少 8 位").unwrap();
+    // What was typed for this one stays when the user looks back.
+    app.press("role:button[返回]").unwrap();
+    app.press("role:button[下一步]").unwrap();
+    app.wait_for_within("label:密码", WAIT).unwrap();
+    app.type_text("label:密码", PASSWORD).unwrap();
+    app.press("role:button[创建]").unwrap();
+    app.wait_for_within("text:选个头像", WAIT).unwrap();
+}
+
+#[test]
 fn an_invite_opens_a_private_room() {
     let server = TestServer::start();
     let friend = server.friend("小红", &server.setup_code, 0.0);
@@ -734,12 +775,35 @@ fn an_invite_opens_a_private_room() {
     app.press("text:加入私有房间").unwrap();
     app.press("role:button[加入]").unwrap();
     app.wait_for("text:请粘贴邀请链接").unwrap();
-    app.type_text("label:邀请链接", &invite.value.to_string())
+    app.type_text("label:邀请链接", &invite.value.link.to_string())
         .unwrap();
     app.press("role:button[加入]").unwrap();
     app.wait_for_within("text:可以进入“密室”了", WAIT).unwrap();
     app.wait_for_gone("label:邀请链接", WAIT).unwrap();
     app.wait_for("text:密室").unwrap();
+    app.wait_for_gone("text:可以进入“密室”了", WAIT).unwrap();
+
+    // The same one again also ends with an answer.
+    let link = invite.value.link.to_string();
+    app.press("text:加入私有房间").unwrap();
+    app.type_text("label:邀请链接", &link).unwrap();
+    app.press("role:button[加入]").unwrap();
+    app.wait_for_within("text:可以进入“密室”了", WAIT).unwrap();
+    app.wait_for_gone("label:邀请链接", WAIT).unwrap();
+
+    // One that only makes accounts opens nothing, and the next one is not ignored.
+    let number = invite.number;
+    friend.command(Command::CreateInvite(None));
+    let newer = |s: &Snapshot| s.invite.as_ref().is_some_and(|i| i.number > number);
+    server.until(&friend, "another invite", newer);
+    let other = friend.subscribe().borrow().invite.clone().unwrap();
+    app.press("text:加入私有房间").unwrap();
+    app.type_text("label:邀请链接", &other.value.link.to_string())
+        .unwrap();
+    app.press("role:button[加入]").unwrap();
+    app.wait_for_within("text:这个邀请只能用来注册账号", WAIT)
+        .unwrap();
+    app.wait_for("label:邀请链接").unwrap();
 }
 
 #[test]

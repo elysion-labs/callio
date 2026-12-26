@@ -137,9 +137,10 @@ impl Setup {
     /// page can come.
     pub(crate) async fn find(self) -> bool {
         self.clear_problem();
-        let Some(server) = self.address() else {
+        let Some((server, code)) = self.address() else {
             return false;
         };
+        self.turn_to(&server, code);
         self.busy.set(true);
         let answer = match look_up(server.clone()) {
             Ok(answer) => answer.await.unwrap_or(Err(SignInError::Unreachable)),
@@ -165,18 +166,37 @@ impl Setup {
         }
     }
 
-    fn address(&self) -> Option<ServerAddress> {
+    /// Forgets what was typed for another server: this one must not get to know it.
+    fn turn_to(&self, server: &ServerAddress, code: Option<String>) {
+        let same = self.found.with_untracked(|found| {
+            let found = found.as_ref();
+            found.is_some_and(|(found, _)| found.fingerprint == server.fingerprint)
+        });
+        batch(|| {
+            if !same {
+                self.found.set(None);
+                self.password.set(String::new());
+                self.code.set(String::new());
+            }
+            if let Some(code) = code {
+                self.code.set(code);
+            }
+        });
+    }
+
+    /// The server that the user chose, and the code that came with a link.
+    fn address(&self) -> Option<(ServerAddress, Option<String>)> {
         let text = |field: Signal<String>| field.get_untracked().trim().to_owned();
         if !self.by_hand.get_untracked() {
             let Ok(invite) = text(self.link).parse::<Invite>() else {
                 self.report(Field::Link, "链接不完整，应以 callio:// 开头，请重新复制");
                 return None;
             };
-            self.code.set(invite.code);
-            return Some(ServerAddress {
+            let server = ServerAddress {
                 host: invite.server,
                 fingerprint: invite.fingerprint,
-            });
+            };
+            return Some((server, Some(invite.code)));
         }
         let mut host = text(self.host);
         if host.is_empty() {
@@ -193,7 +213,7 @@ impl Setup {
             self.report(Field::Fingerprint, message);
             return None;
         };
-        Some(ServerAddress { host, fingerprint })
+        Some((ServerAddress { host, fingerprint }, None))
     }
 
     /// Creates the account or signs in, and remembers it.

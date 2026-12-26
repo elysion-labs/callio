@@ -81,6 +81,8 @@ fn note(pitch: f32, at: usize) -> f32 {
 /// An effect that plays.
 struct Running {
     samples: Vec<f32>,
+    /// The account that plays it, `None` for the user's own.
+    user: Option<u32>,
     volume: f32,
     /// Samples played so far.
     at: usize,
@@ -111,15 +113,23 @@ impl Player {
     }
 
     /// Starts an effect. It takes the place of the oldest one when there are many.
-    pub(crate) fn play_effect(&mut self, samples: Vec<f32>, volume: f32) {
+    pub(crate) fn play_effect(&mut self, samples: Vec<f32>, user: Option<u32>, volume: f32) {
         if self.effects.len() == EFFECTS {
             self.effects.remove(0);
         }
         self.effects.push(Running {
             samples,
+            user,
             volume,
             at: 0,
         });
+    }
+
+    /// Changes how loud the effects of an account are, those that already play too.
+    pub(crate) fn set_volume(&mut self, user: u32, volume: f32) {
+        for effect in self.effects.iter_mut().filter(|e| e.user == Some(user)) {
+            effect.volume = volume;
+        }
     }
 
     pub(crate) fn end_effects(&mut self) {
@@ -209,6 +219,20 @@ mod tests {
             let step = step.fold(0.0, f32::max);
             assert!(step < 0.03, "{sound:?} jumps by {step}");
         }
+    }
+
+    #[test]
+    fn a_volume_also_changes_effects_that_already_play() {
+        let mut player = Player::default();
+        player.play_effect(vec![0.25; 960], Some(7), 1.0);
+        player.play_effect(vec![0.5; 960], None, 1.0);
+        let mut next = || {
+            let mut frame = [0.0; 480];
+            player.add_effects_to(&mut frame, 1.0);
+            player.set_volume(7, 0.0);
+            frame[0]
+        };
+        assert_eq!((next(), next()), (0.75, 0.5));
     }
 
     #[test]

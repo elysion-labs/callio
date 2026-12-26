@@ -22,15 +22,15 @@ use tokio::{
 use tracing::{debug, info};
 
 use crate::{
-    Avatars, ClientConfig, ConnectionState, Event, Invite, Link, NewPassword, Played, Problem,
-    Sent, ServerAddress, Shared, SignInError, Snapshot, Token,
+    Avatars, ClientConfig, ConnectionState, Event, Invite, Link, NewInvite, NewPassword, Played,
+    Problem, Sent, ServerAddress, Shared, SignInError, Snapshot, Token,
     effect::Effect,
     emoji::{Applause, Emoji},
     greeting::{Greeted, Welcome, greet},
     impact,
     sound::Sound,
     stats, update,
-    voice::{self, VoiceLink},
+    voice::{self, Arrivals, VoiceLink},
 };
 
 /// The server sends something every two seconds. Waiting for QUIC's own timeout of 15
@@ -99,6 +99,7 @@ pub(crate) struct Connector {
     shared: Shared,
     avatars: watch::Sender<Avatars>,
     voice: std_mpsc::Sender<voice::Command>,
+    arrivals: Arc<Arrivals>,
     /// The room to be in, kept across connections.
     wanted: Cell<Option<u32>>,
     /// The room this client was last in, also kept across connections.
@@ -132,6 +133,7 @@ impl Connector {
         shared: Shared,
         avatars: watch::Sender<Avatars>,
         voice: std_mpsc::Sender<voice::Command>,
+        arrivals: Arc<Arrivals>,
     ) -> Self {
         Self {
             server: config.server,
@@ -139,6 +141,7 @@ impl Connector {
             shared,
             avatars,
             voice,
+            arrivals,
             wanted: Cell::new(None),
             inside: Cell::new(None),
             presence: Cell::default(),
@@ -306,6 +309,7 @@ impl Connector {
             started: Notify::new(),
             asked: RefCell::default(),
         };
+        self.fetch(&session, [&welcome.account]);
         update(&self.shared, |s| {
             s.connection = ConnectionState::Online;
             s.throws = false;
@@ -329,7 +333,9 @@ impl Connector {
         };
         let voice = async {
             while let Ok(datagram) = connection.read_datagram().await {
-                self.tell(voice::Command::Packet(datagram));
+                if self.arrivals.push(datagram) {
+                    self.tell(voice::Command::Voice);
+                }
             }
             End::Lost
         };
@@ -347,6 +353,10 @@ impl Connector {
                         if let Some(emoji) = Emoji::numbered(emoji) {
                             self.thrown((from, to), emoji, &session);
                         }
+                    }
+                    Ok(Ok(Some(Notice::InviteUsed { room }))) => {
+                        let event = self.event(room);
+                        update(&self.shared, |s| s.invite_used = Some(event));
                     }
                     // Perhaps a newer server says something new.
                     _ => debug!("a notice is not understood"),
@@ -483,12 +493,13 @@ impl Connector {
                     BTreeMap::new()
                 };
             }),
-            ServerMessage::Invite { code, .. } => {
-                let event = self.event(Invite {
+            ServerMessage::Invite { code, room } => {
+                let link = Invite {
                     server: self.server.host.clone(),
                     fingerprint: self.server.fingerprint,
                     code,
-                });
+                };
+                let event = self.event(NewInvite { room, link });
                 update(&self.shared, |s| s.invite = Some(event));
             }
             ServerMessage::People(people) => {

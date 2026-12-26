@@ -151,6 +151,8 @@ pub enum Command {
     /// Run the devices outside a room too and measure the microphone, see
     /// [`Client::meter`].
     SetMonitoring(bool),
+    /// Run only the output outside a room, to try sounds.
+    SetPreviewing(bool),
     /// Play a short sound to try the output. It needs running devices.
     PlayChime,
     /// Play a sound effect to everyone in the room. This client hears it too, once the
@@ -188,7 +190,7 @@ pub enum Command {
     /// Ask for an invite, which shows in [`Snapshot::invite`]. A private room's invite
     /// opens it.
     CreateInvite(Option<u32>),
-    /// Use an invite to a private room.
+    /// Use an invite to a private room. [`Snapshot::invite_used`] tells what it opened.
     UseInvite(String),
     /// Use a JPEG as the avatar, or none.
     SetAvatar(Option<Vec<u8>>),
@@ -319,6 +321,15 @@ pub struct Sent {
     pub high_five: bool,
 }
 
+/// An invite that this client made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewInvite {
+    /// The private room that it opens.
+    pub room: Option<u32>,
+    /// What to pass on.
+    pub link: Invite,
+}
+
 /// The password that an account got.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewPassword {
@@ -353,7 +364,10 @@ pub struct Snapshot {
     /// The last request that did not work.
     pub problem: Option<Event<Problem>>,
     /// The last invite this client asked for.
-    pub invite: Option<Event<Invite>>,
+    pub invite: Option<Event<NewInvite>>,
+    /// The private room that the last invite this client used opens, or `None` when that
+    /// invite only makes accounts.
+    pub invite_used: Option<Event<Option<u32>>>,
     /// Every account, as of the last time this client asked.
     pub people: Option<Vec<Person>>,
     /// The invites that still work, as of the last time this client asked.
@@ -424,25 +438,32 @@ impl Client {
         let (measured, meter) = watch::channel(Meter::default());
         let (requests, wanted) = mpsc::unbounded_channel();
         let (voice, voice_commands) = std_mpsc::channel();
+        let arrivals = Arc::new(voice::Arrivals::default());
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
 
         let (backend, settings, state) = (Arc::clone(&audio), config.clone(), Arc::clone(&shared));
-        let monitor = voice.clone();
+        let (monitor, arrived) = (voice.clone(), Arc::clone(&arrivals));
         let mut threads = vec![
             thread::Builder::new()
                 .name("callio-voice".to_owned())
                 // Made there, because the noise suppression cannot change threads.
                 .spawn(move || {
-                    voice::Worker::new(backend, &settings, state, measured).run(&voice_commands);
+                    voice::Worker::new(backend, &settings, state, arrived, measured)
+                        .run(&voice_commands);
                 })?,
         ];
         thread::Builder::new()
             .name("callio-devices".to_owned())
             .spawn(move || voice::watch_devices(&*audio, &monitor))?;
-        let connection =
-            connection::Connector::new(config, Arc::clone(&shared), avatars, voice.clone());
+        let connection = connection::Connector::new(
+            config,
+            Arc::clone(&shared),
+            avatars,
+            voice.clone(),
+            arrivals,
+        );
         threads.push(
             thread::Builder::new()
                 .name("callio-net".to_owned())
@@ -477,6 +498,7 @@ impl Client {
             Command::SetPushed(pushed) => self.tell(voice::Command::Pushed(pushed)),
             Command::SetHeld(held) => self.tell(voice::Command::Hold(held)),
             Command::SetMonitoring(on) => self.tell(voice::Command::Monitor(on)),
+            Command::SetPreviewing(on) => self.tell(voice::Command::Preview(on)),
             Command::PlayChime => self.tell(voice::Command::Play(Sound::Test)),
             Command::SetVolume { user, volume } => {
                 self.tell(voice::Command::Volume { user, volume });

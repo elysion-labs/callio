@@ -103,7 +103,9 @@ impl AudioBackend for AndroidBackend {
         // The route must exist before the streams, and end after them. `Vec` drops its
         // elements in order, so the route goes last.
         let media = plays_as_media(&request.route);
-        let route = (!media).then(|| CallRoute::start(request.route.output.as_deref()));
+        // Trying the microphone alone must not end the route of what plays.
+        let calls = !media && request.route.output.is_some();
+        let route = calls.then(|| CallRoute::start(request.route.output.as_deref()));
         let playback = request.route.output.clone().map(|output| {
             let (producer, consumer) = RingBuffer::new(RING);
             let (thread, ()) =
@@ -141,7 +143,11 @@ impl AudioBackend for AndroidBackend {
 /// Whether to play like music instead of like a call. The earpiece exists only in calls.
 fn plays_as_media(route: &Route) -> bool {
     let earpiece = |output: &String| kind_of(output) == Some(TYPE_EARPIECE);
-    route.input.as_deref() == Some(PHONE_MICROPHONE) && !route.output.as_ref().is_some_and(earpiece)
+    let calls = route
+        .input
+        .as_deref()
+        .is_some_and(|input| input != PHONE_MICROPHONE);
+    !calls && !route.output.as_ref().is_some_and(earpiece)
 }
 
 /// The type in an output's identifier.

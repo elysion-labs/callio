@@ -71,8 +71,11 @@ pub(crate) enum Dialog {
     /// Makes a room or opens a private one.
     AddRoom,
     DeleteRoom(u32),
-    /// The first invite with a number over this.
-    Invite(u64),
+    /// The first invite to this private room, or to the server, with a number over `after`.
+    Invite {
+        room: Option<u32>,
+        after: u64,
+    },
     SignOut,
     /// The board of sound effects.
     Effects,
@@ -86,8 +89,11 @@ pub(crate) enum Dialog {
     Account(u32),
     RemoveAccount(u32),
     ResetPassword(u32),
-    /// The first password that was reset with a number over this.
-    NewPassword(u64),
+    /// The first password that this account got with a number over `after`.
+    NewPassword {
+        user: u32,
+        after: u64,
+    },
     ChangePassword,
     /// The newer version of the app.
     Update,
@@ -182,8 +188,12 @@ pub(crate) struct Session {
     toasts: Stored<u64>,
     /// Whether the user was muted before turning the sound off.
     was_muted: Stored<bool>,
-    /// An invite to a private room was sent and not answered yet.
-    opening: Signal<bool>,
+    /// An invite to a private room was sent. Its answer has a number over this.
+    opening: Signal<Option<u64>>,
+    /// The same for a new invite and for a new password. One at a time, so that nobody
+    /// gets what was meant for someone else.
+    inviting: Stored<Option<u64>>,
+    resetting: Stored<Option<u64>>,
     /// A newer version of the app.
     update: Signal<Option<Available>>,
     /// How much of it has arrived, from 0 to 1, while it comes in.
@@ -225,7 +235,9 @@ impl Session {
             toast_leaving: signal(false),
             toasts: stored(0),
             was_muted: stored(false),
-            opening: signal(false),
+            opening: signal(None),
+            inviting: stored(None),
+            resetting: stored(None),
             update: signal(None),
             downloaded: signal(None),
             package: stored(None),
@@ -238,14 +250,7 @@ impl Session {
         session.follow_load();
         session.look_for_update();
         set_interval(UPDATE_INTERVAL, move || session.look_for_update());
-        // The microphone is measured only where a meter shows.
-        effect(move || {
-            let measures = session.page.get() == Page::CheckSound
-                || (session.dialog_open.get() && session.dialog.get() == Some(Dialog::Settings));
-            // A new client starts without measuring.
-            session.reports.with(|_| ());
-            session.command(Command::SetMonitoring(measures));
-        });
+        session.follow_settings();
         if let Some(saved) = Saved::load()
             && session.start(saved)
         {
@@ -292,6 +297,37 @@ impl Session {
                     self.meter.set(meter);
                 }
             });
+        });
+    }
+
+    /// Outside a call, runs the microphone only where a meter shows, and the output where
+    /// sounds can be tried.
+    fn follow_settings(self) {
+        let needed = computed(move || {
+            if self.page.get() == Page::CheckSound {
+                return (true, false);
+            }
+            let shown = self.dialog_open.get() && self.dialog.get() == Some(Dialog::Settings);
+            let tab = shown.then(|| self.tab.get());
+            let measures = match tab {
+                Some(Tab::Devices) => true,
+                Some(Tab::Talk) => self.preferences.with(|p| p.talk == TalkMode::Voice),
+                _ => false,
+            };
+            (measures, tab == Some(Tab::Cues))
+        });
+        effect(move || {
+            let (measures, previews) = needed.get();
+            // A new client starts with neither.
+            self.reports.with(|_| ());
+            // What begins comes first, or the devices would close in between.
+            if previews {
+                self.command(Command::SetPreviewing(true));
+            }
+            self.command(Command::SetMonitoring(measures));
+            if !previews {
+                self.command(Command::SetPreviewing(false));
+            }
         });
     }
 
@@ -463,21 +499,31 @@ impl Session {
         self.toast_leaving.get()
     }
 
-    /// The link of the invite that a dialog waits for.
-    pub(crate) fn invite_after(&self, number: u64) -> Option<String> {
+    /// The link that [`Dialog::Invite`] waits for.
+    pub(crate) fn invite_after(&self, room: Option<u32>, after: u64) -> Option<String> {
         self.snapshot(|s| {
-            let invite = s.invite.as_ref().filter(|invite| invite.number > number);
-            invite.map(|invite| invite.value.to_string())
+            let invite = s.invite.as_ref();
+            let invite = invite.filter(|i| i.number > after && i.value.room == room);
+            invite.map(|invite| invite.value.link.to_string())
         })
     }
 
-    /// The new password that a dialog waits for.
-    pub(crate) fn password_after(&self, number: u64) -> Option<String> {
+    /// The password that [`Dialog::NewPassword`] waits for.
+    pub(crate) fn password_after(&self, user: u32, after: u64) -> Option<String> {
         self.snapshot(|s| {
             let reset = s.new_password.as_ref();
-            let reset = reset.filter(|reset| reset.number > number);
+            let reset = reset.filter(|r| r.number > after && r.value.user == user);
             reset.map(|reset| reset.value.password.0.clone())
         })
+    }
+
+    /// Whether an earlier request still waits for its answer. Tells the user when it does.
+    fn still_waits(&self, asked: Stored<Option<u64>>) -> bool {
+        let waits = asked.with(|asked| asked.is_some());
+        if waits {
+            self.say(Icon::Warning, "上一次还没有完成，请稍后再试");
+        }
+        waits
     }
 
     // Moving around.
@@ -519,6 +565,7 @@ impl Session {
 
     /// Closes the dialog, or goes back to the one that opened it.
     pub(crate) fn close(&self) {
+        self.opening.set(None);
         match self.behind.with(Vec::pop) {
             Some(dialog) => self.dialog.set(Some(dialog)),
             None => self.dialog_open.set(false),
@@ -526,6 +573,7 @@ impl Session {
     }
 
     fn close_all(&self) {
+        self.opening.set(None);
         self.behind.with(Vec::clear);
         self.dialog_open.set(false);
     }
@@ -650,9 +698,10 @@ impl Session {
             self.close_all();
             self.reports.set(None);
             self.pictures.set(HashMap::new());
-            self.opening.set(false);
             self.snapshot.set(Snapshot::default());
         });
+        self.inviting.replace(None);
+        self.resetting.replace(None);
         self.service.replace(None);
         // Ends without waiting for the network.
         self.client.replace(None);
@@ -995,13 +1044,17 @@ impl Session {
 
     /// Resets someone's password and shows the new one.
     pub(crate) fn reset_password(&self, user: u32) {
-        let last = self
+        if self.still_waits(self.resetting) {
+            return;
+        }
+        let after = self
             .snapshot
             .with_untracked(|s| s.new_password.as_ref().map_or(0, |reset| reset.number));
         batch(|| {
             self.close();
-            self.open(Dialog::NewPassword(last));
+            self.open(Dialog::NewPassword { user, after });
         });
+        self.resetting.replace(Some(after));
         self.command(Command::ResetPassword(user));
     }
 
@@ -1023,12 +1076,16 @@ impl Session {
 
     /// Asks for an invite and shows it.
     pub(crate) fn invite(&self, room: Option<u32>) {
-        let last = self
+        if self.still_waits(self.inviting) {
+            return;
+        }
+        let after = self
             .snapshot
             .with_untracked(|s| s.invite.as_ref().map_or(0, |invite| invite.number));
         let listed =
             self.dialog_open.get_untracked() && self.dialog.get_untracked() == Some(Dialog::People);
-        self.open(Dialog::Invite(last));
+        self.open(Dialog::Invite { room, after });
+        self.inviting.replace(Some(after));
         self.command(Command::CreateInvite(room));
         if listed {
             self.command(Command::ListInvites);
@@ -1039,11 +1096,6 @@ impl Session {
         drop(set_clipboard_text(link));
         self.close();
         self.say(Icon::Copy, "已复制邀请链接");
-    }
-
-    /// Whether the server still checks an invite to a private room.
-    pub(crate) fn opening(&self) -> bool {
-        self.opening.get()
     }
 
     /// Opens a private room with an invite, or tells why that cannot work.
@@ -1065,7 +1117,14 @@ impl Session {
         if code.is_empty() {
             return Err("请粘贴邀请链接");
         }
-        self.opening.set(true);
+        if self.opening.get_untracked().is_some() {
+            return Ok(());
+        }
+        let last = self.snapshot.with_untracked(|s| {
+            let last = s.invite_used.as_ref();
+            last.map_or(0, |last| last.number)
+        });
+        self.opening.set(Some(last));
         self.command(Command::UseInvite(code));
         Ok(())
     }
@@ -1176,7 +1235,8 @@ impl Session {
         });
     }
 
-    /// Downloads the newer version and installs it, which ends the app.
+    /// Downloads the newer version and installs it, which ends the app. When the user no
+    /// longer waits for it, it is only kept for the next time.
     pub(crate) fn install_update(&self) {
         let session = *self;
         let Some(offer) = session.update.get_untracked() else {
@@ -1201,6 +1261,13 @@ impl Session {
             let done = match package {
                 Ok(package) => {
                     session.package.replace(Some(package.clone()));
+                    let waits = session.dialog_open.get_untracked()
+                        && session.dialog.get_untracked() == Some(Dialog::Update);
+                    if !waits {
+                        session.downloaded.set(None);
+                        return session.say(Icon::Update, "新版本已下载，可以在设置里安装");
+                    }
+                    session.end_call().await;
                     updates::install(&package, &offer).await
                 }
                 Err(error) => Err(error),
@@ -1211,6 +1278,21 @@ impl Session {
                 session.say(Icon::Alert, "更新没有完成，请稍后再试");
             }
         });
+    }
+
+    /// Leaves the room, if the user is in one, and waits until nothing is sent any more.
+    async fn end_call(&self) {
+        if self.snapshot.with_untracked(|s| s.room.is_none()) {
+            return;
+        }
+        self.leave();
+        let snapshot = self
+            .reports
+            .with_untracked(|reports| reports.as_ref().map(|r| r.snapshot.clone()));
+        if let Some(mut snapshot) = snapshot {
+            // It fails when the client ended, and the call with it.
+            let _ = snapshot.wait_for(|s| s.room.is_none()).await;
+        }
     }
 
     pub(crate) fn remove_avatar(&self) {
@@ -1268,23 +1350,47 @@ impl Session {
             Some(Dialog::Person(sender) | Dialog::Kick(sender)) => find(&next, sender).is_none(),
             _ => false,
         };
-        let opened = self.opening.get_untracked().then(|| {
-            let mut rooms = next.rooms.iter();
-            rooms.find(|room| last.rooms.iter().all(|known| known.id != room.id))
+        let dropped = last.connection == ConnectionState::Online
+            && next.connection != ConnectionState::Online;
+        let ends = problem.is_some() || dropped;
+        for (asked, answer) in [
+            (self.inviting, next.invite.as_ref().map(|i| i.number)),
+            (self.resetting, next.new_password.as_ref().map(|r| r.number)),
+        ] {
+            if ends || asked.with(|asked| *asked < answer) {
+                asked.replace(None);
+            }
+        }
+        let used = next.invite_used.as_ref().filter(|used| {
+            let after = self.opening.get_untracked();
+            after.is_some_and(|after| used.number > after)
         });
-        let opened = opened.flatten().map(|room| room.settings.name.clone());
+        // The name of the room that it opened, once the room shows.
+        let opened = used.and_then(|used| match used.value {
+            None => Some(None),
+            Some(id) => {
+                let room = next.rooms.iter().find(|room| room.id == id);
+                room.map(|room| Some(room.settings.name.clone()))
+            }
+        });
         if next.joined && !last.joined {
             feel(Feel::Done);
         }
         self.snapshot.set(next);
-        if problem.is_some() {
-            self.opening.set(false);
+        if ends {
+            self.opening.set(None);
         }
-        if let Some(name) = opened {
-            self.opening.set(false);
-            self.close_all();
-            feel(Feel::Done);
-            self.say(Icon::Lock, format!("可以进入“{name}”了"));
+        match opened {
+            Some(Some(name)) => {
+                self.close_all();
+                feel(Feel::Done);
+                self.say(Icon::Lock, format!("可以进入“{name}”了"));
+            }
+            Some(None) => {
+                self.opening.set(None);
+                self.say(Icon::Warning, "这个邀请只能用来注册账号");
+            }
+            None => {}
         }
         if let Some(effect) = effect {
             let shown = OnAvatar::Effect(effect.value.effect);
@@ -1308,19 +1414,17 @@ impl Session {
             }
             self.say(Icon::Password, "密码已修改");
         }
+        let dialog = self.dialog.get_untracked();
+        let waits = untracked(|| match dialog {
+            Some(Dialog::Invite { room, after }) => self.invite_after(room, after).is_none(),
+            Some(Dialog::NewPassword { user, after }) => self.password_after(user, after).is_none(),
+            _ => false,
+        });
+        if ends && waits && self.dialog_open.get_untracked() {
+            // What it waits for does not come.
+            self.close();
+        }
         if let Some(problem) = problem {
-            let dialog = self.dialog.get_untracked();
-            let waits = match dialog {
-                Some(Dialog::Invite(_)) => true,
-                Some(Dialog::NewPassword(after)) => {
-                    untracked(|| self.password_after(after)).is_none()
-                }
-                _ => false,
-            };
-            if waits {
-                // What it waits for does not come.
-                self.close();
-            }
             self.say(
                 Icon::Alert,
                 match problem {

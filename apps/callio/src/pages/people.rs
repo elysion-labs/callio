@@ -176,8 +176,8 @@ pub(super) fn reset_password(session: Session, user: u32) -> AnyElement {
 }
 
 /// Shows the password that a reset gave.
-pub(super) fn new_password(session: Session, after: u64) -> AnyElement {
-    let password = computed(move || session.password_after(after));
+pub(super) fn new_password(session: Session, user: u32, after: u64) -> AnyElement {
+    let password = computed(move || session.password_after(user, after));
     let body = view()
         .child(ui::hint("把新密码发给对方，登录后可以自己修改。"))
         .child(ui::copyable(move || password.get()))

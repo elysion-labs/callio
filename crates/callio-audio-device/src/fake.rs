@@ -38,6 +38,8 @@ pub struct FakeBackend {
     opened: Mutex<Vec<OpenRequest>>,
     played: Arc<Mutex<Vec<f32>>>,
     lost: Mutex<Arc<AtomicBool>>,
+    /// Another app uses the microphone.
+    taken: AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -60,6 +62,7 @@ impl FakeBackend {
             opened: Mutex::default(),
             played: Arc::default(),
             lost: Mutex::default(),
+            taken: AtomicBool::new(false),
         }
     }
 
@@ -71,6 +74,11 @@ impl FakeBackend {
     /// Stops the current streams the way an unplugged device does.
     pub fn lose_streams(&self) {
         lock(&self.lost).store(true, Ordering::Relaxed);
+    }
+
+    /// Makes the microphone refuse to open, or open again.
+    pub fn take_microphone(&self, taken: bool) {
+        self.taken.store(taken, Ordering::Relaxed);
     }
 
     /// Everything that was opened, oldest first.
@@ -133,11 +141,16 @@ impl AudioBackend for FakeBackend {
 
         let route = &request.route;
         AudioSession {
-            capture: route.input.is_some().then_some(Ok(Capture {
-                samples,
-                channels: 1,
-                system_aec: false,
-            })),
+            capture: route.input.is_some().then(|| {
+                if self.taken.load(Ordering::Relaxed) {
+                    return Err(AudioError("another app uses it".to_owned()));
+                }
+                Ok(Capture {
+                    samples,
+                    channels: 1,
+                    system_aec: false,
+                })
+            }),
             playback: route.output.is_some().then_some(Ok(playback)),
             lost,
             _streams: vec![Box::new(StopOnDrop(stop))],

@@ -1,9 +1,9 @@
 //! The voice thread: moves audio between the devices and the connection.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         mpsc::{Receiver, RecvTimeoutError, Sender},
     },
     thread,
@@ -38,6 +38,36 @@ const DEVICE_SCAN: Duration = Duration::from_secs(1);
 const SPEAKING: Duration = Duration::from_millis(250);
 /// What is still on its way to the ear when a sound was written to the device.
 const PLAYBACK_DELAY: Duration = Duration::from_millis(100);
+/// Captured frames that are processed before the playback and the commands get their turn.
+/// More than one, to catch up after a pause.
+const FRAMES_PER_TURN: usize = 3;
+/// Voice packets that wait for the worker: a third of a second from a full room. It takes
+/// them every few milliseconds, except while it opens devices.
+const PACKETS: usize = 512;
+/// How soon a device that did not open is tried again. The time doubles up to the longest.
+const FIRST_RETRY: Duration = Duration::from_secs(2);
+const LAST_RETRY: Duration = Duration::from_secs(32);
+
+/// Voice that arrived and waits for the worker. The oldest goes when there is too much,
+/// so it never delays a command.
+#[derive(Default)]
+pub(crate) struct Arrivals(Mutex<VecDeque<Bytes>>);
+
+impl Arrivals {
+    /// Returns whether the worker has to be told, with [`Command::Voice`].
+    pub(crate) fn push(&self, packet: Bytes) -> bool {
+        let mut waiting = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if waiting.len() == PACKETS {
+            waiting.pop_front();
+        }
+        waiting.push_back(packet);
+        waiting.len() == 1
+    }
+
+    fn take(&self) -> VecDeque<Bytes> {
+        std::mem::take(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
 
 /// Where voice goes.
 pub(crate) struct VoiceLink {
@@ -55,6 +85,8 @@ pub(crate) enum Command {
     Hold(bool),
     /// Runs the devices outside a room too and measures the microphone.
     Monitor(bool),
+    /// Runs only the output outside a room, to try sounds.
+    Preview(bool),
     Play(Sound),
     /// A sound effect that someone in the room plays.
     Effect {
@@ -66,7 +98,8 @@ pub(crate) enum Command {
         user: u32,
     },
     RemoveSpeaker(u32),
-    Packet(Bytes),
+    /// There are [`Arrivals`].
+    Voice,
     Muted(bool),
     Deafened(bool),
     Pushed(bool),
@@ -87,6 +120,31 @@ pub(crate) fn watch_devices(backend: &dyn AudioBackend, worker: &Sender<Command>
     }
 }
 
+/// The devices that are needed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Need {
+    Nothing,
+    Playback,
+    Both,
+}
+
+/// When to try a device again that did not open.
+#[derive(Clone, Copy)]
+struct Retry {
+    at: Instant,
+    pause: Duration,
+}
+
+impl Retry {
+    fn after(last: Option<Self>) -> Self {
+        let pause = last.map_or(FIRST_RETRY, |last| (last.pause * 2).min(LAST_RETRY));
+        Self {
+            at: Instant::now() + pause,
+            pause,
+        }
+    }
+}
+
 struct Microphone {
     capture: Capture,
     pipeline: CapturePipeline,
@@ -99,13 +157,16 @@ pub(crate) struct Worker {
     selection: AudioSelection,
     settings: VoiceSettings,
     shared: Shared,
+    arrivals: Arc<Arrivals>,
     session: Option<AudioSession>,
+    retry: Option<Retry>,
     microphone: Option<Microphone>,
     mixer: Mixer,
     link: Option<VoiceLink>,
     active: bool,
     held: bool,
     monitoring: bool,
+    previewing: bool,
     muted: bool,
     deafened: bool,
     pushed: bool,
@@ -130,6 +191,7 @@ impl Worker {
         backend: Arc<dyn AudioBackend>,
         config: &ClientConfig,
         shared: Shared,
+        arrivals: Arc<Arrivals>,
         meter: watch::Sender<Meter>,
     ) -> Self {
         let mut mixer = Mixer::default();
@@ -139,13 +201,16 @@ impl Worker {
             selection: config.audio.clone(),
             settings: config.voice,
             shared,
+            arrivals,
             session: None,
+            retry: None,
             microphone: None,
             mixer,
             link: None,
             active: false,
             held: false,
             monitoring: false,
+            previewing: false,
             muted: false,
             deafened: false,
             pushed: false,
@@ -211,6 +276,7 @@ impl Worker {
         match command {
             Command::Link(link) => {
                 self.report();
+                self.send_microphone();
                 self.link = link;
                 self.sounds.end_effects();
                 self.mixer.clear();
@@ -218,9 +284,9 @@ impl Worker {
                 self.speaking.clear();
             }
             Command::Active(active) => {
-                let ran = self.runs();
+                let before = self.need();
                 self.active = active;
-                self.run_or_close(ran);
+                self.run_or_close(before);
             }
             Command::Hold(held) => {
                 if self.held != held {
@@ -230,9 +296,14 @@ impl Worker {
                 }
             }
             Command::Monitor(monitoring) => {
-                let ran = self.runs();
+                let before = self.need();
                 self.monitoring = monitoring;
-                self.run_or_close(ran);
+                self.run_or_close(before);
+            }
+            Command::Preview(previewing) => {
+                let before = self.need();
+                self.previewing = previewing;
+                self.run_or_close(before);
             }
             Command::Play(sound) => self.play(sound),
             Command::Effect { sender, samples } => self.play_effect(sender, samples),
@@ -248,8 +319,14 @@ impl Worker {
                 self.speakers.remove(&sender);
                 self.speaking.remove(&sender);
             }
-            Command::Packet(datagram) => self.receive(&datagram),
+            Command::Voice => {
+                for datagram in self.arrivals.take() {
+                    self.receive(&datagram);
+                }
+            }
+            // What was captured before still counts as it was then.
             Command::Muted(muted) => {
+                self.send_microphone();
                 self.switch(muted, self.muted);
                 self.muted = muted;
             }
@@ -257,15 +334,20 @@ impl Worker {
                 self.switch(deafened, self.deafened);
                 self.deafened = deafened;
             }
-            Command::Pushed(pushed) => self.pushed = pushed,
+            Command::Pushed(pushed) => {
+                self.send_microphone();
+                self.pushed = pushed;
+            }
             Command::Volume { user, volume } => {
                 self.volumes.insert(user, volume);
                 for (sender, _) in self.speakers.iter().filter(|(_, u)| **u == user) {
                     self.mixer.set_volume(*sender, volume);
                 }
+                self.sounds.set_volume(user, volume);
             }
             Command::Select(selection) => {
                 self.selection = selection;
+                self.retry = None;
                 self.open();
             }
             Command::Settings(settings) => self.change(settings),
@@ -278,6 +360,8 @@ impl Worker {
                 let lost = self.session.as_ref().is_none_or(AudioSession::is_lost);
                 if changed || (self.runs() && lost) {
                     self.open();
+                } else {
+                    self.try_again();
                 }
             }
             Command::Devices(Err(error)) => warn!("could not list audio devices: {error}"),
@@ -332,8 +416,20 @@ impl Worker {
         }
     }
 
+    fn need(&self) -> Need {
+        if self.held {
+            Need::Nothing
+        } else if self.active || self.monitoring {
+            Need::Both
+        } else if self.previewing {
+            Need::Playback
+        } else {
+            Need::Nothing
+        }
+    }
+
     fn runs(&self) -> bool {
-        (self.active || self.monitoring) && !self.held
+        self.need() != Need::Nothing
     }
 
     /// Plays a sound that the user wants to hear, if the devices run.
@@ -352,14 +448,16 @@ impl Worker {
     /// Plays an effect as loud as the user wants to hear its sender.
     fn play_effect(&mut self, sender: u32, samples: Vec<f32>) {
         // It may come when this client or the sender already left.
-        let volume = match (&self.link, self.speakers.get(&sender)) {
-            (Some(link), _) if link.me == sender => 1.0,
-            (Some(_), Some(user)) => self.volumes.get(user).copied().unwrap_or(1.0),
+        let user = match (&self.link, self.speakers.get(&sender)) {
+            (Some(link), _) if link.me == sender => None,
+            (Some(_), Some(user)) => Some(*user),
             _ => return,
         };
+        let volume = user.and_then(|user| self.volumes.get(&user).copied());
+        let volume = volume.unwrap_or(1.0);
         let playback = self.session.as_ref().and_then(|s| s.playback.as_ref());
         if volume > 0.0 && playback.is_some_and(Result::is_ok) {
-            self.sounds.play_effect(samples, volume);
+            self.sounds.play_effect(samples, user, volume);
         }
     }
 
@@ -370,19 +468,51 @@ impl Worker {
         }
     }
 
-    /// Opens or closes the devices after a change of [`runs`](Self::runs). The last sound
+    /// Opens or closes the devices after a change of [`need`](Self::need). The last sound
     /// may end first, but the microphone stops at once.
-    fn run_or_close(&mut self, ran: bool) {
-        if ran == self.runs() {
+    fn run_or_close(&mut self, before: Need) {
+        if before == self.need() {
             return;
         }
         let rest = self.sounds.remaining();
-        if ran && !rest.is_zero() {
+        if !self.runs() && !rest.is_zero() {
             self.microphone = None;
             self.closing = Some(Instant::now() + rest + PLAYBACK_DELAY);
             update(&self.shared, |s| s.audio.aec = None);
         } else {
             self.open();
+        }
+    }
+
+    /// Tries a device again that did not open, when it is time. Another app may have used
+    /// it, or the user may have allowed the microphone.
+    fn try_again(&mut self) {
+        if !self.runs() || self.retry.is_none_or(|retry| Instant::now() < retry.at) {
+            return;
+        }
+        let playback = self.session.as_ref().and_then(|s| s.playback.as_ref());
+        if playback.is_some_and(Result::is_ok) {
+            // The microphone alone first: what plays goes on while that still fails.
+            let mut request = self.request();
+            request.route.output = None;
+            let opened = self.backend.open(&request).capture;
+            if !matches!(opened, Some(Ok(_))) {
+                self.retry = Some(Retry::after(self.retry));
+                return;
+            }
+        }
+        self.open();
+    }
+
+    fn request(&self) -> OpenRequest {
+        let mut route = self.selection.resolve(&self.shared.borrow().audio.devices);
+        if self.need() == Need::Playback {
+            route.input = None;
+        }
+        OpenRequest {
+            route,
+            stereo: self.settings.quality == Quality::HighFidelity,
+            system_aec: self.settings.aec == AecMode::System,
         }
     }
 
@@ -404,20 +534,19 @@ impl Worker {
         if route != last {
             audio.system_aec = None;
         }
-        let request = OpenRequest {
-            route: route.clone(),
-            stereo: self.settings.quality == Quality::HighFidelity,
-            system_aec: self.settings.aec == AecMode::System,
-        };
         audio.input = route.input;
         audio.output = route.output;
         if !self.runs() {
+            self.retry = None;
             self.sounds.clear();
             update(&self.shared, |s| s.audio = audio);
             return;
         }
         let started = Instant::now();
-        let mut session = self.backend.open(&request);
+        let mut session = self.backend.open(&self.request());
+        let failed =
+            matches!(session.capture, Some(Err(_))) || matches!(session.playback, Some(Err(_)));
+        self.retry = failed.then(|| Retry::after(self.retry));
         match session.capture.take() {
             Some(Ok(capture)) => match self.microphone(capture) {
                 Ok(microphone) => {
@@ -484,7 +613,10 @@ impl Worker {
         };
         let stereo = microphone.capture.channels == 2;
         let length = FRAME_SAMPLES * microphone.capture.channels;
-        while microphone.capture.samples.slots() >= length {
+        for _ in 0..FRAMES_PER_TURN {
+            if microphone.capture.samples.slots() < length {
+                return;
+            }
             let mut frame = vec![0.0; length];
             let _ = microphone.capture.samples.pop_entire_slice(&mut frame);
             self.timeline = self.timeline.wrapping_add(FRAME_SAMPLES as u32);
@@ -505,6 +637,8 @@ impl Worker {
             let released = self.settings.talk == Talk::Push && !self.pushed;
             let silent = self.muted || released;
             let Some(link) = self.link.as_ref().filter(|_| !silent) else {
+                // Nobody may hear later what was said now.
+                microphone.pipeline.forget();
                 continue;
             };
             for frame in encoded {
@@ -592,5 +726,35 @@ fn voice_threshold(settings: &VoiceSettings) -> Option<f32> {
     match settings.talk {
         Talk::Voice(threshold) => Some(threshold),
         Talk::Push | Talk::Always => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn too_much_voice_pushes_out_the_oldest() {
+        let arrivals = Arrivals::default();
+        let packet = |number: usize| Bytes::from(number.to_string());
+        assert!(arrivals.push(packet(0)), "the worker sleeps");
+        for number in 1..=PACKETS {
+            assert!(!arrivals.push(packet(number)), "it was told already");
+        }
+        let waiting = arrivals.take();
+        assert_eq!(waiting.len(), PACKETS);
+        assert_eq!(waiting[0], packet(1));
+        assert!(arrivals.push(packet(0)));
+    }
+
+    #[test]
+    fn retries_become_rare() {
+        let mut retry = None;
+        let pauses = [(); 7].map(|()| {
+            let next = Retry::after(retry);
+            retry = Some(next);
+            next.pause.as_secs()
+        });
+        assert_eq!(pauses, [2, 4, 8, 16, 32, 32, 32]);
     }
 }

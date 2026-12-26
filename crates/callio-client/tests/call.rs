@@ -529,12 +529,19 @@ async fn rooms_can_be_made_filled_and_removed() {
     bob.command(Command::CreateInvite(Some(den)));
     let invite = until(&bob, "an invite", |s| s.invite.is_some()).await;
     let invite = invite.invite.unwrap().value;
-    assert_eq!(invite.server, server.addr.to_string());
+    assert_eq!(invite.room, Some(den));
+    assert_eq!(invite.link.server, server.addr.to_string());
 
     let carol = server.client("carol", &audio()).await;
     let first = until(&carol, "rooms", |s| !s.rooms.is_empty()).await;
     assert!(find(&first, "den").is_none(), "private rooms stay hidden");
-    carol.command(Command::UseInvite(invite.code));
+    // The second time it opens nothing new.
+    for _ in 0..2 {
+        let last = carol.subscribe().borrow().invite_used.clone();
+        carol.command(Command::UseInvite(invite.link.code.clone()));
+        let answer = until(&carol, "an answer", |s| s.invite_used != last).await;
+        assert_eq!(answer.invite_used.unwrap().value, Some(den));
+    }
     until(&carol, "the den", |s| find(s, "den").is_some()).await;
 }
 
@@ -560,6 +567,21 @@ async fn avatars_reach_the_others() {
     let mut avatars = bob.avatars();
     let avatars = timeout(WAIT, avatars.wait_for(|a| a.contains_key(&id))).await;
     assert_eq!(avatars.unwrap().unwrap()[&id], image);
+
+    // Someone who starts the app sees their own, in no room.
+    let token = server.register("carol", "").await.unwrap();
+    let carol = server.start_client(token, &audio);
+    until(&carol, "online", |s| s.account.is_some()).await;
+    carol.command(Command::SetAvatar(Some(image)));
+    until(&carol, "stored", |s| {
+        s.account.as_ref().is_some_and(|a| a.avatar.is_some())
+    })
+    .await;
+    carol.shutdown();
+    let carol = server.start_client(token, &audio);
+    let mut avatars = carol.avatars();
+    let own = timeout(WAIT, avatars.wait_for(|a| a.contains_key(&id))).await;
+    own.expect("no avatar in time").unwrap();
 
     alice.command(Command::SetAvatar(None));
     until(&bob, "no avatar", |s| avatar(s).is_none()).await;
@@ -637,6 +659,50 @@ async fn the_microphone_can_be_tried_outside_a_room() {
     until_level(&audio, "chime", |level| level > 0.005).await;
     alice.command(Command::SetMonitoring(false));
     until(&alice, "stopped", |s| s.audio.aec.is_none()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn trying_sounds_leaves_the_microphone_off() {
+    let server = TestServer::start();
+    let audio = Arc::new(FakeBackend::new(440.0));
+    let alice = server.client("alice", &audio).await;
+    until(&alice, "devices", |s| s.audio.input.is_some()).await;
+    alice.command(Command::SetPreviewing(true));
+    alice.command(Command::PlayChime);
+    until_level(&audio, "chime", |level| level > 0.005).await;
+    let opened = audio.opened();
+    assert!(!opened.is_empty() && opened.iter().all(|o| o.route.input.is_none()));
+    assert!(alice.subscribe().borrow().audio.input.is_some(), "it shows");
+
+    // A call needs it, whatever else shows.
+    alice.command(Command::Join(HALL));
+    until(&alice, "the microphone", |s| s.audio.aec.is_some()).await;
+    alice.command(Command::SetPreviewing(false));
+    alice.command(Command::Leave);
+    until(&alice, "stopped", |s| s.audio.aec.is_none()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_microphone_that_was_taken_works_once_it_is_free() {
+    let server = TestServer::start();
+    let audio = [440.0, 0.0].map(|tone| Arc::new(FakeBackend::new(tone)));
+    let alice = server.client("alice", &audio[0]).await;
+    let bob = server.client("bob", &audio[1]).await;
+    audio[0].take_microphone(true);
+    for client in [&alice, &bob] {
+        client.command(Command::Join(HALL));
+    }
+    until(&alice, "no microphone", |s| s.audio.input_error.is_some()).await;
+    sleep(Duration::from_millis(2_500)).await;
+    let opened = audio[0].opened();
+    let both = opened.iter().filter(|o| o.route.output.is_some());
+    assert_eq!(both.count(), 1, "what plays is not interrupted");
+    audio[0].take_microphone(false);
+    until(&alice, "the microphone", |s| {
+        s.audio.input_error.is_none() && s.audio.aec.is_some()
+    })
+    .await;
+    until_level(&audio[1], "bob hears alice", LOUD).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

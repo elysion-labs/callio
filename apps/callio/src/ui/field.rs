@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use nsh_base::{Input, input, theme};
 use nsh_core::{LiveRegion, prelude::*};
 
@@ -18,8 +20,21 @@ pub(crate) fn field(
     view()
         .gap_1p5()
         .child(icon::label(shape, label))
-        .child(adjust(input))
+        .child(distinct(adjust(input)))
         .child(error(problem))
+}
+
+/// Keeps what `dynamic` makes again apart from what was there: NSH would go on with the
+/// last input, which has its first text already and would show that in the next field.
+fn distinct(input: Input) -> impl IntoElement {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    let input = stored(Some(input.into_element()));
+    each(
+        move || vec![number],
+        |number| *number,
+        move |_, _| input.replace(None),
+    )
 }
 
 /// A text made for the user to pass on, or a spinner until there is one.

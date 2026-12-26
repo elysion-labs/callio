@@ -125,6 +125,11 @@ impl CapturePipeline {
         self.gain = valid_gain(gain);
     }
 
+    /// Forgets the audio that waits for speech to start, so that it is never sent.
+    pub fn forget(&mut self) {
+        self.gate = Gate::default();
+    }
+
     /// What the last frame held.
     #[must_use]
     pub fn meter(&self) -> Meter {
@@ -365,6 +370,25 @@ mod tests {
         for _ in 0..100 {
             let sent = pipeline.process(vec![0.0; FRAME_SAMPLES]).unwrap();
             assert!(sent.is_empty());
+        }
+    }
+
+    #[test]
+    fn what_is_forgotten_is_not_sent_later() {
+        for (forgets, sent) in [(false, 4), (true, 1)] {
+            let config = CaptureConfig::new(Quality::Voice, Channels::Mono);
+            let mut pipeline = CapturePipeline::new(config).unwrap();
+            for _ in 0..5 {
+                let quiet = pipeline.process(vec![0.0; FRAME_SAMPLES]).unwrap();
+                assert!(quiet.is_empty());
+            }
+            if forgets {
+                pipeline.forget();
+            }
+            // From now on everything counts as speech.
+            pipeline.adjust(None, 1.0);
+            let frames = pipeline.process(vec![0.0; FRAME_SAMPLES]).unwrap();
+            assert_eq!(frames.len(), sent);
         }
     }
 

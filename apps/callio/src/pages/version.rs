@@ -74,6 +74,14 @@ pub(super) fn update(session: Session) -> AnyElement {
         None if is_desktop() => "更新并重启".to_owned(),
         None => "更新".to_owned(),
     };
+    // Closing does not stop the download.
+    let later = move || {
+        if loads() {
+            "后台下载"
+        } else {
+            "以后再说"
+        }
+    };
     let body = view()
         .child(notes(offer.notes.as_deref().unwrap_or_default()))
         .child(when(in_call, || ui::hint("更新会先离开当前房间。")));
@@ -88,7 +96,7 @@ pub(super) fn update(session: Session) -> AnyElement {
             view()
                 .flex_row()
                 .gap_3()
-                .child(ui::button(Variant::Secondary, "以后再说", move || session.close()).flex_1())
+                .child(ui::button(Variant::Secondary, later, move || session.close()).flex_1())
                 .child(
                     ui::button(Variant::Primary, action, move || session.install_update())
                         .disabled(loads)
