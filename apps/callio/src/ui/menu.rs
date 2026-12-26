@@ -12,11 +12,13 @@ pub(crate) struct Choice {
     pub(crate) on_choose: Box<dyn Fn()>,
 }
 
-/// An [`icon_button`](super::icon_button) that opens a short menu above itself.
+/// An [`icon_button`](super::icon_button) that opens a short menu above itself, at a
+/// `distance`.
 pub(crate) fn menu_key(
     label: &'static str,
     content: impl IntoElement,
     side: impl Fn() -> Points + 'static,
+    distance: impl Fn() -> Points + 'static,
     choices: impl IntoIterator<Item = Choice>,
 ) -> impl IntoElement {
     let animated = !reduce_motion();
@@ -41,7 +43,7 @@ pub(crate) fn menu_key(
     menu()
         .placement(Placement::Top)
         .align(Align::End)
-        .offset(px(16.0))
+        .offset(distance)
         .margin(px(8.0))
         // Beside its button on phones too, for so few choices.
         .presentation(MenuPresentation::Popover)

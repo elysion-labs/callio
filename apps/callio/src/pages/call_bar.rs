@@ -392,6 +392,16 @@ fn more(session: Session) -> impl IntoElement {
         "更多",
         ui::icon(Icon::More, Sizes::now().icon),
         || px(Sizes::now().button),
+        // Over the whole bar.
+        move || {
+            let sizes = Sizes::now();
+            let row = if session.player().is_some() {
+                sizes.row + UNDER_ROW
+            } else {
+                0.0
+            };
+            px(sizes.padding + row + 8.0)
+        },
         [
             Choice {
                 icon: Icon::Listen,
