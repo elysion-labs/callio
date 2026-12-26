@@ -14,6 +14,9 @@ struct Speaker {
 /// Decodes and mixes the speakers of a room.
 pub struct Mixer {
     speakers: HashMap<u32, Speaker>,
+    /// What someone plays to everyone.
+    music: Option<Playout>,
+    music_volume: f32,
     master: f32,
     limiter: Limiter,
 }
@@ -22,6 +25,8 @@ impl Default for Mixer {
     fn default() -> Self {
         Self {
             speakers: HashMap::new(),
+            music: None,
+            music_volume: 1.0,
             master: 1.0,
             limiter: Limiter::default(),
         }
@@ -29,9 +34,10 @@ impl Default for Mixer {
 }
 
 impl Mixer {
-    /// Removes all speakers.
+    /// Removes all speakers and the music.
     pub fn clear(&mut self) {
         self.speakers.clear();
+        self.music = None;
     }
 
     /// Sets the volume of everything, from 0 to 2. Values that are not finite are
@@ -39,6 +45,25 @@ impl Mixer {
     pub fn set_master(&mut self, volume: f32) {
         if volume.is_finite() {
             self.master = volume.clamp(0.0, MAX_VOLUME);
+        }
+    }
+
+    /// Sets the volume of the music, from 0 to 2. Values that are not finite are ignored.
+    pub fn set_music_volume(&mut self, volume: f32) {
+        if volume.is_finite() {
+            self.music_volume = volume.clamp(0.0, MAX_VOLUME);
+        }
+    }
+
+    /// Gets ready for music from someone new, or ends it.
+    pub fn set_music(&mut self, plays: bool) {
+        self.music = plays.then(Playout::music);
+    }
+
+    /// Adds a received frame of the music. It is ignored while there is none.
+    pub fn insert_music(&mut self, seq: u32, timestamp: u32, payload: &[u8]) {
+        if let Some(music) = &mut self.music {
+            music.insert(seq, timestamp, payload);
         }
     }
 
@@ -86,12 +111,13 @@ impl Mixer {
         speakers.map(|s| s.playout.take_concealed_ms()).sum()
     }
 
-    /// Writes the next 20 ms of interleaved stereo.
+    /// Writes the next 20 ms of interleaved stereo. Returns the music in it as it came,
+    /// at any volume.
     ///
     /// # Panics
     ///
     /// Panics when `out` is not [`PLAYBACK_FRAME`] samples long.
-    pub fn mix(&mut self, out: &mut [f32]) {
+    pub fn mix(&mut self, out: &mut [f32]) -> Option<[f32; PLAYBACK_FRAME]> {
         assert_eq!(out.len(), PLAYBACK_FRAME, "playback frame length");
         out.fill(0.0);
         let mut one = [0.0; PLAYBACK_FRAME];
@@ -101,7 +127,15 @@ impl Mixer {
                 *out += sample * speaker.volume * self.master;
             }
         }
+        let music = self.music.as_mut().map(|music| {
+            music.pull(&mut one);
+            for (out, sample) in out.iter_mut().zip(&one) {
+                *out += sample * self.music_volume * self.master;
+            }
+            one
+        });
         self.limiter.process(out, 2);
+        music
     }
 }
 
@@ -145,5 +179,34 @@ mod tests {
         mixer.set_volume(8, f32::NAN);
         mixer.remove(8);
         assert_eq!(play(&mut mixer, 50), 0.0);
+    }
+
+    #[test]
+    fn music_has_its_own_volume() {
+        let mut encoder = crate::MusicEncoder::new().unwrap();
+        let mut mixer = Mixer::default();
+        mixer.set_music(true);
+        let mut out = [0.0; PLAYBACK_FRAME];
+        let peak = |audio: &[f32]| audio.iter().fold(0.0_f32, |max, s| max.max(s.abs()));
+        let mut play = |mixer: &mut Mixer, seq: u32| {
+            let mut wave = [0.0; PLAYBACK_FRAME];
+            for (i, frame) in wave.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                frame.fill(0.5 * (i as f32 * 0.052_36).sin());
+            }
+            let frame = encoder.encode(&mut wave, 1.0).unwrap().unwrap();
+            mixer.insert_music(seq, frame.timestamp, &frame.payload);
+            let music = mixer.mix(&mut out);
+            (peak(&out), music.map(|music| peak(&music)))
+        };
+        for seq in 0..50 {
+            play(&mut mixer, seq);
+        }
+        mixer.set_music_volume(0.5);
+        let (heard, came) = play(&mut mixer, 50);
+        let came = came.unwrap();
+        assert!((0.4..0.6).contains(&came), "came {came}");
+        assert!((heard - came / 2.0).abs() < 0.02, "heard {heard}");
+        mixer.set_music(false);
+        assert_eq!(play(&mut mixer, 51), (0.0, None));
     }
 }

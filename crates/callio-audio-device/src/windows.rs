@@ -21,12 +21,13 @@ use ::windows::{
 use rtrb::{Consumer, Producer, RingBuffer};
 use wasapi::{
     AudioClient, AudioClientProperties, Device, DeviceEnumerator, Direction, Role, SampleType,
-    StreamCategory, StreamMode, WasapiError, WaveFormat, initialize_mta,
+    SessionState, StreamCategory, StreamMode, WasapiError, WaveFormat, initialize_mta,
 };
 
 use crate::{
-    AudioBackend, AudioError, AudioSession, Capture, DeviceInfo, DeviceList, OpenRequest, RING,
-    SAMPLE_RATE,
+    AudioBackend, AudioError, AudioSession, Capture, DeviceInfo, DeviceList, OpenRequest, Program,
+    RING, SAMPLE_RATE, Source, Tap,
+    programs::{Process, Programs},
 };
 
 /// A stream without an event for this long is dead.
@@ -107,6 +108,44 @@ impl AudioBackend for WasapiBackend {
             lost,
             _streams: streams,
         }
+    }
+
+    fn can_listen(&self) -> bool {
+        // Whether the system has it shows only when it is tried.
+        self.listen(Source::Everything).is_ok()
+    }
+
+    fn programs(&self) -> Result<Vec<Program>, AudioError> {
+        let mut found = Programs::running()?;
+        for device in &enumerator()?.get_device_collection(Direction::Render)? {
+            // A device can vanish while it is read; the others are still good.
+            let sessions = device
+                .and_then(|device| device.get_iaudiosessionmanager())
+                .and_then(|manager| manager.get_audiosessionenumerator());
+            let Ok(sessions) = sessions else { continue };
+            for session in (&sessions).into_iter().flatten() {
+                if let (Ok(id), Ok(state)) = (session.get_process_id(), session.get_state())
+                    && state != SessionState::Expired
+                {
+                    found.add(id, state == SessionState::Active);
+                }
+            }
+        }
+        Ok(found.list())
+    }
+
+    fn listen(&self, source: Source) -> Result<Tap, AudioError> {
+        let lost = Arc::new(AtomicBool::new(false));
+        let (producer, samples) = RingBuffer::new(RING);
+        let thread = StreamThread::start("callio-tap", &lost, move |run, ready| {
+            tap(source, producer, run, ready)
+        });
+        let (thread, ()) = thread?;
+        Ok(Tap {
+            samples,
+            lost,
+            _stream: Box::new(thread),
+        })
     }
 }
 
@@ -293,6 +332,58 @@ fn record(
                 let block = &bytes[..count * SAMPLE_BYTES];
                 for sample in block.as_chunks::<SAMPLE_BYTES>().0 {
                     let _ = samples.push(f32::from_le_bytes(*sample));
+                }
+            }
+        }
+    }
+    client.stop_stream()?;
+    Ok(())
+}
+
+/// Records what other programs play, until the program ends.
+fn tap(
+    source: Source,
+    mut samples: Producer<f32>,
+    run: &Run,
+    ready: &Ready<()>,
+) -> Result<(), AudioError> {
+    const CHANNELS: usize = 2;
+    let _ = initialize_mta();
+    let (process, mut client) = match source {
+        Source::Program(id) => (
+            Some(Process::open(id)?),
+            AudioClient::new_application_loopback_client(id, true)?,
+        ),
+        // Without this app, or the others would hear themselves.
+        Source::Everything => (
+            None,
+            AudioClient::new_application_loopback_client(std::process::id(), false)?,
+        ),
+    };
+    initialize(&mut client, CHANNELS, Direction::Capture)?;
+    let event = client.set_get_eventhandle()?;
+    let capture = client.get_audiocaptureclient()?;
+    let mut bytes = Vec::new();
+    client.start_stream()?;
+    ready.send(());
+    while run.goes_on() {
+        event.wait_for_event(EVENT_TIMEOUT_MS)?;
+        if process.as_ref().is_some_and(Process::has_ended) {
+            return Err(AudioError("the program ended".to_owned()));
+        }
+        while let Some(frames) = capture.get_next_packet_size()?.filter(|frames| *frames > 0) {
+            // This kind of stream does not tell the size of its buffer before.
+            let needed = frames as usize * CHANNELS * SAMPLE_BYTES;
+            if bytes.len() < needed {
+                bytes.resize(needed, 0);
+            }
+            let (frames, info) = capture.read_from_device(&mut bytes)?;
+            let count = frames as usize * CHANNELS;
+            if samples.slots() >= count {
+                let block = &bytes[..count * SAMPLE_BYTES];
+                for sample in block.as_chunks::<SAMPLE_BYTES>().0 {
+                    let sample = f32::from_le_bytes(*sample);
+                    let _ = samples.push(if info.flags.silent { 0.0 } else { sample });
                 }
             }
         }

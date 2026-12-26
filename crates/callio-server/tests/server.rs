@@ -193,13 +193,29 @@ impl Client {
     }
 
     fn speak(&self, room: u32, sender: u32, payload: &[u8]) {
+        self.transmit(room, sender, VoiceFlags::SPEAKING, payload);
+    }
+
+    fn play(&self, payload: &[u8]) {
+        self.transmit(HALL, self.sender, VoiceFlags::MUSIC, payload);
+    }
+
+    async fn told_player(&mut self) -> Option<u32> {
+        self.until(|message| match message {
+            ServerMessage::Playing(player) => Some(player),
+            _ => None,
+        })
+        .await
+    }
+
+    fn transmit(&self, room: u32, sender: u32, flags: VoiceFlags, payload: &[u8]) {
         let header = VoiceHeader {
             room,
             sender,
             epoch: 0,
             seq: 0,
             timestamp: 0,
-            flags: VoiceFlags::SPEAKING,
+            flags,
         };
         let datagram = VoicePacket { header, payload }.encode().unwrap();
         self.connection.send_datagram(datagram.into()).unwrap();
@@ -499,6 +515,7 @@ async fn what_someone_throws_is_told_to_the_room() {
     for client in [&owner, &alice, &bob] {
         assert!(matches!(notice(client).await, Some(Notice::Version(_))));
         assert_eq!(notice(client).await, Some(Notice::PassesThrows));
+        assert_eq!(notice(client).await, Some(Notice::PassesMusic));
     }
     let (from, to) = (alice.sender, bob.sender);
     // Nobody else is where the owner is, and nobody hits themselves.
@@ -625,6 +642,58 @@ async fn voice_reaches_only_those_in_the_room_who_listen() {
     owner
         .until(|m| (m == ServerMessage::Speaking(Vec::new())).then_some(()))
         .await;
+}
+
+#[tokio::test]
+async fn one_at_a_time_plays_to_those_who_listen_together() {
+    let server = start(true);
+    let mut owner = Client::owner(&server).await;
+    owner.join(HALL).await;
+    let mut alice = Client::guest(&server, "alice").await;
+    let mut bob = Client::guest(&server, "bob").await;
+    let mut quiet = Client::guest(&server, "quiet").await;
+    // Knows nothing of this.
+    let old = Client::guest(&server, "old").await;
+    for client in [&mut owner, &mut alice, &mut bob] {
+        client
+            .send(ClientMessage::ListenTogether { hear: true })
+            .await;
+    }
+    quiet
+        .send(ClientMessage::ListenTogether { hear: false })
+        .await;
+
+    alice.play(b"too early");
+    bob.hears_nothing().await;
+    alice.send(ClientMessage::StartPlaying).await;
+    let sender = alice.sender;
+    for client in [&mut owner, &mut alice, &mut bob, &mut quiet] {
+        assert_eq!(client.told_player().await, Some(sender));
+    }
+    let start = ClientMessage::StartPlaying;
+    assert_eq!(bob.refused(start).await, ErrorCode::AlreadyPlaying);
+    bob.play(b"forged");
+    alice.play(b"song");
+    bob.hears(b"song").await;
+    owner.hears(b"song").await;
+    tokio::join!(quiet.hears_nothing(), old.hears_nothing());
+
+    let stop = ClientMessage::StopPlaying { sender };
+    assert_eq!(bob.refused(stop.clone()).await, ErrorCode::NotAllowed);
+    owner.send(stop).await;
+    for client in [&mut owner, &mut alice, &mut bob, &mut quiet] {
+        assert_eq!(client.told_player().await, None);
+    }
+
+    // Who comes later is told, and leaving ends it.
+    bob.send(ClientMessage::StartPlaying).await;
+    assert_eq!(alice.told_player().await, Some(bob.sender));
+    let mut late = Client::guest(&server, "late").await;
+    late.send(ClientMessage::ListenTogether { hear: true })
+        .await;
+    assert_eq!(late.told_player().await, Some(bob.sender));
+    bob.send(ClientMessage::Leave).await;
+    assert_eq!(late.told_player().await, None);
 }
 
 #[tokio::test]

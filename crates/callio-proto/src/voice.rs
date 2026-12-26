@@ -18,6 +18,9 @@ bitflags::bitflags! {
         const SPEAKING = 1;
         /// The Opus frame holds two channels.
         const STEREO = 1 << 1;
+        /// What the sender plays to the room, not their voice. Only the player whom
+        /// [`ServerMessage::Playing`](crate::ServerMessage::Playing) names sends it.
+        const MUSIC = 1 << 2;
     }
 }
 

@@ -12,18 +12,21 @@ use std::{
 
 use bytes::Bytes;
 use callio_audio_device::{
-    AudioBackend, AudioError, AudioSelection, AudioSession, Capture, DeviceList, OpenRequest, Route,
+    AudioBackend, AudioError, AudioSelection, AudioSession, Capture, DeviceList, OpenRequest,
+    Route, Tap,
 };
 use callio_proto::{VoiceFlags, VoiceHeader, VoicePacket};
 use callio_voice::{
-    CaptureConfig, CapturePipeline, Channels, FRAME_SAMPLES, Meter, Mixer, PLAYBACK_FRAME, Quality,
+    BANDS, Bands, CaptureConfig, CapturePipeline, Channels, EncodedFrame, FRAME_SAMPLES, Meter,
+    Mixer, MusicEncoder, PLAYBACK_FRAME, Quality, Spectrum,
 };
 use quinn::Connection;
-use tokio::sync::watch;
+use tokio::sync::{mpsc::WeakUnboundedSender, watch};
 use tracing::{info, warn};
 
 use crate::{
     AecKind, AecMode, AudioState, ClientConfig, Shared, Talk, VoiceSettings,
+    connection::Request,
     sound::{Player, Sound},
     stats::Stats,
     update,
@@ -41,6 +44,8 @@ const PLAYBACK_DELAY: Duration = Duration::from_millis(100);
 /// Captured frames that are processed before the playback and the commands get their turn.
 /// More than one, to catch up after a pause.
 const FRAMES_PER_TURN: usize = 3;
+/// How often the picture of the music changes: often enough for the eye.
+const LOOK: Duration = Duration::from_millis(40);
 /// Voice packets that wait for the worker: a third of a second from a full room. It takes
 /// them every few milliseconds, except while it opens devices.
 const PACKETS: usize = 512;
@@ -109,6 +114,12 @@ pub(crate) enum Command {
     },
     Select(AudioSelection),
     Settings(VoiceSettings),
+    /// Who plays something to the room, by sender.
+    Player(Option<u32>),
+    /// What this client plays.
+    Tapped(Tap),
+    /// Measures what is played.
+    Watch(bool),
     Devices(Result<DeviceList, AudioError>),
     Stop,
 }
@@ -152,6 +163,24 @@ struct Microphone {
     offset: u32,
 }
 
+/// What this client plays to the room.
+struct Playing {
+    tap: Tap,
+    encoder: MusicEncoder,
+    seq: u32,
+    /// What comes out of the speakers besides the call, for the echo canceller.
+    aloud: VecDeque<f32>,
+}
+
+/// Where the worker tells what happens.
+pub(crate) struct Reports {
+    pub(crate) shared: Shared,
+    pub(crate) meter: watch::Sender<Meter>,
+    pub(crate) bands: watch::Sender<Bands>,
+    /// Does not keep the connection.
+    pub(crate) requests: WeakUnboundedSender<Request>,
+}
+
 pub(crate) struct Worker {
     backend: Arc<dyn AudioBackend>,
     selection: AudioSelection,
@@ -174,6 +203,14 @@ pub(crate) struct Worker {
     speakers: HashMap<u32, u32>,
     volumes: HashMap<u32, f32>,
     meter: watch::Sender<Meter>,
+    /// Who plays to the room.
+    player: Option<u32>,
+    playing: Option<Playing>,
+    watching: bool,
+    spectrum: Spectrum,
+    looked: Instant,
+    bands: watch::Sender<Bands>,
+    requests: WeakUnboundedSender<Request>,
     sounds: Player,
     /// When the devices, no longer needed, have played the last sound.
     closing: Option<Instant>,
@@ -190,17 +227,17 @@ impl Worker {
     pub(crate) fn new(
         backend: Arc<dyn AudioBackend>,
         config: &ClientConfig,
-        shared: Shared,
         arrivals: Arc<Arrivals>,
-        meter: watch::Sender<Meter>,
+        reports: Reports,
     ) -> Self {
         let mut mixer = Mixer::default();
         mixer.set_master(config.voice.output_volume);
+        mixer.set_music_volume(config.voice.music_volume);
         Self {
             backend,
             selection: config.audio.clone(),
             settings: config.voice,
-            shared,
+            shared: reports.shared,
             arrivals,
             session: None,
             retry: None,
@@ -216,7 +253,14 @@ impl Worker {
             pushed: false,
             speakers: HashMap::new(),
             volumes: config.volumes.clone(),
-            meter,
+            meter: reports.meter,
+            player: None,
+            playing: None,
+            watching: false,
+            spectrum: Spectrum::default(),
+            looked: Instant::now(),
+            bands: reports.bands,
+            requests: reports.requests,
             sounds: Player::default(),
             closing: None,
             seq: 0,
@@ -250,8 +294,10 @@ impl Worker {
             }
             self.stats.turn(Instant::now());
             self.send_microphone();
+            self.send_music();
             self.fill_playback();
             self.show_speakers();
+            self.show_music();
             if self.closing.is_some_and(|end| Instant::now() >= end) {
                 self.open();
             }
@@ -280,6 +326,7 @@ impl Worker {
                 self.link = link;
                 self.sounds.end_effects();
                 self.mixer.clear();
+                self.set_player(None);
                 self.speakers.clear();
                 self.speaking.clear();
             }
@@ -351,6 +398,19 @@ impl Worker {
                 self.open();
             }
             Command::Settings(settings) => self.change(settings),
+            Command::Player(player) => self.set_player(player),
+            Command::Tapped(tap) => match MusicEncoder::new() {
+                Ok(encoder) => {
+                    self.playing = Some(Playing {
+                        tap,
+                        encoder,
+                        seq: 0,
+                        aloud: VecDeque::new(),
+                    });
+                }
+                Err(error) => warn!("could not play to the others: {error}"),
+            },
+            Command::Watch(watching) => self.watching = watching,
             Command::Devices(Ok(devices)) => {
                 let mut changed = false;
                 update(&self.shared, |s| {
@@ -373,6 +433,7 @@ impl Worker {
     fn change(&mut self, settings: VoiceSettings) {
         let before = std::mem::replace(&mut self.settings, settings);
         self.mixer.set_master(settings.output_volume);
+        self.mixer.set_music_volume(settings.music_volume);
         if settings.sounds.own && !before.sounds.own {
             self.play(Sound::On);
         }
@@ -408,7 +469,16 @@ impl Worker {
         };
         let header = packet.header;
         // Encrypted voice is for a later version.
-        if header.room == link.room && header.sender != link.me && header.epoch == 0 {
+        if header.room != link.room || header.sender == link.me || header.epoch != 0 {
+            return;
+        }
+        if header.flags.contains(VoiceFlags::MUSIC) {
+            if self.player == Some(header.sender) {
+                self.mixer
+                    .insert_music(header.seq, header.timestamp, packet.payload);
+                self.stats.received += 1;
+            }
+        } else {
             self.mixer
                 .insert(header.sender, header.seq, header.timestamp, packet.payload);
             self.speaking.insert(header.sender, Instant::now());
@@ -666,6 +736,78 @@ impl Worker {
         }
     }
 
+    /// Gets ready for what someone plays, or ends it.
+    fn set_player(&mut self, player: Option<u32>) {
+        self.player = player;
+        self.playing = None;
+        let me = self.link.as_ref().map(|link| link.me);
+        self.mixer.set_music(player.is_some() && player != me);
+        self.spectrum = Spectrum::default();
+        self.bands.send_replace([0.0; BANDS]);
+    }
+
+    /// Sends what other programs play.
+    fn send_music(&mut self) {
+        let Some(playing) = &mut self.playing else {
+            return;
+        };
+        for _ in 0..FRAMES_PER_TURN {
+            if playing.tap.samples.slots() < PLAYBACK_FRAME {
+                break;
+            }
+            let mut frame = [0.0; PLAYBACK_FRAME];
+            let _ = playing.tap.samples.pop_entire_slice(&mut frame);
+            playing.aloud.extend(frame);
+            let late = playing.aloud.len().saturating_sub(PLAYBACK_AHEAD);
+            playing.aloud.drain(..late);
+            let encoded = playing
+                .encoder
+                .encode(&mut frame, self.settings.share_volume);
+            if self.watching {
+                self.spectrum.push(&frame);
+            }
+            let (Some(link), Ok(Some(EncodedFrame { timestamp, payload }))) = (&self.link, encoded)
+            else {
+                continue;
+            };
+            let header = VoiceHeader {
+                room: link.room,
+                sender: link.me,
+                epoch: 0,
+                seq: playing.seq,
+                timestamp,
+                flags: VoiceFlags::MUSIC | VoiceFlags::STEREO,
+            };
+            playing.seq = playing.seq.wrapping_add(1);
+            let payload = &payload;
+            if let Ok(datagram) = (VoicePacket { header, payload }).encode() {
+                match link.connection.send_datagram(datagram.into()) {
+                    Ok(()) => self.stats.sent += 1,
+                    Err(_) => self.stats.refused += 1,
+                }
+            }
+        }
+        if playing.tap.is_lost() {
+            info!("what this client plays ended");
+            self.playing = None;
+            if let Some(requests) = self.requests.upgrade() {
+                let _ = requests.send(Request::SourceEnded);
+            }
+        }
+    }
+
+    fn show_music(&mut self) {
+        if self.watching && self.player.is_some() && self.looked.elapsed() >= LOOK {
+            self.looked = Instant::now();
+            let bands = self.spectrum.look();
+            self.bands.send_if_modified(|shown| {
+                let changed = *shown != bands;
+                *shown = bands;
+                changed
+            });
+        }
+    }
+
     fn fill_playback(&mut self) {
         let Some(Ok(playback)) = self.session.as_mut().and_then(|s| s.playback.as_mut()) else {
             return;
@@ -678,8 +820,13 @@ impl Worker {
         while capacity - playback.slots() < PLAYBACK_AHEAD {
             let mut frame = [0.0; PLAYBACK_FRAME];
             let started = Instant::now();
-            self.mixer.mix(&mut frame);
+            let music = self.mixer.mix(&mut frame);
             self.stats.playback.add(started.elapsed());
+            if self.watching
+                && let Some(music) = music
+            {
+                self.spectrum.push(&music);
+            }
             if self.deafened {
                 frame.fill(0.0);
             }
@@ -691,13 +838,20 @@ impl Worker {
                 volume * self.settings.sounds.effects
             };
             self.sounds.add_effects_to(&mut frame, effects);
+            if playback.push_entire_slice(&frame).is_err() {
+                return;
+            }
+            // The microphone hears this too, and it is already on its way to the others.
+            if let Some(playing) = &mut self.playing {
+                let count = playing.aloud.len().min(frame.len());
+                for (sample, aloud) in frame.iter_mut().zip(playing.aloud.drain(..count)) {
+                    *sample += aloud;
+                }
+            }
             if let Some(microphone) = &mut self.microphone
                 && let Err(error) = microphone.pipeline.push_render(&frame)
             {
                 warn!("could not process the playback: {error}");
-            }
-            if playback.push_entire_slice(&frame).is_err() {
-                return;
             }
         }
     }

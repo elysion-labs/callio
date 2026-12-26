@@ -6,6 +6,8 @@
 mod android;
 pub mod fake;
 #[cfg(windows)]
+mod programs;
+#[cfg(windows)]
 mod windows;
 
 use std::{
@@ -136,6 +138,53 @@ impl AudioSession {
     }
 }
 
+/// A small picture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    /// Its width and height in pixels.
+    pub side: u32,
+    /// Red, green, blue and alpha of each pixel, row by row from the top.
+    pub rgba: Vec<u8>,
+}
+
+/// A running program that has something to do with sound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    /// Identifies it while it runs.
+    pub id: u32,
+    /// Name to show.
+    pub name: String,
+    /// Its icon, if it has one.
+    pub icon: Option<Picture>,
+    /// Whether it plays something now.
+    pub sounds: bool,
+}
+
+/// What a [`Tap`] listens to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// A [`Program`], by its identifier.
+    Program(u32),
+    /// Everything that this computer plays, except this app.
+    Everything,
+}
+
+/// Gets what other programs play. Dropping it stops that.
+pub struct Tap {
+    /// Interleaved stereo. It goes on while the programs are silent.
+    pub samples: Consumer<f32>,
+    lost: Arc<AtomicBool>,
+    _stream: Box<dyn Any + Send>,
+}
+
+impl Tap {
+    /// Whether it stopped by itself, for example because the program ended.
+    #[must_use]
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Relaxed)
+    }
+}
+
 /// An audio system.
 pub trait AudioBackend: Send + Sync {
     /// Lists the devices. May take tens of milliseconds.
@@ -147,6 +196,32 @@ pub trait AudioBackend: Send + Sync {
 
     /// Starts streams on the devices of a route.
     fn open(&self, request: &OpenRequest) -> AudioSession;
+
+    /// Whether [`listen`](Self::listen) works on this system. May take tens of
+    /// milliseconds.
+    fn can_listen(&self) -> bool {
+        false
+    }
+
+    /// Lists the programs to listen to, those that play something first. May take tens of
+    /// milliseconds.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the audio system does not answer.
+    fn programs(&self) -> Result<Vec<Program>, AudioError> {
+        Ok(Vec::new())
+    }
+
+    /// Starts to listen to what other programs play. May take tens of milliseconds.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the system cannot do it or the program is gone.
+    fn listen(&self, source: Source) -> Result<Tap, AudioError> {
+        let _ = source;
+        Err(AudioError("not supported on this system".to_owned()))
+    }
 }
 
 #[cfg(test)]

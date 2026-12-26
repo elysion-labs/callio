@@ -9,7 +9,7 @@ use callio_audio_device::{
 use callio_client::{
     AecMode, Auth, Client, ClientConfig, Command, ConnectionState, Effect, Emoji, ErrorCode, Meter,
     Problem, Quality, Role, Room, RoomSettings, ServerAddress, SignInError, Snapshot, Sounds,
-    Suppressor, Talk, Token, VoiceSettings, look_up, sign_in,
+    Source, Suppressor, Talk, Token, VoiceSettings, look_up, sign_in,
 };
 use callio_server::{Options, Server, Store};
 use callio_transport::ServerIdentity;
@@ -34,6 +34,8 @@ const TONE: VoiceSettings = VoiceSettings {
     talk: Talk::Always,
     input_volume: 1.0,
     output_volume: 1.0,
+    music_volume: 1.0,
+    share_volume: 1.0,
     // They would pass for voices.
     sounds: Sounds {
         own: false,
@@ -946,4 +948,89 @@ async fn fast_choices_end_with_the_last_one() {
     assert!(!audio.opened().last().unwrap().system_aec);
     let times = audio.opened().len() - opened;
     assert!(times < 150, "the devices opened {times} times");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_plays_and_the_others_set_how_loud_they_hear_it() {
+    let mut server = TestServer::start();
+    let audio = [(); 3].map(|()| Arc::new(FakeBackend::new(0.0)));
+    let mut clients = Vec::new();
+    for (name, audio) in ["owner", "bob", "carol"].into_iter().zip(&audio) {
+        let client = server.client(name, audio).await;
+        client.command(Command::Join(HALL));
+        client.command(Command::SetMuted(true));
+        until(&client, "music is known", |s| s.joined && s.music).await;
+        clients.push(client);
+    }
+    let [owner, bob, carol] = clients.try_into().ok().unwrap();
+    until(&bob, "everyone is there", |s| members(s).count() == 3).await;
+
+    carol.command(Command::SetWatching(true));
+    bob.command(Command::Play(Source::Program(1)));
+    let me = until(&bob, "bob plays", |s| {
+        s.player.is_some() && s.player == s.me
+    })
+    .await;
+    let player = me.me;
+    for (client, audio) in [(&owner, &audio[0]), (&carol, &audio[2])] {
+        until(client, "the others know", |s| s.player == player).await;
+        until_level(audio, "music", LOUD).await;
+    }
+    let mut bands = carol.bands();
+    let seen = bands.wait_for(|bands| bands.iter().any(|band| *band > 0.5));
+    timeout(WAIT, seen).await.expect("no spectrum").unwrap();
+    assert!(!LOUD(level(&audio[1])), "bob hears it from the program");
+    let speaking = carol.subscribe().borrow().speaking.clone();
+    assert!(speaking.is_empty(), "music is not speech");
+
+    carol.command(Command::Play(Source::Everything));
+    let refused = Problem::Refused(ErrorCode::AlreadyPlaying);
+    until(&carol, "one at a time", |s| {
+        s.problem.as_ref().is_some_and(|p| p.value == refused)
+    })
+    .await;
+
+    // Only for carol.
+    let silent = VoiceSettings {
+        music_volume: 0.0,
+        ..TONE
+    };
+    carol.command(Command::SetVoice(silent));
+    until_level(&audio[2], "carol turned it off", |level| !LOUD(level)).await;
+    until_level(&audio[0], "the owner did not", LOUD).await;
+    carol.command(Command::SetVoice(TONE));
+    until_level(&audio[2], "carol turned it on", LOUD).await;
+
+    // It goes on when the connection is back.
+    server.crash();
+    until(&bob, "lost", |s| s.connection != ConnectionState::Online).await;
+    assert_eq!(bob.subscribe().borrow().player, None);
+    server.resume();
+    let back = until(&bob, "plays again", |s| {
+        s.player.is_some() && s.player == s.me
+    })
+    .await;
+    until(&owner, "hears it again", |s| s.player == back.me).await;
+    until_level(&audio[0], "music again", LOUD).await;
+
+    owner.command(Command::StopPlaying(back.me.unwrap()));
+    for client in [&owner, &bob, &carol] {
+        until(client, "a manager stopped it", |s| s.player.is_none()).await;
+    }
+    until_level(&audio[0], "it is over", |level| !LOUD(level)).await;
+
+    // The end of the program ends it too.
+    bob.command(Command::Play(Source::Program(1)));
+    until(&owner, "plays once more", |s| s.player.is_some()).await;
+    until_level(&audio[0], "music once more", LOUD).await;
+    audio[1].end_programs();
+    until(&owner, "the program ended", |s| s.player.is_none()).await;
+    bob.command(Command::Play(Source::Program(1)));
+    until(&bob, "nothing to play", |s| {
+        s.problem
+            .as_ref()
+            .is_some_and(|p| p.value == Problem::NoSource)
+    })
+    .await;
+    until(&owner, "stays free", |s| s.player.is_none()).await;
 }

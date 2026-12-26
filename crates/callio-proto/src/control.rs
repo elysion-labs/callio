@@ -201,6 +201,20 @@ pub enum ClientMessage {
         /// Which one, as in [`PlayEffect`](Self::PlayEffect).
         emoji: u8,
     },
+    // Only for servers that sent [`Notice::PassesMusic`].
+    /// Asks to be told who plays something to the room, by [`ServerMessage::Playing`].
+    ListenTogether {
+        /// Whether to send what is played, too.
+        hear: bool,
+    },
+    /// Begins to play something to everyone in the room. One at a time may. Everyone is
+    /// told by [`ServerMessage::Playing`].
+    StartPlaying,
+    /// Ends what this client plays, or, for managers, what someone else plays.
+    StopPlaying {
+        /// Who plays, so that the next one is not stopped by mistake.
+        sender: u32,
+    },
 }
 
 /// A message from the server.
@@ -260,6 +274,9 @@ pub enum ServerMessage {
     PasswordChanged,
     /// The invites that still work, the newest first.
     Invites(Vec<OpenInvite>),
+    /// Who plays something to this client's room, by sender. Only for those who sent
+    /// [`ClientMessage::ListenTogether`].
+    Playing(Option<u32>),
 }
 
 /// What the server tells a client that signed in, each on a stream of its own that only
@@ -285,6 +302,8 @@ pub enum Notice {
         /// accounts, which leaves it unused.
         room: Option<u32>,
     },
+    /// This server knows [`ClientMessage::ListenTogether`] and what follows it.
+    PassesMusic,
 }
 
 /// A request on a stream of its own, answered by one [`FileReply`].
@@ -348,6 +367,8 @@ pub enum ErrorCode {
     InvalidImage,
     /// The server could not store it.
     Internal,
+    /// Someone else plays something to the room.
+    AlreadyPlaying,
 }
 
 /// What a server tells before signing in.

@@ -13,6 +13,7 @@ ndarray.workspace = true
 neteq.workspace = true
 nnnoiseless.workspace = true
 opus.workspace = true
+realfft.workspace = true
 sonora.workspace = true
 thiserror.workspace = true
 
