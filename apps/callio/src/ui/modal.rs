@@ -11,6 +11,29 @@ use super::{Edge, bare_button, close, drawer::drawer, motion, title_bar::drag_st
 /// beside it was then meant for it.
 const SETTLING: Duration = Duration::from_millis(500);
 
+/// The label of the list of choices that is open in a dialog. Phones tell only the dialog
+/// about back, which has to close the list first.
+#[derive(Clone, Copy)]
+pub(super) struct OpenList(pub(super) Signal<Option<&'static str>>);
+
+impl OpenList {
+    /// For the lists in the dialog that is being made.
+    pub(super) fn provide() -> Self {
+        let list = Self(signal(None));
+        provide_context(list);
+        list
+    }
+
+    /// Back or Escape: closes the open list, or else the dialog.
+    pub(super) fn cancel(self, close: impl Fn()) {
+        if self.0.get_untracked().is_some() {
+            self.0.set(None);
+        } else {
+            close();
+        }
+    }
+}
+
 /// Content over the page: a card in the middle on the desktops, a panel at the
 /// bottom on phones. `content` is made again each time it opens. `above` shows over it.
 pub(crate) fn modal<E: IntoElement, A: IntoElement>(
@@ -22,13 +45,17 @@ pub(crate) fn modal<E: IntoElement, A: IntoElement>(
 ) -> AnyElement {
     if is_desktop() {
         return when(open, move || {
+            let list = OpenList::provide();
             let resized = stored(None::<(f32, Instant)>);
             let settled =
                 move || resized.with(|last| last.is_none_or(|(_, at)| at.elapsed() >= SETTLING));
             dialog()
                 .animation(ModalAnimation::Fade)
                 .label(label())
-                .on_cancel(on_close)
+                .on_cancel(move || list.cancel(on_close))
+                // The app closes it. The system would also close it where back only leaves for the
+                // dialog before, and then the app would show the rest in a window that is gone.
+                .close_on_escape(false)
                 .flex_1()
                 .child(
                     view()

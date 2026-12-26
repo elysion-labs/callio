@@ -4,7 +4,7 @@ use nsh_core::prelude::*;
 
 use super::tokens::Corners;
 
-use super::{Feel, Icon, feel, icon, motion, tokens};
+use super::{Feel, Icon, feel, icon, modal::OpenList, motion, tokens};
 
 /// The value of the entry that follows the system.
 const SYSTEM: &str = "";
@@ -55,6 +55,13 @@ pub(crate) fn select_field(
     on_change: impl Fn(String) + 'static,
 ) -> impl IntoElement {
     let animated = !reduce_motion();
+    let OpenList(list) = use_context().unwrap_or_else(|| OpenList(signal(None)));
+    let is_open = move || list.get() == Some(label);
+    cleanup(move || {
+        if untracked(is_open) {
+            list.set(None);
+        }
+    });
     view()
         .gap_1p5()
         .child(icon::label(shape, label))
@@ -71,10 +78,14 @@ pub(crate) fn select_field(
                         feel(Feel::Switch);
                     }
                 })
-                .on_open_change(|event: &SelectEvent| {
-                    if matches!(event, SelectEvent::OpenChange(true, _)) {
+                .open(move || Some(is_open()))
+                .on_open_change(move |event: &SelectEvent| match event {
+                    SelectEvent::OpenChange(true, _) => {
                         feel(Feel::Switch);
+                        list.set(Some(label));
                     }
+                    SelectEvent::OpenChange(false, _) if untracked(is_open) => list.set(None),
+                    _ => {}
                 })
                 .accessibility_label(label)
                 .offset(px(4.0))

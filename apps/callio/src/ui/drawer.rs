@@ -6,7 +6,7 @@ use std::time::Duration;
 use nsh_base::dialog;
 use nsh_core::prelude::*;
 
-use super::{Feel, feel, felt, motion, tokens};
+use super::{Feel, feel, felt, modal::OpenList, motion, tokens};
 
 /// A release this far down, as a share of the height, closes the drawer.
 const CLOSE_SHARE: f32 = 0.3;
@@ -152,6 +152,7 @@ pub(super) fn drawer<E: IntoElement, A: IntoElement>(
         }
     };
     when(drawer.shown, move || {
+        let list = OpenList::provide();
         // It moves on the system's side, without a turn of the app per frame.
         let dragged = drawer
             .drag
@@ -204,7 +205,10 @@ pub(super) fn drawer<E: IntoElement, A: IntoElement>(
             .optional_label(move || Some(label().into()))
             .status_bar_translucent(true)
             .animation(ModalAnimation::None)
-            .on_cancel(close)
+            .on_cancel(move || list.cancel(close))
+            // The app closes it. The system would also close it where back only leaves for the
+            // dialog before, and then the app would show the rest in a window that is gone.
+            .close_on_escape(false)
             .child(backdrop)
             .child(panel)
             // The panel is an overlay, so what shows over it has to be a later one.

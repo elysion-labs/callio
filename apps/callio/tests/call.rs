@@ -831,6 +831,107 @@ fn a_phone_opens_and_closes_the_drawer() {
     app.wait_for("text:大厅").unwrap();
 }
 
+/// Dialogs over each other: what to press for each, and what only it shows.
+type Dialogs = &'static [(&'static [&'static str], &'static str)];
+
+const OVER_THE_ROOMS: &[Dialogs] = &[
+    &[
+        (&["label:设置", "text:版本"], "text:应用版本"),
+        (&["label:更新日志"], "text:当前版本"),
+    ],
+    &[
+        (&["label:设置", "text:账号"], "label:修改密码"),
+        (&["label:修改密码"], "label:当前密码"),
+    ],
+    &[
+        (&["label:设置"], "label:退出登录"),
+        (&["label:退出登录"], "role:button[取消]"),
+    ],
+    &[
+        (&["label:成员和邀请"], "text:全部成员"),
+        (&["label:/小红，成员/"], "label:移除账号"),
+        (&["label:重置密码"], "role:button[取消]"),
+    ],
+    &[
+        (&["label:成员和邀请"], "text:全部成员"),
+        (&["label:/小红，成员/"], "label:重置密码"),
+        (&["label:移除账号"], "role:button[取消]"),
+    ],
+    &[
+        (&["label:成员和邀请"], "text:全部成员"),
+        (&["role:button[邀请朋友]"], "text:/^callio:/"),
+    ],
+    &[(&["text:添加房间"], "label:房间名")],
+];
+
+const OVER_A_ROOM: &[Dialogs] = &[
+    &[
+        (&["label:房间设置"], "label:房间名"),
+        (&["role:button[删除房间]"], "text:/^删除“/"),
+    ],
+    &[
+        (&["text:小红"], "text:丢包"),
+        (&["role:button[移出房间]"], "role:button[取消]"),
+    ],
+    &[(&["label:音效"], "text:掌声")],
+    &[(&["label:表情"], "label:爱心")],
+    &[(&["label:设置", "text:设备"], "label:扬声器")],
+];
+
+/// Back leaves one dialog at a time, and what opens after it still does. The system must
+/// not close the dialog by itself: the app would go on to count it as open.
+fn goes_back_through(app: &mut Headless, all: &[Dialogs]) {
+    for dialogs in all {
+        for (presses, shows) in *dialogs {
+            for press in *presses {
+                app.wait_for_within(press, WAIT).unwrap();
+                app.press(press).unwrap();
+            }
+            app.wait_for_within(shows, WAIT).unwrap();
+        }
+        for (at, (_, shows)) in dialogs.iter().enumerate().rev() {
+            app.back().unwrap();
+            app.wait_for_gone(shows, WAIT).unwrap();
+            if let Some((_, before)) = at.checked_sub(1).map(|at| dialogs[at]) {
+                app.wait_for(before).unwrap();
+            }
+        }
+    }
+}
+
+fn goes_back_everywhere(server: &TestServer, start: fn(Vec<(String, String)>) -> Headless) {
+    let token = server.register("小明", &server.setup_code);
+    let friend = server.friend("小红", "", 0.0);
+    friend.command(Command::Join(1));
+    let mut app = start(server.signed_in(token));
+    app.wait_for_within("text:1 / 32", WAIT).unwrap();
+    goes_back_through(&mut app, OVER_THE_ROOMS);
+    app.press("text:大厅").unwrap();
+    app.wait_for_within("text:小红", WAIT).unwrap();
+    goes_back_through(&mut app, OVER_A_ROOM);
+
+    // An open list goes before its dialog.
+    app.press("label:设置").unwrap();
+    app.press("label:扬声器").unwrap();
+    app.wait_for("text:headset").unwrap();
+    app.back().unwrap();
+    app.wait_for_gone("text:headset", WAIT).unwrap();
+    app.wait_for("label:扬声器").unwrap();
+    app.back().unwrap();
+    app.wait_for_gone("label:扬声器", WAIT).unwrap();
+    app.wait_for("text:小红").unwrap();
+}
+
+#[test]
+fn back_on_a_phone_leaves_the_other_drawers_working() {
+    goes_back_everywhere(&TestServer::start(), start_on_a_phone);
+}
+
+#[test]
+fn escape_leaves_the_other_dialogs_working() {
+    goes_back_everywhere(&TestServer::start(), start);
+}
+
 #[test]
 fn a_card_shows_only_who_is_there() {
     let server = TestServer::start();
