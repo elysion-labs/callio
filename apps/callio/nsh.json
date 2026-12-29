@@ -1,8 +1,8 @@
 {
   "name": "Callio",
   "id": "dev.elysionlabs.callio",
-  "version": "0.1.2",
-  "build": 6,
+  "version": "0.1.3",
+  "build": 7,
   "appearance": "dark",
   "singleInstance": true,
   "updater": {
