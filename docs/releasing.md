@@ -1,16 +1,17 @@
 # 发布新版本
 
-和前端项目用 Changesets 一样：改动带着说明进 main，机器人维护一个发布 PR，**合并它才发版**。
+和前端项目用 Changesets 一样：改动带着说明进 main 攒着，想发版时手动生成发布 PR，**合并它才发版**。
 
 1. 改动里带一个说明文件，写法见 [`.changeset/README.md`](../.changeset/README.md)。
-2. 推到 main 后，`release.yml` 跑测试，并创建或更新名为 `chore(release): v版本号` 的 PR。里面是新版本号和合并好的 `CHANGELOG.md`。
-3. 合并这个 PR。GitHub 重新跑测试，打包并签名 Windows 和 Android，然后发布 Release。已安装的应用在启动时和每 6 小时检查一次，会提示有新版本。
+2. 推到 main 后，`release.yml` 只跑测试，不建 PR。
+3. 想发版时，在 GitHub 的 **Actions › Release** 点 **Run workflow**，分支选 `main`。它创建或更新名为 `chore(release): v版本号` 的 PR，里面是新版本号和合并好的 `CHANGELOG.md`。
+4. 合并这个 PR。GitHub 重新跑测试，打包并签名 Windows 和 Android，然后发布 Release。已安装的应用在启动时和每 6 小时检查一次，会提示有新版本。
 
 中途失败时修好后重新运行，或者再推一次 main：只要这个版本还没有标签，就会接着发。
 
 发布页的配图放在 `docs/assets/releases/版本号/`，文件名和更新日志里的分组标题相同，比如 `声音.webp`，会按顺序显示，文字收进“全部更新内容”。没有配图时直接显示文字。图片用 `docs/assets/source/features.py` 生成。应用里只显示文字。
 
-更新日志要改就改 main 上的说明文件，发布 PR 会跟着更新。直接改 PR 的话，下次推 main 会被覆盖。
+发布 PR 不会跟着 main 自动更新。建好以后 main 又有新改动，或者要改更新日志（改 main 上的说明文件），就在合并前再运行一次第 3 步。直接改 PR 的话，下次运行会被覆盖。
 
 ## 第一次使用前
 

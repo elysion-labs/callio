@@ -138,7 +138,7 @@ ${illustrated(tag)}
 function pull() {
   return `合并后会自动测试、打包、签名并发布 **v${version}**，已安装的应用会收到更新提示。不合并就不会发布。
 
-main 有新的更新说明时，这里会自动更新。要改内容，请改 main 上的 \`.changeset/*.md\`。
+这里不会自动更新。main 有新的更新说明时，请在合并前重新运行 Actions › Release。要改内容，请改 main 上的 \`.changeset/*.md\`。
 
 ${illustrated("main")}`;
 }
