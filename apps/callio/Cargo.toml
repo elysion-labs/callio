@@ -11,6 +11,7 @@ publish = false
 base64 = "0.23"
 callio-audio-device = { path = "../../crates/callio-audio-device" }
 callio-client = { path = "../../crates/callio-client" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 env_logger = "0.11"
 fastrand = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
@@ -26,16 +27,16 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk-context = "0.1"
-nsh-platform-android = { version = "0.11.0", default-features = false, features = ["svg"] }
+nsh-platform-android = { version = "0.11.0", default-features = false, features = ["shader", "svg"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "0.11.0", default-features = false, features = ["svg", "net"] }
+nsh-platform-linux = { version = "0.11.0", default-features = false, features = ["shader", "svg", "net"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "0.11.0", default-features = false, features = ["svg"] }
+nsh-platform-macos = { version = "0.11.0", default-features = false, features = ["shader", "svg"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { version = "0.11.0", default-features = false, features = ["svg", "net"] }
+nsh-platform-windows = { version = "0.11.0", default-features = false, features = ["shader", "svg", "net"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_System_Diagnostics_ToolHelp",

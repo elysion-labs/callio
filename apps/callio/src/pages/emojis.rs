@@ -6,8 +6,9 @@ use callio_client::Emoji;
 use nsh_core::{PointerEvents, prelude::*};
 
 use crate::{
+    new_year,
     session::{Session, Shelf},
-    ui::{self, motion},
+    ui::{self, Art, motion},
 };
 
 /// Marks a drag of the emoji that the user holds.
@@ -59,15 +60,24 @@ pub(crate) fn name(emoji: Emoji) -> &'static str {
         Emoji::KissMark => "亲亲",
         Emoji::Money => "撒钱",
         Emoji::Firecracker => "鞭炮",
+        Emoji::Sheep => "小羊冲撞",
+        Emoji::CatPaw => "猫爪",
+        Emoji::Fish => "咸鱼",
+        Emoji::Duck => "小黄鸭",
+        Emoji::Bubble => "泡泡",
+        Emoji::Corgi => "小柯基",
     }
 }
 
 /// Between two emoji, which lie flat.
 const GAP: f32 = 2.0;
+const COLUMNS: usize = 7;
 /// Both kinds are as tall, so that nothing moves when the other one shows.
 const BOARD: f32 = 210.0;
 /// How far the other kind comes from the side of its tab.
 const WAY: f32 = 32.0;
+/// Shows the new year again, here only.
+const AGAIN: &str = "新年";
 
 /// It closes with the choice, so that nothing covers the avatars where the emoji go.
 pub(super) fn emojis(session: Session) -> AnyElement {
@@ -75,16 +85,24 @@ pub(super) fn emojis(session: Session) -> AnyElement {
     let shown = Cell::new(None);
     let board = dynamic(move || {
         let now = shelf();
-        let board = rows(now, move |emoji| option(session, emoji).into_element());
+        let again = || {
+            let again = move || session.celebrate_again();
+            ui::tray_emoji(Art::SheepParty, AGAIN, || false, again).into_element()
+        };
+        let cell = move |emoji| option(session, emoji).into_element();
+        let board = rows(now, cell, again);
         let before = shown.replace(Some(now)).filter(|&before| before != now);
         // The dialog brings the first one.
         let Some(before) = before.filter(|_| !reduce_motion()) else {
             return view().child(board);
         };
         let way = if now == Shelf::Throw { WAY } else { -WAY };
-        let leaving = rows(before, |emoji| {
-            ui::tray_emoji_still(emoji, name(emoji), emoji.hits()).into_element()
-        });
+        let still = |drawing| ui::tray_emoji_still(drawing).into_element();
+        let leaving = rows(
+            before,
+            |emoji| still(Art::Emoji(emoji)),
+            || still(Art::SheepParty),
+        );
         let leaving = leaving
             .absolute()
             .top_0()
@@ -111,13 +129,12 @@ pub(super) fn emojis(session: Session) -> AnyElement {
         .into_element()
 }
 
-/// Those that hit have their names, and are taken in hand. The others go up from the
+/// Those that hit are taken in hand. The others go up from the
 /// user's own avatar.
 fn option(session: Session, emoji: Emoji) -> impl IntoElement {
     ui::tray_emoji(
-        emoji,
+        Art::Emoji(emoji),
         name(emoji),
-        emoji.hits(),
         move || session.in_hand() == Some(emoji),
         move || {
             if emoji.hits() {
@@ -129,16 +146,19 @@ fn option(session: Session, emoji: Emoji) -> impl IntoElement {
     )
 }
 
-fn rows(shelf: Shelf, cell: impl Fn(Emoji) -> AnyElement) -> View {
-    let (hits, columns) = match shelf {
-        Shelf::Show => (false, 7),
-        Shelf::Throw => (true, 5),
-    };
+/// `again` stands behind those that hit, in its year.
+fn rows(shelf: Shelf, cell: impl Fn(Emoji) -> AnyElement, again: impl Fn() -> AnyElement) -> View {
+    let hits = shelf == Shelf::Throw;
     let emojis = Emoji::ALL.into_iter().filter(|emoji| emoji.hits() == hits);
-    let emojis: Vec<_> = emojis.collect();
-    let rows = emojis.chunks(columns).map(|row| {
-        let cells = row.iter().map(|&emoji| cell(emoji));
-        view().flex_row().flex_1().gap(px(GAP)).children(cells)
-    });
+    let again = (hits && new_year::is_on()).then(again);
+    let mut cells: Vec<_> = emojis.map(cell).chain(again).collect();
+    let mut rows = Vec::new();
+    while !cells.is_empty() {
+        let row_cells: Vec<_> = cells.drain(..COLUMNS.min(cells.len())).collect();
+        // A short last row keeps the columns.
+        let rest = (row_cells.len()..COLUMNS).map(|_| view().flex_1());
+        let row = view().flex_row().flex_1().gap(px(GAP));
+        rows.push(row.children(row_cells).children(rest));
+    }
     view().h(px(BOARD)).gap(px(GAP)).children(rows)
 }

@@ -10,6 +10,8 @@ use crate::{
 
 /// When it hits, in seconds.
 const HIT: f32 = 0.65;
+/// How long someone is in the bubble, in seconds.
+const BURST: f32 = 1.5;
 
 /// The whole sound in mono. Empty for an emoji that hits without one.
 pub(crate) fn samples(emoji: Emoji) -> Vec<f32> {
@@ -100,6 +102,42 @@ pub(crate) fn samples(emoji: Emoji) -> Vec<f32> {
             }
             clip = clip.in_hall(0.6, 0.25);
         }
+        Emoji::Sheep => {
+            thud(&mut clip, HIT, 95.0, 1.0);
+            bonk(&mut clip, HIT, 300.0);
+            baa(&mut clip, random, HIT + 0.22, 0.85, 400.0, 1.3);
+        }
+        Emoji::CatPaw => {
+            for at in [0.0, 0.22, 0.44] {
+                thud(&mut clip, HIT + at, 210.0, 0.6);
+                bubble(&mut clip, HIT + at + 0.02, 520.0, 0.35);
+            }
+            meow(&mut clip, HIT + 0.62, 1.1);
+        }
+        Emoji::Fish => {
+            for (at, loudness) in [(0.0, 1.0), (0.2, 0.8), (0.4, 0.9), (0.6, 1.0)] {
+                clap(&mut clip, random, HIT + at, 780.0, loudness);
+                bubble(&mut clip, HIT + at + 0.01, 180.0, 0.5);
+            }
+        }
+        Emoji::Duck => {
+            for (at, loudness) in [(0.0, 1.0), (0.42, 0.8), (0.74, 0.6)] {
+                squeak(&mut clip, HIT + at, loudness);
+            }
+        }
+        Emoji::Bubble => {
+            bubble(&mut clip, HIT, 260.0, 0.8);
+            bubble(&mut clip, HIT + 0.12, 390.0, 0.5);
+            crack(&mut clip, random, HIT + BURST, 0.7);
+            bubble(&mut clip, HIT + BURST, 900.0, 0.9);
+        }
+        Emoji::Corgi => {
+            for (at, pitch) in [(0.0, 190.0), (0.26, 220.0)] {
+                boing(&mut clip, HIT + at, pitch);
+            }
+            bark(&mut clip, random, HIT + 0.55, 1.2);
+            bark(&mut clip, random, HIT + 0.8, 1.2);
+        }
         _ => {}
     }
     clip.finished()
@@ -142,7 +180,7 @@ fn falling(clip: &mut Clip) {
     });
 }
 
-fn blast(clip: &mut Clip, random: &mut Rng, at: f32, loudness: f32, time: f32) {
+pub(crate) fn blast(clip: &mut Clip, random: &mut Rng, at: f32, loudness: f32, time: f32) {
     let (mut fire, mut ground) = (Filter::default(), Wave::default());
     clip.add(at, 4.0 * time, |t| {
         let pitch = 140.0 + 3_800.0 * fading(t, 0.25 * time);
@@ -205,7 +243,7 @@ fn clap(clip: &mut Clip, random: &mut Rng, at: f32, pitch: f32, loudness: f32) {
     });
 }
 
-fn thud(clip: &mut Clip, at: f32, pitch: f32, loudness: f32) {
+pub(crate) fn thud(clip: &mut Clip, at: f32, pitch: f32, loudness: f32) {
     let mut wave = Wave::default();
     clip.add(at, 0.3, |t| {
         let pitch = pitch * (0.7 + 0.8 * fading(t, 0.02));
@@ -228,7 +266,7 @@ fn bonk(clip: &mut Clip, at: f32, pitch: f32) {
     });
 }
 
-fn crackle(clip: &mut Clip, random: &mut Rng, at: f32, length: f32) {
+pub(crate) fn crackle(clip: &mut Clip, random: &mut Rng, at: f32, length: f32) {
     for _ in 0..34 {
         let at = at + between(random, 0.0, length);
         let loudness = between(random, 0.3, 1.0);
@@ -239,12 +277,89 @@ fn crackle(clip: &mut Clip, random: &mut Rng, at: f32, length: f32) {
     }
 }
 
-fn chime(clip: &mut Clip, at: f32, pitch: f32, loudness: f32, time: f32) {
+pub(crate) fn chime(clip: &mut Clip, at: f32, pitch: f32, loudness: f32, time: f32) {
     let (mut ring, mut top) = (Wave::default(), Wave::default());
     clip.add(at, 5.0 * time, |t| {
         let ring = ring.sine(pitch) * fading(t, time);
         let top = top.sine(pitch * 2.76) * fading(t, 0.3 * time);
         loudness * (t / 0.002).min(1.0) * (ring + 0.3 * top)
+    });
+}
+
+/// A sheep. `pitch` is lower for larger ones.
+pub(crate) fn baa(
+    clip: &mut Clip,
+    random: &mut Rng,
+    at: f32,
+    length: f32,
+    pitch: f32,
+    loudness: f32,
+) {
+    let mut throat = Wave::default();
+    let mut mouth = [(); 3].map(|()| Filter::default());
+    let mut lips = Filter::default();
+    clip.add(at, length, |t| {
+        let share = t / length;
+        // The lips open, and then the voice bleats.
+        let open = (t / 0.13).min(1.0);
+        let bleat = (std::f32::consts::TAU * 8.5 * t).sin() * open;
+        let pitch = pitch * (1.0 + 0.1 * (3.0 * share).min(1.0) - 0.2 * share + 0.045 * bleat);
+        let reed = (2.0 * throat.saw(pitch)).tanh() + 0.07 * noise(random);
+        let voice = 1.2 * mouth[0].around(reed, 500.0 + 330.0 * open, 4.0)
+            + 1.0 * mouth[1].around(reed, 1_300.0 + 500.0 * open, 6.0)
+            + 0.5 * mouth[2].around(reed, 2_700.0, 6.0);
+        let shut = lips.below(reed, 420.0);
+        let voice = open * voice + 0.7 * (1.0 - open) * shut;
+        loudness * voice * (1.0 + 0.45 * bleat) * held(t, length, 0.03, 0.22)
+    });
+}
+
+fn meow(clip: &mut Clip, at: f32, loudness: f32) {
+    const LENGTH: f32 = 0.55;
+    let mut throat = Wave::default();
+    let mut mouth = [(); 2].map(|()| Filter::default());
+    clip.add(at, LENGTH, |t| {
+        let share = t / LENGTH;
+        let open = (std::f32::consts::PI * share.powf(0.8)).sin();
+        let reed = (1.6 * throat.saw(560.0 + 330.0 * open - 90.0 * share)).tanh();
+        let voice = mouth[0].around(reed, 700.0 + 700.0 * open, 3.0)
+            + 0.7 * mouth[1].around(reed, 2_500.0 - 700.0 * share, 5.0);
+        loudness * voice * held(t, LENGTH, 0.06, 0.18)
+    });
+}
+
+fn bark(clip: &mut Clip, random: &mut Rng, at: f32, loudness: f32) {
+    let mut throat = Wave::default();
+    let mut mouth = [(); 2].map(|()| Filter::default());
+    clip.add(at, 0.17, |t| {
+        let reed = (3.0 * throat.saw(300.0 + 420.0 * fading(t, 0.05))).tanh();
+        let reed = reed + 0.35 * noise(random);
+        let voice = mouth[0].around(reed, 850.0, 2.5) + 0.7 * mouth[1].around(reed, 1_700.0, 4.0);
+        loudness * voice * held(t, 0.17, 0.008, 0.09)
+    });
+}
+
+/// A rubber toy is pressed and lets go.
+fn squeak(clip: &mut Clip, at: f32, loudness: f32) {
+    for (at, length, from, to) in [
+        (at, 0.13, 900.0, 1_500.0),
+        (at + 0.16, 0.07, 1_250.0, 820.0),
+    ] {
+        let (mut reed, mut rubber) = (Wave::default(), Filter::default());
+        clip.add(at, length, |t| {
+            let reed = reed.square(from + (to - from) * t / length);
+            loudness * rubber.around(reed, 1_900.0, 1.5) * held(t, length, 0.008, 0.03)
+        });
+    }
+}
+
+/// Something soft and round bounces off.
+fn boing(clip: &mut Clip, at: f32, pitch: f32) {
+    let mut wave = Wave::default();
+    clip.add(at, 0.32, |t| {
+        let wobble = (std::f32::consts::TAU * 17.0 * t).sin() * fading(t, 0.12);
+        let pitch = pitch * (1.0 + 1.3 * t + 0.22 * wobble);
+        (t / 0.002).min(1.0) * fading(t, 0.1) * wave.sine(pitch)
     });
 }
 

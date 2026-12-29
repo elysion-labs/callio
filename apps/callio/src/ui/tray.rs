@@ -1,16 +1,16 @@
 //! Things to choose from. They lie flat in one groove, so that they do not look like the
 //! keys that do something, and only the chosen one stands out.
 
-use callio_client::Emoji;
 use nsh_base::{ButtonElement, theme};
 use nsh_core::{Checked, prelude::*};
 
 use super::tokens::Corners;
 
-use super::{art::emoji as emoji_drawing, felt, motion, tip::tip, tokens};
+use super::{Art, art, felt, motion, tip::tip, tokens};
 
 const PADDING: f32 = 6.0;
 const CORNERS: f32 = 16.0;
+const EMOJI: f32 = 32.0;
 
 /// The groove. It shrinks to the room it gets, and what is in it scrolls.
 pub(crate) fn tray(content: View) -> View {
@@ -80,42 +80,26 @@ pub(crate) fn tray_option(
 /// An emoji in a [`tray`], which fills its share of the row. A `held` one waits for whom
 /// it is thrown at.
 pub(crate) fn tray_emoji(
-    emoji: Emoji,
+    drawing: Art,
     name: &'static str,
-    shows_name: bool,
     held: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
-    option(emoji_face(emoji, name, shows_name), held, on_press)
+    option(art(drawing, EMOJI), held, on_press)
         .flex_1()
         .justify_center()
         .accessibility_label(name)
-        .when(is_desktop() && !shows_name, |b| b.tooltip(tip(name)))
+        .when(is_desktop(), |b| b.tooltip(tip(name)))
 }
 
 /// What a [`tray_emoji`] shows, where nothing can be pressed.
-pub(crate) fn tray_emoji_still(emoji: Emoji, name: &'static str, shows_name: bool) -> View {
+pub(crate) fn tray_emoji_still(drawing: Art) -> View {
     view()
         .flex_1()
         .min_w(px(0.0))
         .items_center()
         .justify_center()
-        .child(emoji_face(emoji, name, shows_name))
-}
-
-fn emoji_face(emoji: Emoji, name: &'static str, shows_name: bool) -> View {
-    view()
-        .items_center()
-        .gap_1()
-        .child(emoji_drawing(emoji, 32.0))
-        .when(shows_name, |v| {
-            v.child(
-                text(name)
-                    .text_xs()
-                    .number_of_lines(1)
-                    .text_color(tokens::muted),
-            )
-        })
+        .child(art(drawing, EMOJI))
 }
 
 /// Lies flat until it is `chosen`.

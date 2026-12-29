@@ -16,15 +16,19 @@ use super::tokens;
 pub(crate) enum Art {
     Emoji(Emoji),
     Blast,
+    CorgiBack,
     CreamDrop,
     CreamSplat,
     EggSplat,
     Hand,
     Impact,
+    PawPrint,
     PinkHeart,
     PooDrop,
     PooSplat,
     Scorch,
+    SheepLarge,
+    SheepParty,
     Shell,
     SnowSplat,
     Sparkles,
@@ -33,6 +37,7 @@ pub(crate) enum Art {
     TomatoSplat,
     WaterDrop,
     WaterSplat,
+    Wool,
 }
 
 macro_rules! drawing {
@@ -50,15 +55,19 @@ impl Art {
         match self {
             Self::Emoji(emoji) => file(emoji),
             Self::Blast => drawing!("blast"),
+            Self::CorgiBack => drawing!("corgi-back"),
             Self::CreamDrop => drawing!("cream-drop"),
             Self::CreamSplat => drawing!("cream-splat"),
             Self::EggSplat => drawing!("egg-splat"),
             Self::Hand => drawing!("hand"),
             Self::Impact => drawing!("impact"),
+            Self::PawPrint => drawing!("paw-print"),
             Self::PinkHeart => drawing!("pink-heart"),
             Self::PooDrop => drawing!("poo-drop"),
             Self::PooSplat => drawing!("poo-splat"),
             Self::Scorch => drawing!("scorch"),
+            Self::SheepLarge => drawing!("sheep-large"),
+            Self::SheepParty => drawing!("sheep-party"),
             Self::Shell => drawing!("shell"),
             Self::SnowSplat => drawing!("snow-splat"),
             Self::Sparkles => drawing!("sparkles"),
@@ -67,6 +76,7 @@ impl Art {
             Self::TomatoSplat => drawing!("tomato-splat"),
             Self::WaterDrop => drawing!("water-drop"),
             Self::WaterSplat => drawing!("water-splat"),
+            Self::Wool => drawing!("wool"),
         }
     }
 
@@ -132,6 +142,12 @@ fn file(emoji: Emoji) -> (&'static str, &'static [u8]) {
         Emoji::Money => drawing!("money"),
         Emoji::Firecracker => drawing!("firecracker"),
         Emoji::Snow => drawing!("snowball"),
+        Emoji::Sheep => drawing!("sheep"),
+        Emoji::CatPaw => drawing!("cat-paw"),
+        Emoji::Fish => drawing!("fish"),
+        Emoji::Duck => drawing!("duck"),
+        Emoji::Bubble => drawing!("bubble"),
+        Emoji::Corgi => drawing!("corgi"),
     }
 }
 
@@ -179,15 +195,19 @@ mod tests {
     fn every_effect_is_a_picture() {
         for art in [
             Art::Blast,
+            Art::CorgiBack,
             Art::CreamDrop,
             Art::CreamSplat,
             Art::EggSplat,
             Art::Hand,
             Art::Impact,
+            Art::PawPrint,
             Art::PinkHeart,
             Art::PooDrop,
             Art::PooSplat,
             Art::Scorch,
+            Art::SheepLarge,
+            Art::SheepParty,
             Art::Shell,
             Art::SnowSplat,
             Art::Sparkles,
@@ -196,6 +216,7 @@ mod tests {
             Art::TomatoSplat,
             Art::WaterDrop,
             Art::WaterSplat,
+            Art::Wool,
         ] {
             let (name, bytes) = art.file();
             assert!(image::load_from_memory(bytes).is_ok(), "{name}");

@@ -70,6 +70,7 @@ pub(super) fn stain(emoji: Emoji) -> Option<(Art, f32)> {
         Emoji::Pie => (Art::CreamSplat, 82.0),
         Emoji::Splash => (Art::WaterSplat, 92.0),
         Emoji::Snow => (Art::SnowSplat, 78.0),
+        Emoji::CatPaw => (Art::PawPrint, 46.0),
         Emoji::KissMark => (Art::Emoji(emoji), 38.0),
         _ => return None,
     })

@@ -228,6 +228,27 @@ fn stars(at: Place, delay: f32) -> Vec<Actor> {
     stars.collect()
 }
 
+/// Someone runs along the ground, faster and faster, and hops `hops` times. It looks to
+/// the right, or to the left if `side` is -1.
+fn run(art: Art, size: f32, from: Place, to: Place, side: f32, hops: f32) -> Actor {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    // Takes a small step back first.
+    let way = |t: f32| t * t * (1.35 * t - 0.35);
+    Actor::new(art, size, from, 0.0, HIT)
+        .fading(0.97)
+        .along(
+            move |t| dx * way(t),
+            move |t| dy * way(t) - 13.0 * (hops * PI * t).sin().abs(),
+        )
+        .moving(MotionChannel::ScaleX, move |_| side)
+        .moving(MotionChannel::Rotate, move |t| {
+            side * 9.0 * (2.0 * hops * PI * t).sin()
+        })
+}
+
+/// How far a second actor begins before the first one is gone, so that neither blinks.
+const OVERLAP: f32 = 40.0;
+
 fn throw(rng: &mut Rng, emoji: Emoji, from: Place, to: Place) -> Vec<Actor> {
     let art = Art::Emoji(emoji);
     let flying = |spin| flight(art, from, to, spin, HIT);
@@ -373,6 +394,136 @@ fn throw(rng: &mut Rng, emoji: Emoji, from: Place, to: Place) -> Vec<Actor> {
                 let delay = HIT + 75.0 * f32::from(bang);
                 actors.push(flash(Art::Impact, size, at, delay, 280.0));
             }
+        }
+        Emoji::Sheep => {
+            let side = if to.0 < from.0 { -1.0 } else { 1.0 };
+            // Its horns touch the avatar.
+            let there = (to.0 - side * 46.0, to.1 + 4.0);
+            actors.push(run(art, 84.0, from, there, side, 3.0));
+            let thrown_back = Actor::new(art, 84.0, there, HIT - OVERLAP, 1_300.0)
+                .along(
+                    move |t| -side * 34.0 * (2.0 - t) * t,
+                    |t| {
+                        let hop = (t / 0.35).min(1.0);
+                        -26.0 * (PI * hop).sin()
+                    },
+                )
+                .moving(MotionChannel::ScaleX, move |_| side)
+                .moving(MotionChannel::Rotate, move |t| {
+                    -side * 16.0 * (PI * (t / 0.35).min(1.0)).sin()
+                });
+            actors.push(thrown_back);
+            let touch = (to.0 - side * 14.0, to.1);
+            actors.push(flash(Art::Impact, 112.0, touch, HIT, 420.0));
+            actors.extend(spray(rng, Art::Wool, 10, (10.0, 24.0), 78.0, touch));
+            actors.extend(stars(to, HIT + 220.0));
+        }
+        Emoji::CatPaw => {
+            let over = (to.0, to.1 - 46.0);
+            actors.push(flight(art, from, over, 0.0, HIT - 90.0));
+            let patting = Actor::new(art, 74.0, over, HIT - 90.0 - OVERLAP, 960.0).moving(
+                MotionChannel::TranslateY,
+                |t| {
+                    // Down as each pat is heard, 220 ms apart.
+                    let since = (960.0 * t - 90.0 - OVERLAP) / 220.0;
+                    if since < 2.5 {
+                        34.0 * (PI * since).cos().abs() - 6.0
+                    } else {
+                        -6.0 - 24.0 * (since - 2.5)
+                    }
+                },
+            );
+            actors.push(patting);
+        }
+        Emoji::Fish => {
+            actors.push(flight(art, from, to, 360.0, HIT));
+            // Past the face each time it is heard, 200 ms apart.
+            let swing = |t: f32| (PI * (1_000.0 * t - OVERLAP).max(0.0) / 200.0).sin();
+            let slapping = Actor::new(art, 70.0, to, HIT - OVERLAP, 1_000.0)
+                .fading(0.8)
+                .along(move |t| 38.0 * swing(t), move |t| -8.0 * swing(t).abs())
+                .moving(MotionChannel::Rotate, move |t| 40.0 * swing(t));
+            actors.push(slapping);
+            actors.extend(spray(rng, Art::WaterDrop, 9, (8.0, 16.0), 70.0, to));
+            actors.extend(stars(to, HIT + 650.0));
+        }
+        Emoji::Duck => {
+            const TIME: f32 = 1_440.0;
+            let side = if to.0 < from.0 { -1.0 } else { 1.0 };
+            let head = (to.0, to.1 - 34.0);
+            actors.push(flight(art, from, head, 0.0, HIT));
+            // On the head again after 420 and 740 ms, then down at its side.
+            let up = |ms: f32| match ms {
+                ms if ms < 420.0 => 4.0 * 46.0 * (ms / 420.0) * (1.0 - ms / 420.0),
+                ms if ms < 740.0 => {
+                    let t = (ms - 420.0) / 320.0;
+                    4.0 * 28.0 * t * (1.0 - t)
+                }
+                ms => {
+                    let t = (ms - 740.0) / 700.0;
+                    90.0 * t - 200.0 * t * t
+                }
+            };
+            let bouncing = Actor::new(art, 46.0, head, HIT, TIME)
+                .along(
+                    move |t| side * 80.0 * (t * TIME / 740.0 - 1.0).max(0.0),
+                    move |t| -up(t * TIME),
+                )
+                .moving(MotionChannel::ScaleY, move |t| {
+                    if t * TIME < 800.0 {
+                        0.72 + 0.28 * (up(t * TIME) / 12.0).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    }
+                })
+                .moving(MotionChannel::Rotate, move |t| {
+                    side * 200.0 * (t * TIME / 740.0 - 1.0).max(0.0)
+                });
+            actors.push(bouncing);
+        }
+        Emoji::Bubble => {
+            const TIME: f32 = 1_500.0;
+            actors.push(flying(0.0));
+            let wobble = |t: f32| 0.07 * (TAU * 4.0 * t).sin() * (1.0 - 0.6 * t);
+            let around = Actor::new(art, 104.0, to, HIT - OVERLAP, TIME + OVERLAP)
+                .fading(0.97)
+                .moving(MotionChannel::TranslateY, |t| -5.0 * (PI * 2.0 * t).sin())
+                .moving(MotionChannel::ScaleX, move |t| {
+                    pop(t / 0.16) * (1.0 + wobble(t))
+                })
+                .moving(MotionChannel::ScaleY, move |t| {
+                    pop(t / 0.16) * (1.0 - wobble(t))
+                });
+            actors.push(around);
+            let mut burst = spray(rng, art, 9, (9.0, 20.0), 82.0, to);
+            burst.extend(spray(rng, Art::WaterDrop, 7, (7.0, 13.0), 64.0, to));
+            for drop in &mut burst {
+                drop.delay += TIME;
+            }
+            actors.extend(burst);
+        }
+        Emoji::Corgi => {
+            const TIME: f32 = 1_500.0;
+            let side = if to.0 < from.0 { -1.0 } else { 1.0 };
+            let there = (to.0 - side * 58.0, to.1 + 4.0);
+            actors.push(run(art, 72.0, from, there, side, 4.0));
+            // It has turned round, and bumps twice, 260 ms apart.
+            let bump = |t: f32| {
+                let since = (t * TIME - OVERLAP) / 260.0;
+                if since < 1.5 {
+                    (PI * since).cos().abs()
+                } else {
+                    0.0
+                }
+            };
+            let wag = |t: f32| (TAU * 6.0 * t).sin();
+            let bumping = Actor::new(Art::CorgiBack, 80.0, there, HIT - OVERLAP, TIME)
+                .fading(0.85)
+                .moving(MotionChannel::TranslateX, move |t| side * 20.0 * bump(t))
+                .moving(MotionChannel::ScaleX, move |_| -side)
+                .moving(MotionChannel::Rotate, move |t| 5.0 * wag(t));
+            actors.push(bumping);
+            actors.extend(spray(rng, Art::PinkHeart, 7, (12.0, 20.0), 66.0, to));
         }
         // The others arrive and float away from there.
         _ => {

@@ -7,6 +7,7 @@ mod effect;
 mod emoji;
 mod greeting;
 mod impact;
+pub mod party;
 mod reminder;
 mod sound;
 mod stats;
@@ -179,6 +180,9 @@ pub enum Command {
     SetPreviewing(bool),
     /// Play a short sound to try the output. It needs running devices.
     PlayChime,
+    /// Play samples only here, such as those of a [`party`]. They need running devices. None
+    /// end the effects that play.
+    PlayHere(Vec<f32>),
     /// Play a sound effect to everyone in the room. This client hears it too, once the
     /// server passed it on.
     PlayEffect(Effect),
@@ -608,6 +612,7 @@ impl Client {
             Command::SetRole(user, role) => self.send(ClientMessage::SetRole { user, role }),
             Command::CreateInvite(room) => self.send(ClientMessage::CreateInvite { room }),
             Command::UseInvite(code) => self.send(ClientMessage::UseInvite { code }),
+            Command::PlayHere(samples) => self.tell(voice::Command::Here(samples)),
             Command::PlayEffect(effect) => self.send(ClientMessage::PlayEffect {
                 effect: effect.number(),
             }),

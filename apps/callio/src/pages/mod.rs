@@ -6,6 +6,7 @@ mod call_bar;
 mod dialogs;
 pub(crate) mod effects;
 pub(crate) mod emojis;
+mod festival;
 mod listen;
 mod onboarding;
 mod people;
@@ -51,6 +52,7 @@ pub(crate) fn shell(session: Session) -> impl IntoElement {
         .child(call_bar::call_bar(session, page))
         .child(stage::stage(session))
         .child(dialogs::host(session))
+        .child(festival::festival(session))
         .child(when(
             move || !session.dialog_open(),
             move || message(session),

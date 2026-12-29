@@ -100,11 +100,23 @@ pub enum Emoji {
     Money,
     /// Goes off many times.
     Firecracker,
+    /// Charges with its horns first.
+    Sheep,
+    /// Pats three times and leaves its print.
+    CatPaw,
+    /// Slaps from both sides.
+    Fish,
+    /// A rubber duck that bounces on the head.
+    Duck,
+    /// Wraps someone up until it bursts.
+    Bubble,
+    /// Bumps with its bottom.
+    Corgi,
 }
 
 impl Emoji {
     /// Every emoji.
-    pub const ALL: [Self; 43] = [
+    pub const ALL: [Self; 49] = [
         Self::ThumbsUp,
         Self::Heart,
         Self::Joy,
@@ -148,6 +160,12 @@ impl Emoji {
         Self::KissMark,
         Self::Money,
         Self::Firecracker,
+        Self::Sheep,
+        Self::CatPaw,
+        Self::Fish,
+        Self::Duck,
+        Self::Bubble,
+        Self::Corgi,
     ];
 
     /// How long one flies when thrown. Its sound begins with the flight.

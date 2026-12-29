@@ -110,6 +110,8 @@ pub(crate) enum Command {
         user: Option<u32>,
         samples: Vec<f32>,
     },
+    /// Something for this user alone, also outside a room. Nothing ends the effects.
+    Here(Vec<f32>),
     AddSpeaker {
         sender: u32,
         user: u32,
@@ -395,6 +397,8 @@ impl Worker {
                     self.play_of(user, samples);
                 }
             }
+            Command::Here(samples) if samples.is_empty() => self.sounds.end_effects(),
+            Command::Here(samples) => self.play_of(None, samples),
             Command::AddSpeaker { sender, user } => {
                 self.mixer.add(sender);
                 self.speakers.insert(sender, user);

@@ -505,7 +505,7 @@ fn emoji_are_thrown_at_people() {
     // One press chooses what, the next ones at whom.
     app.press("label:表情").unwrap();
     app.press("text:互动").unwrap();
-    app.press("text:番茄").unwrap();
+    app.press("label:番茄").unwrap();
     app.press("label:/小红.*按下扔番茄/").unwrap();
     app.wait_for_within("label:/小红.*中了番茄/", WAIT).unwrap();
     server.until(&friend, "a tomato", |s| {
@@ -531,8 +531,8 @@ fn emoji_are_thrown_at_people() {
         app.drag(emoji, by, hold).unwrap();
     };
     app.press("label:表情").unwrap();
-    app.press("text:鸡蛋").unwrap();
-    app.wait_for_gone("text:鸡蛋", WAIT).unwrap();
+    app.press("label:鸡蛋").unwrap();
+    app.wait_for_gone("label:鸡蛋", WAIT).unwrap();
     drag(&mut app, "label:放下鸡蛋", "label:/小明（我）/");
     app.wait_for_gone("label:/中了/", WAIT).unwrap();
     drag(&mut app, "label:放下鸡蛋", "label:/小红/");
@@ -546,7 +546,7 @@ fn emoji_are_thrown_at_people() {
     let to = me(&friend.subscribe().borrow()).unwrap();
     app.press("label:放下鸡蛋").unwrap();
     app.press("label:表情").unwrap();
-    app.press("text:鼓掌").unwrap();
+    app.press("label:鼓掌").unwrap();
     app.press("label:/小红.*按下扔鼓掌/").unwrap();
     app.wait_for_within("label:/小红.*中了鼓掌/", WAIT).unwrap();
     let emoji = Emoji::Clap;
@@ -554,6 +554,37 @@ fn emoji_are_thrown_at_people() {
     app.wait_for_within("label:/小明（我）.*刚击了掌/", WAIT)
         .unwrap();
     app.wait_for("label:/小红.*刚击了掌/").unwrap();
+}
+
+#[test]
+fn animals_and_their_friends_are_thrown_too() {
+    let server = TestServer::start();
+    let friend = server.friend("小红", &server.setup_code, 0.0);
+    friend.command(Command::Join(1));
+    let mut app = server.app(server.register("小明", ""));
+    app.press("text:大厅").unwrap();
+    app.wait_for_within("text:小红", WAIT).unwrap();
+    for (name, emoji) in [
+        ("小羊冲撞", Emoji::Sheep),
+        ("猫爪", Emoji::CatPaw),
+        ("咸鱼", Emoji::Fish),
+        ("小黄鸭", Emoji::Duck),
+        ("泡泡", Emoji::Bubble),
+        ("小柯基", Emoji::Corgi),
+    ] {
+        app.press("label:表情").unwrap();
+        app.press("text:互动").unwrap();
+        app.press(&format!("label:{name}")).unwrap();
+        app.press(&format!("label:/小红.*按下扔{name}/")).unwrap();
+        app.wait_for_within(&format!("label:/小红.*中了{name}/"), WAIT)
+            .unwrap();
+        server.until(&friend, name, |s| {
+            s.emojis
+                .last()
+                .is_some_and(|event| event.value.emoji == emoji)
+        });
+        app.press(&format!("label:放下{name}")).unwrap();
+    }
 }
 
 #[test]

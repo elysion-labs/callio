@@ -42,7 +42,11 @@
       "edge-dark": "#00000066",
       "gap": "#00000080",
       "sunken": "#000000aa",
-      "scrim": "#000000a6"
+      "scrim": "#000000a6",
+      "night": "#000000f2",
+      "couplet": "#c4161c",
+      "couplet-ink": "#ffd66b",
+      "couplet-rod": "#8a5a1f"
     },
     "dark": {
       "background": "#000000",
@@ -82,7 +86,11 @@
       "edge-dark": "#00000066",
       "gap": "#00000080",
       "sunken": "#000000aa",
-      "scrim": "#000000a6"
+      "scrim": "#000000a6",
+      "night": "#000000f2",
+      "couplet": "#c4161c",
+      "couplet-ink": "#ffd66b",
+      "couplet-rod": "#8a5a1f"
     }
   }
 }

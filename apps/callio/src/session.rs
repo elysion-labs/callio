@@ -10,7 +10,7 @@ use std::{
 use callio_client::{
     Account, AudioBackend, AudioError, Avatars, BANDS, Bands, Client, ClientConfig, Command,
     ConnectionState, Effect, Emoji, ErrorCode, Invite, Member, Meter, Problem, Role, Room,
-    RoomSettings, Secret, Sent, SignInError, Snapshot, Source,
+    RoomSettings, Secret, Sent, SignInError, Snapshot, Source, party,
 };
 use nsh_core::{
     LayoutAnimation, LayoutCurve, LayoutTransition,
@@ -24,6 +24,7 @@ use tokio::sync::watch;
 
 use crate::{
     journal::{self, Load},
+    new_year::{self, Next},
     pages::acts::{Act, Scene},
     picture,
     platform::{self, CallEvent, CallService},
@@ -130,6 +131,13 @@ pub(crate) enum Tab {
     Version,
 }
 
+/// The show for the new year.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Party {
+    Ready,
+    Runs,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Toast {
     number: u64,
@@ -219,6 +227,10 @@ pub(crate) struct Session {
     pub(crate) shelf: Signal<Shelf>,
     /// What the next presses on people throw at them.
     in_hand: Signal<Option<Emoji>>,
+    /// Whether the show for the new year is ready to begin, or runs.
+    party: Signal<Option<Party>>,
+    /// Counts the shows.
+    parties: Stored<u64>,
     toast: Signal<Option<Toast>>,
     toast_leaving: Signal<bool>,
     /// Counts the toasts.
@@ -282,6 +294,8 @@ impl Session {
             scenes: signal(Vec::new()),
             shelf: signal(Shelf::Show),
             in_hand: signal(None),
+            party: signal(None),
+            parties: stored(0),
             toast: signal(None),
             toast_leaving: signal(false),
             toasts: stored(0),
@@ -301,6 +315,7 @@ impl Session {
         session.follow_talk_key();
         session.follow_system();
         session.follow_load();
+        session.wait_for_new_year();
         session.look_for_update();
         set_interval(UPDATE_INTERVAL, move || session.look_for_update());
         session.follow_settings();
@@ -373,7 +388,7 @@ impl Session {
                 return (false, false);
             }
             if self.page.get() == Page::CheckSound {
-                return (true, false);
+                return (true, self.party.get().is_some());
             }
             let shown = self.dialog_open.get() && self.dialog.get() == Some(Dialog::Settings);
             let tab = shown.then(|| self.tab.get());
@@ -382,7 +397,8 @@ impl Session {
                 Some(Tab::Talk) => self.preferences.with(|p| p.talk == TalkMode::Voice),
                 _ => false,
             };
-            (measures, tab == Some(Tab::Cues))
+            let previews = tab == Some(Tab::Cues) || self.party.get().is_some();
+            (measures, previews)
         });
         effect(move || {
             let (measures, previews) = needed.get();
@@ -397,6 +413,73 @@ impl Session {
                 self.command(Command::SetPreviewing(false));
             }
         });
+    }
+
+    /// Celebrates the new year when it begins while the app runs.
+    fn wait_for_new_year(self) {
+        spawn(async move {
+            let mut waited = false;
+            let left = loop {
+                match new_year::next(waited) {
+                    Next::Look(after) => timer(after).await,
+                    Next::Prepare(left) => break left,
+                    Next::Nothing => return,
+                }
+                waited = true;
+            };
+            self.celebrate(left).await;
+        });
+    }
+
+    /// Shows it again to the user alone.
+    pub(crate) fn celebrate_again(&self) {
+        let session = *self;
+        session.close();
+        if session.party.get_untracked().is_none() {
+            session
+                .owner
+                .get()
+                .run(|| drop(spawn(session.celebrate(Duration::ZERO))));
+        }
+    }
+
+    /// Prepares the show, which begins after `left`.
+    async fn celebrate(self, left: Duration) {
+        let begin = Instant::now() + left;
+        self.party.set(Some(Party::Ready));
+        let samples = background(async { party::samples() }).await;
+        timer(begin.saturating_duration_since(Instant::now())).await;
+        // Only the call goes on while the window is closed.
+        let hidden = self.window_hidden.get_untracked();
+        if let Ok(samples) = samples
+            && !(hidden && self.snapshot.with_untracked(|s| s.room.is_none()))
+        {
+            self.command(Command::PlayHere(samples));
+        }
+        if hidden {
+            return self.party.set(None);
+        }
+        let number = self.parties.with(|count| {
+            *count += 1;
+            *count
+        });
+        self.party.set(Some(Party::Runs));
+        timer(Duration::from_secs_f32(party::LENGTH)).await;
+        if self.parties.get() == number && self.celebrates() {
+            self.party.set(None);
+        }
+    }
+
+    /// Whether the show runs.
+    pub(crate) fn celebrates(&self) -> bool {
+        self.party.get() == Some(Party::Runs)
+    }
+
+    pub(crate) fn end_celebration(&self) {
+        // One that begins next is another one.
+        self.parties.with(|count| *count += 1);
+        self.command(Command::PlayHere(Vec::new()));
+        self.party.set(None);
     }
 
     /// Finds out whether this device can play to the room, and measures what is played

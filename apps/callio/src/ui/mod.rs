@@ -4,6 +4,7 @@ mod art;
 mod avatar;
 mod button;
 mod drawer;
+mod festive;
 mod field;
 mod haptics;
 mod icon;
@@ -31,6 +32,9 @@ pub(crate) use avatar::{avatar, avatar_button, avatars, more_people, picture_bad
 pub(crate) use button::{
     Edge, Variant, bare_button, button, content_button, icon_button, list_action, list_action_of,
     pad, person_action, person_line, quiet_button,
+};
+pub(crate) use festive::{
+    Unrolls, brushed, celebration, fireworks, golden, golden_line, night, paper,
 };
 pub(crate) use field::{copyable, error, field};
 pub(crate) use haptics::{Feel, enable_haptics, feel, felt};

@@ -23,7 +23,11 @@ const AVATAR: f32 = 58.0;
 fn force(emoji: Emoji) -> (f32, u8) {
     match emoji {
         Emoji::Bomb | Emoji::Lightning => (11.0, 3),
-        Emoji::Hammer => (9.0, 2),
+        Emoji::Sheep => (16.0, 2),
+        Emoji::Hammer | Emoji::Corgi => (9.0, 2),
+        Emoji::CatPaw => (4.0, 3),
+        Emoji::Fish => (7.0, 3),
+        Emoji::Duck => (4.0, 3),
         Emoji::Firecracker => (4.0, 4),
         Emoji::Slipper | Emoji::Pie | Emoji::Splash => (8.0, 1),
         Emoji::Tomato | Emoji::Egg | Emoji::Poo | Emoji::Snow => (6.0, 1),

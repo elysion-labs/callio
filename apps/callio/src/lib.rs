@@ -2,6 +2,7 @@
 
 mod journal;
 mod mini;
+mod new_year;
 mod pages;
 mod picture;
 mod platform;
@@ -38,6 +39,12 @@ pub fn App() -> impl IntoElement {
         journal::start(&data);
     }
     app_with(platform::audio_backend())
+}
+
+/// For tests: lets the clock of the app reach the new year this soon.
+#[doc(hidden)]
+pub fn pretend_new_year_in(ahead: std::time::Duration) {
+    new_year::pretend(ahead);
 }
 
 /// The whole app on the given audio devices.
