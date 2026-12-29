@@ -19,6 +19,8 @@ use crate::{
 
 const TICK: Duration = Duration::from_millis(10);
 const TICK_SAMPLES: usize = 480;
+/// The longest delay that is caught up. The client keeps 40 ms of playback ahead.
+const LATE: Duration = Duration::from_millis(30);
 /// What the fake programs play.
 const PROGRAM_HZ: f32 = 660.0;
 /// Playback kept for inspection: one second of stereo.
@@ -38,7 +40,8 @@ pub struct FakeBackend {
     frequency: f32,
     devices: Mutex<DeviceList>,
     opened: Mutex<Vec<OpenRequest>>,
-    played: Arc<Mutex<Vec<f32>>>,
+    /// Of the streams opened last.
+    played: Mutex<Arc<Mutex<Vec<f32>>>>,
     lost: Mutex<Arc<AtomicBool>>,
     /// Another app uses the microphone.
     taken: AtomicBool,
@@ -64,7 +67,7 @@ impl FakeBackend {
                 default_output: Some("speakers".to_owned()),
             }),
             opened: Mutex::default(),
-            played: Arc::default(),
+            played: Mutex::default(),
             lost: Mutex::default(),
             taken: AtomicBool::new(false),
             ended: Arc::default(),
@@ -97,10 +100,23 @@ impl FakeBackend {
         lock(&self.opened).clone()
     }
 
-    /// Up to one second of the latest playback, as interleaved stereo.
+    /// Up to one second of the latest playback, as interleaved stereo. It starts empty
+    /// whenever the devices open, and stays when they close.
     #[must_use]
     pub fn played(&self) -> Vec<f32> {
-        lock(&self.played).clone()
+        lock(&lock(&self.played)).clone()
+    }
+}
+
+/// When the next tick is due. Short delays are caught up, because the system wakes threads
+/// late. After a long one the stream goes on from `now`: rushing through the time that
+/// passed would play a silence in the middle of a sound.
+fn after_tick(last: Instant, now: Instant) -> Instant {
+    let next = last + TICK;
+    if now.saturating_duration_since(next) > LATE {
+        now
+    } else {
+        next
     }
 }
 
@@ -126,7 +142,8 @@ impl AudioBackend for FakeBackend {
         let (playback, mut speakers) = RingBuffer::new(RING);
 
         let step = TAU * self.frequency / SAMPLE_RATE as f32;
-        let played = Arc::clone(&self.played);
+        let played = Arc::new(Mutex::default());
+        *lock(&self.played) = Arc::clone(&played);
         let (stopped, dead) = (Arc::clone(&stop), Arc::clone(&lost));
         thread::spawn(move || {
             let mut phase = 0.0_f32;
@@ -144,7 +161,7 @@ impl AudioBackend for FakeBackend {
                 let extra = played.len().saturating_sub(HISTORY);
                 played.drain(..extra);
                 drop(played);
-                next += TICK;
+                next = after_tick(next, Instant::now());
                 thread::sleep(next.saturating_duration_since(Instant::now()));
             }
         });
