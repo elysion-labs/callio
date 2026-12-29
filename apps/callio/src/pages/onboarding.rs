@@ -4,7 +4,7 @@ use nsh_core::prelude::*;
 
 use crate::{
     pages::settings,
-    session::{Page, Session},
+    session::{Dialog, Page, Session},
     setup::Field,
     ui::{self, Icon, Variant, motion},
 };
@@ -109,6 +109,48 @@ pub(crate) fn find_server(session: Session) -> AnyElement {
                 },
                 submit,
             )),
+    )
+}
+
+/// The server speaks another version. Either the app or the server has to be updated.
+pub(crate) fn incompatible(session: Session) -> AnyElement {
+    let newer = computed(move || session.update().map(|offer| offer.version));
+    let what_to_do = move || match newer.get() {
+        Some(version) => format!("更新到 Callio {version} 后就能继续使用，不用重新登录。"),
+        None => "没有找到新版 Callio，请让管理员更新服务器。".to_owned(),
+    };
+    let again = move || {
+        if session.setup.busy.get() {
+            "正在连接"
+        } else {
+            "重试"
+        }
+    };
+    page(
+        view()
+            .items_center()
+            .gap_4()
+            .child(ui::icon(Icon::Warning, 96.0))
+            .child(ui::heading("版本不兼容"))
+            .child(ui::hint("服务器和这个 Callio 的版本对不上，暂时不能进入房间。").text_center())
+            .child(ui::hint(what_to_do).text_center())
+            .child(dynamic(move || {
+                let buttons = view().w_full().gap_3();
+                if newer.get().is_none() {
+                    return buttons
+                        .child(ui::button(Variant::Primary, again, move || session.retry()));
+                }
+                buttons
+                    .child(ui::button(Variant::Primary, "更新 Callio", move || {
+                        session.open(Dialog::Update);
+                    }))
+                    .child(ui::button(Variant::Secondary, again, move || {
+                        session.retry();
+                    }))
+            }))
+            .child(ui::quiet_button("换个服务器", move || {
+                session.show(Page::FindServer);
+            })),
     )
 }
 

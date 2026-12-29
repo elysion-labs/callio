@@ -34,6 +34,7 @@ use crate::{
 };
 
 /// Where to get the app when it cannot replace itself.
+const INCOMPATIBLE: SignInError = SignInError::Refused(ErrorCode::UnsupportedVersion);
 const RELEASES: &str = "https://github.com/elysion-labs/callio/releases/latest";
 const TOAST_TIME: Duration = Duration::from_millis(2_600);
 /// How long it shows who played an effect.
@@ -60,6 +61,8 @@ pub(crate) enum Page {
     CheckSound,
     Rooms,
     Room,
+    /// The server speaks another version of the protocol. There is no way to the rooms.
+    Incompatible,
 }
 
 /// What shows over the page.
@@ -230,6 +233,8 @@ pub(crate) struct Session {
     /// gets what was meant for someone else.
     inviting: Stored<Option<u64>>,
     resetting: Stored<Option<u64>>,
+    /// The account on the server of [`Page::Incompatible`], if there is one already.
+    waiting: Stored<Option<Saved>>,
     /// A newer version of the app.
     update: Signal<Option<Available>>,
     /// How much of it has arrived, from 0 to 1, while it comes in.
@@ -285,6 +290,7 @@ impl Session {
             opening: signal(None),
             inviting: stored(None),
             resetting: stored(None),
+            waiting: stored(None),
             update: signal(None),
             downloaded: signal(None),
             package: stored(None),
@@ -705,7 +711,7 @@ impl Session {
         }
         let page = match self.page.get_untracked() {
             Page::FindServer => Page::Welcome,
-            Page::SignIn => Page::FindServer,
+            Page::SignIn | Page::Incompatible => Page::FindServer,
             Page::ChoosePicture => Page::CheckSound,
             Page::Room | Page::CheckSound => Page::Rooms,
             Page::Welcome | Page::Rooms => return false,
@@ -789,11 +795,43 @@ impl Session {
         let session = *self;
         if !session.setup.busy.get_untracked() {
             session.run(async move {
-                if session.setup.find().await {
-                    session.show(Page::SignIn);
+                match session.setup.find().await {
+                    Ok(()) => session.show(Page::SignIn),
+                    Err(Some(INCOMPATIBLE)) => session.wait_for_update(None),
+                    Err(_) => {}
                 }
             });
         }
+    }
+
+    /// Keeps the user from the rooms of a server of another version until one of the two
+    /// is updated. The account stays, so that nobody has to sign in again.
+    fn wait_for_update(&self, account: Option<Saved>) {
+        self.waiting.replace(account);
+        self.show(Page::Incompatible);
+        self.look_for_update();
+    }
+
+    /// Asks the server of [`Page::Incompatible`] again.
+    pub(crate) fn retry(&self) {
+        let session = *self;
+        if session.setup.busy.get_untracked() {
+            return;
+        }
+        let Some(saved) = session.waiting.get() else {
+            return session.find_server();
+        };
+        session.run(async move {
+            match session.setup.ask(&saved.server).await {
+                Ok(_) => {
+                    if session.start(saved) {
+                        session.show(Page::Rooms);
+                    }
+                }
+                Err(INCOMPATIBLE) => session.say(Icon::Warning, "版本还是不兼容"),
+                Err(error) => session.say(Icon::Warning, explain(error)),
+            }
+        });
     }
 
     pub(crate) fn sign_in(&self) {
@@ -1514,6 +1552,8 @@ impl Session {
             // A call is not the time for it. The settings show it too.
             if let Some(version) = version
                 && session.snapshot.with_untracked(|s| s.room.is_none())
+                // That page tells it in full.
+                && session.page.get_untracked() != Page::Incompatible
             {
                 session.say(Icon::Update, format!("有新版本 {version}"));
             }
@@ -1759,6 +1799,9 @@ impl Session {
     /// Goes back to where the user can repair what the client cannot.
     fn fail(&self, error: SignInError) {
         self.stop();
+        if error == INCOMPATIBLE {
+            return self.wait_for_update(self.server.get_untracked());
+        }
         if error == SignInError::Refused(ErrorCode::SignedOut) {
             Saved::forget();
             self.setup.registering.set(false);

@@ -13,11 +13,12 @@ use callio_audio_device::{
     fake::{FakeBackend, device},
 };
 use callio_client::{
-    Auth, Client, ClientConfig, Command, ConnectionState, Effect, Emoji, Role, RoomSettings,
-    ServerAddress, Snapshot, Source, Talk, Token, VoiceSettings, sign_in,
+    Auth, Client, ClientConfig, Command, ConnectionState, Effect, Emoji, ErrorCode, Role,
+    RoomSettings, ServerAddress, Snapshot, Source, Talk, Token, VoiceSettings, sign_in,
 };
+use callio_proto::ServerMessage;
 use callio_server::{Options, Server, Store};
-use callio_transport::{Link, ServerIdentity};
+use callio_transport::{ControlSender, Link, ServerIdentity, server_endpoint};
 use image::{DynamicImage, ImageFormat, RgbImage};
 use nsh_core::{
     Checked, EventKind, EventPayload, ImageData, PayloadValue, ROOT_ID,
@@ -56,6 +57,7 @@ struct TestServer {
     identity: ServerIdentity,
     addr: SocketAddr,
     setup_code: String,
+    store: Arc<Store>,
     runtime: Runtime,
 }
 
@@ -70,7 +72,7 @@ impl TestServer {
         };
         let store = Arc::new(Store::in_memory().unwrap());
         let any = "127.0.0.1:0".parse().unwrap();
-        let server = Server::bind(any, &identity, store, options).unwrap();
+        let server = Server::bind(any, &identity, Arc::clone(&store), options).unwrap();
         let addr = server.local_addr().unwrap();
         let setup_code = server.setup_code().unwrap().to_owned();
         runtime.spawn(server.run());
@@ -79,8 +81,27 @@ impl TestServer {
             identity,
             addr,
             setup_code,
+            store,
             runtime,
         }
+    }
+
+    /// Ends the server and frees its address.
+    fn stop(&mut self) {
+        let old = std::mem::replace(&mut self.runtime, Runtime::new().unwrap());
+        old.shutdown_timeout(WAIT);
+    }
+
+    /// Runs it again after [`Self::stop`], at the same address and with the same accounts.
+    fn serve(&self) {
+        let _entered = self.runtime.enter();
+        let options = Options {
+            name: "小屋".to_owned(),
+            open: true,
+        };
+        let store = Arc::clone(&self.store);
+        let server = Server::bind(self.addr, &self.identity, store, options).unwrap();
+        self.runtime.spawn(server.run());
     }
 
     fn address(&self) -> ServerAddress {
@@ -1285,4 +1306,60 @@ fn without_the_tray_closing_the_window_quits() {
     assert!(tray(&app).is_none());
     app.press_window_close("main").unwrap();
     assert!(app.quit());
+}
+
+/// A server of another version, which refuses everyone.
+async fn refuse_all(endpoint: quinn::Endpoint) {
+    while let Some(incoming) = endpoint.accept().await {
+        let Ok(connection) = incoming.await else {
+            continue;
+        };
+        tokio::spawn(async move {
+            let (send, _recv) = connection.accept_bi().await.unwrap();
+            let mut control = ControlSender::new(send);
+            let code = ErrorCode::UnsupportedVersion;
+            let _ = control.send(&ServerMessage::Error { code }).await;
+            connection.closed().await;
+        });
+    }
+}
+
+#[test]
+fn a_server_of_another_version_lets_nobody_in_until_it_is_updated() {
+    let mut server = TestServer::start();
+    let token = server.register("小明", &server.setup_code);
+    let storage = server.signed_in(token);
+    let refuse = |server: &mut TestServer| {
+        server.stop();
+        let entered = server.runtime.enter();
+        let endpoint = server_endpoint(server.addr, &server.identity).unwrap();
+        server.runtime.spawn(refuse_all(endpoint));
+        drop(entered);
+    };
+    refuse(&mut server);
+
+    let mut app = start(storage);
+    app.wait_for_within("text:版本不兼容", WAIT).unwrap();
+    app.wait_for_gone("text:大厅", WAIT).unwrap();
+    app.press("role:button[重试]").unwrap();
+    app.wait_for_within("text:版本还是不兼容", WAIT).unwrap();
+
+    // The same from the form.
+    app.press("role:button[换个服务器]").unwrap();
+    app.press("role:button[下一步]").unwrap();
+    app.wait_for_within("text:版本不兼容", WAIT).unwrap();
+    app.press("role:button[换个服务器]").unwrap();
+    server.stop();
+    server.serve();
+    app.press("role:button[下一步]").unwrap();
+    app.wait_for_within("text:名字", WAIT).unwrap();
+
+    // The account is still there. Nobody signs in again.
+    refuse(&mut server);
+    let mut app = start(server.signed_in(token));
+    app.wait_for_within("text:版本不兼容", WAIT).unwrap();
+    server.stop();
+    server.serve();
+    app.press("role:button[重试]").unwrap();
+    app.wait_for_within("text:大厅", WAIT).unwrap();
 }

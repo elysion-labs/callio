@@ -39,6 +39,7 @@ pub(crate) fn shell(session: Session) -> impl IntoElement {
                 Page::CheckSound => onboarding::check_sound(session),
                 Page::Rooms => rooms::rooms(session),
                 Page::Room => room::room(session),
+                Page::Incompatible => onboarding::incompatible(session),
             };
             let content = view().flex_1().min_h(px(0.0)).child(content);
             motion::rise(content, 8.0, motion::SLOW)

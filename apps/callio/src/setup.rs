@@ -133,14 +133,30 @@ impl Setup {
         self.owning() || (self.registering.get() && self.server(|info| !info.open) == Some(true))
     }
 
-    /// Reads the address and asks the server what it is. `true` means that the next
-    /// page can come.
-    pub(crate) async fn find(self) -> bool {
+    /// Reads the address and asks the server what it is. Fails without an error where
+    /// something is missing in the form.
+    pub(crate) async fn find(self) -> Result<(), Option<SignInError>> {
         self.clear_problem();
-        let Some((server, code)) = self.address() else {
-            return false;
-        };
+        let (server, code) = self.address().ok_or(None)?;
         self.turn_to(&server, code);
+        match self.ask(&server).await {
+            Ok(info) => {
+                // Without an invite, only people who have an account get in.
+                if info.claimed && !info.open && self.code.with_untracked(String::is_empty) {
+                    self.registering.set(false);
+                }
+                self.found.set(Some((server, info)));
+                Ok(())
+            }
+            Err(error) => {
+                self.report(Field::Form, explain(error));
+                Err(Some(error))
+            }
+        }
+    }
+
+    /// Asks a server what it is.
+    pub(crate) async fn ask(self, server: &ServerAddress) -> Result<ServerInfo, SignInError> {
         self.busy.set(true);
         let answer = match look_up(server.clone()) {
             Ok(answer) => answer.await.unwrap_or(Err(SignInError::Unreachable)),
@@ -150,20 +166,7 @@ impl Setup {
             }
         };
         self.busy.set(false);
-        match answer {
-            Ok(info) => {
-                // Without an invite, only people who have an account get in.
-                if info.claimed && !info.open && self.code.with_untracked(String::is_empty) {
-                    self.registering.set(false);
-                }
-                self.found.set(Some((server, info)));
-                true
-            }
-            Err(error) => {
-                self.report(Field::Form, explain(error));
-                false
-            }
-        }
+        answer
     }
 
     /// Forgets what was typed for another server: this one must not get to know it.
@@ -329,7 +332,7 @@ pub(crate) fn explain(error: SignInError) -> &'static str {
 /// Why the server refused, in the user's words.
 pub(crate) fn refusal(code: ErrorCode) -> &'static str {
     match code {
-        ErrorCode::UnsupportedVersion => "版本与服务器不兼容，请更新 Callio",
+        ErrorCode::UnsupportedVersion => "版本与服务器不兼容，请更新 Callio 或服务器",
         ErrorCode::InvalidName => "这个名字不能用，请换一个",
         ErrorCode::NameTaken => "这个名字已经有人用了",
         ErrorCode::InvalidPassword => "这个密码不能用，请换一个",
