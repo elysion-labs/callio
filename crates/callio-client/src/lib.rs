@@ -7,6 +7,7 @@ mod effect;
 mod emoji;
 mod greeting;
 mod impact;
+mod reminder;
 mod sound;
 mod stats;
 mod synth;
@@ -97,6 +98,8 @@ pub struct VoiceSettings {
     pub noise_suppression: Option<Suppressor>,
     /// Even out the speaker's level.
     pub automatic_gain: bool,
+    /// Turn down shrill sounds.
+    pub soften: bool,
     /// Hold down sudden loud sounds.
     pub limiter: bool,
     /// When the microphone is sent.
@@ -113,6 +116,9 @@ pub struct VoiceSettings {
     pub share_quality: MusicQuality,
     /// Short sounds for what happens. Turning some on plays one of them.
     pub sounds: Sounds,
+    /// Tell the user when they speak while muted, with a sound and
+    /// [`Snapshot::unheard`]. Not while deafened. Turning it on plays the sound.
+    pub mute_reminder: bool,
 }
 
 impl Default for VoiceSettings {
@@ -122,6 +128,7 @@ impl Default for VoiceSettings {
             aec: AecMode::System,
             noise_suppression: Some(Suppressor::default()),
             automatic_gain: true,
+            soften: true,
             limiter: true,
             talk: Talk::Voice(0.5),
             input_volume: 1.0,
@@ -130,6 +137,7 @@ impl Default for VoiceSettings {
             share_volume: 1.0,
             share_quality: MusicQuality::default(),
             sounds: Sounds::default(),
+            mute_reminder: true,
         }
     }
 }
@@ -428,6 +436,8 @@ pub struct Snapshot {
     pub title: Option<String>,
     /// The microphone is not sent.
     pub muted: bool,
+    /// The user spoke while muted, see [`VoiceSettings::mute_reminder`].
+    pub unheard: Option<Event<()>>,
     /// The others are not played.
     pub deafened: bool,
     /// The audio devices are released, such as during a phone call.

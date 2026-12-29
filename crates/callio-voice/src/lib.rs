@@ -10,6 +10,7 @@ mod limiter;
 mod mixer;
 mod music;
 mod playout;
+mod soften;
 mod spectrum;
 mod vad;
 

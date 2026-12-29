@@ -15,6 +15,7 @@ use crate::{
     BLOCK_SAMPLES, Channels, FRAME_SAMPLES, Limiter, PLAYBACK_FRAME, Quality, SAMPLE_RATE,
     Suppressor, VoiceError, check_len, codec,
     denoise::Denoiser,
+    soften::Softener,
     vad::{Gate, SpeechDetector},
 };
 
@@ -31,6 +32,8 @@ pub struct CaptureConfig {
     pub noise_suppression: Option<Suppressor>,
     /// Even out the speaker's level.
     pub automatic_gain: bool,
+    /// Turn down shrill sounds.
+    pub soften: bool,
     /// Hold down sudden loud sounds.
     pub limiter: bool,
     /// The microphone's volume. 1 is normal.
@@ -50,6 +53,7 @@ impl CaptureConfig {
             echo_cancellation: true,
             noise_suppression: voice.then(Suppressor::default),
             automatic_gain: voice,
+            soften: voice,
             limiter: true,
             gain: 1.0,
             voice_threshold: Some(0.5),
@@ -107,6 +111,7 @@ pub struct CapturePipeline {
     gain: f32,
     meter: Meter,
     gate: Gate,
+    softener: Option<Softener>,
     limiter: Option<Limiter>,
     encoder: Encoder,
     timestamp: u32,
@@ -132,6 +137,7 @@ impl CapturePipeline {
             gain: valid_gain(config.gain),
             meter: Meter::default(),
             gate: Gate::default(),
+            softener: config.soften.then(Softener::default),
             limiter: config.limiter.then(Limiter::default),
             encoder: codec::encoder(config.quality, config.channels)?,
             timestamp: 0,
@@ -212,6 +218,9 @@ impl CapturePipeline {
         self.times.level += lap.take();
         for sample in &mut frame {
             *sample *= self.gain;
+        }
+        if let Some(softener) = &mut self.softener {
+            softener.process(&mut frame, self.channels.count());
         }
         self.meter = Meter {
             level: loudness(&frame),

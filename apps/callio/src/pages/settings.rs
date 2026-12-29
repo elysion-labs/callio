@@ -242,6 +242,8 @@ fn sound(session: Session) -> View {
                             p.music = music;
                             // It takes music for noise.
                             p.noise_suppression = !music;
+                            // Instruments may be shrill.
+                            p.soften = !music;
                         });
                     },
                 ))
@@ -276,6 +278,13 @@ fn sound(session: Session) -> View {
             move |on| session.prefer(|p| p.automatic_gain = on),
         ))
         .child(ui::switch(
+            Icon::Soften,
+            "柔化刺耳声",
+            "尖锐的声音会被压低，平时说话不变",
+            move || session.preferences(|p| p.soften),
+            move |on| session.prefer(|p| p.soften = on),
+        ))
+        .child(ui::switch(
             Icon::Limiter,
             "防爆音",
             "突然很大的声音会被压低",
@@ -300,6 +309,13 @@ fn cues(session: Session) -> View {
             "有人进入或离开你所在的房间时",
             move || session.preferences(|p| p.member_sounds),
             move |on| session.prefer(|p| p.member_sounds = on),
+        ))
+        .child(ui::switch(
+            Icon::MicOff,
+            "静音时说话提醒",
+            "忘记打开麦克风时，弹出提示并响一声",
+            move || session.preferences(|p| p.mute_reminder),
+            move |on| session.prefer(|p| p.mute_reminder = on),
         ))
         .child(ui::hint("打开提示音时会试听一次，音量跟随总音量。"))
         .child(ui::slider(

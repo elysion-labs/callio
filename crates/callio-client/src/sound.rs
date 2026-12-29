@@ -24,6 +24,8 @@ pub(crate) enum Sound {
     On,
     /// The microphone or the sound was turned off.
     Off,
+    /// The user speaks but is muted.
+    Unheard,
     /// The connection broke during a call.
     Lost,
     /// The call goes on.
@@ -41,6 +43,7 @@ impl Sound {
             Self::Departed => (&[880.0, 659.26], 90, 0.1),
             Self::On => (&[987.77], 0, 0.08),
             Self::Off => (&[659.26], 0, 0.08),
+            Self::Unheard => (&[783.99, 783.99], 140, 0.14),
             Self::Lost => (&[440.0, 349.23], 160, 0.14),
             Self::Restored => (&[440.0, 659.26], 120, 0.14),
         }
@@ -179,7 +182,7 @@ impl Player {
 mod tests {
     use super::*;
 
-    const ALL: [Sound; 9] = [
+    const ALL: [Sound; 10] = [
         Sound::Test,
         Sound::Entered,
         Sound::Left,
@@ -187,6 +190,7 @@ mod tests {
         Sound::Departed,
         Sound::On,
         Sound::Off,
+        Sound::Unheard,
         Sound::Lost,
         Sound::Restored,
     ];

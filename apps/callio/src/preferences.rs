@@ -65,11 +65,15 @@ pub(crate) struct Preferences {
     pub(crate) noise_suppression: bool,
     pub(crate) denoise: Denoise,
     pub(crate) automatic_gain: bool,
+    /// Turns down shrill sounds.
+    pub(crate) soften: bool,
     pub(crate) limiter: bool,
     /// Short sounds for what the user does.
     pub(crate) own_sounds: bool,
     /// Short sounds for others entering and leaving the room.
     pub(crate) member_sounds: bool,
+    /// Tells the user when they speak while muted.
+    pub(crate) mute_reminder: bool,
     /// The volume of the effects that people play, in percent.
     pub(crate) effect_volume: u8,
     /// The volume of what others play to the room, in percent.
@@ -100,9 +104,11 @@ impl Default for Preferences {
             noise_suppression: true,
             denoise: Denoise::default(),
             automatic_gain: true,
+            soften: true,
             limiter: true,
             own_sounds: true,
             member_sounds: true,
+            mute_reminder: true,
             effect_volume: 70,
             listen_volume: 70,
             share_volume: 100,
@@ -155,6 +161,7 @@ impl Preferences {
                 Denoise::Deep => Suppressor::Deep,
             }),
             automatic_gain: self.automatic_gain,
+            soften: self.soften,
             limiter: self.limiter,
             talk: match self.talk {
                 TalkMode::Voice => Talk::Voice(self.threshold()),
@@ -168,6 +175,7 @@ impl Preferences {
                 members: self.member_sounds,
                 effects: f32::from(self.effect_volume) / 100.0,
             },
+            mute_reminder: self.mute_reminder,
             music_volume: f32::from(self.listen_volume) / 100.0,
             share_volume: f32::from(self.share_volume) / 100.0,
             share_quality: match self.share_quality {

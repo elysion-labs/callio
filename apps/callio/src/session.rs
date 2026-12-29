@@ -1611,6 +1611,11 @@ impl Session {
                 .as_ref()
                 .is_none_or(|l| l.number < c.number)
         });
+        let unheard = next.muted
+            && next
+                .unheard
+                .as_ref()
+                .is_some_and(|u| last.unheard.as_ref().is_none_or(|l| l.number < u.number));
         let left = next.room.is_none() && (last.room.is_some() || problem.is_some());
         let name = next.current().map(|room| room.settings.name.clone());
         self.service.with(|service| match service {
@@ -1699,6 +1704,10 @@ impl Session {
             if problem.is_none() {
                 self.say(Icon::Leave, "你已不在房间里");
             }
+        }
+        if unheard {
+            feel(Feel::Refused);
+            self.say(Icon::MicOff, "你已静音，别人听不到你说话");
         }
         if stopped {
             self.say(Icon::Listen, "管理员停止了播放");

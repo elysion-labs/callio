@@ -69,6 +69,7 @@ sign-out log-out F43F5E
 signal signal 22C55E
 signal-off wifi-off F43F5E
 signal-slow signal F59E0B
+soften feather F59E0B
 sounds bell F59E0B
 speaker speaker 8B5CF6
 speaking volume 22C55E

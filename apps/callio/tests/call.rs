@@ -284,7 +284,11 @@ fn joins_mutes_picks_a_device_and_leaves() {
     })
     .unwrap();
     app.press("text:提示").unwrap();
-    for switch in ["label:操作提示音", "label:成员进出提示音"] {
+    for switch in [
+        "label:操作提示音",
+        "label:成员进出提示音",
+        "label:静音时说话提醒",
+    ] {
         let is_on = |app: &Headless| app.screen().accessibility_state(switch).unwrap().checked;
         assert_eq!(is_on(&app), Some(Checked::True), "{switch} starts on");
         app.press(switch).unwrap();

@@ -25,8 +25,9 @@ use tokio::sync::{mpsc::WeakUnboundedSender, watch};
 use tracing::{info, warn};
 
 use crate::{
-    AecKind, AecMode, AudioState, ClientConfig, Shared, Talk, VoiceSettings,
+    AecKind, AecMode, AudioState, ClientConfig, Event, Shared, Talk, VoiceSettings,
     connection::Request,
+    reminder::Reminder,
     sound::{Player, Sound},
     stats::{self, Stats},
     update,
@@ -37,6 +38,8 @@ const POLL: Duration = Duration::from_millis(4);
 /// Playback kept ahead of the device: 40 ms.
 const PLAYBACK_AHEAD: usize = 2 * PLAYBACK_FRAME;
 const AHEAD_MS: u32 = 40;
+/// The speech probability that counts when the user chose none.
+const LIKELY_SPEECH: f32 = 0.5;
 /// How often the delays are shown.
 const MEASURE: Duration = Duration::from_secs(2);
 const DEVICE_SCAN: Duration = Duration::from_secs(1);
@@ -218,6 +221,7 @@ pub(crate) struct Worker {
     monitoring: bool,
     previewing: bool,
     muted: bool,
+    reminder: Reminder,
     deafened: bool,
     pushed: bool,
     /// Accounts by sender, for the volumes.
@@ -272,6 +276,7 @@ impl Worker {
             monitoring: false,
             previewing: false,
             muted: false,
+            reminder: Reminder::default(),
             deafened: false,
             pushed: false,
             speakers: HashMap::new(),
@@ -473,11 +478,17 @@ impl Worker {
         if settings.sounds.members && !before.sounds.members {
             self.play(Sound::Joined);
         }
+        if settings.mute_reminder && !before.mute_reminder {
+            self.play(Sound::Unheard);
+        }
         if (before.quality, before.aec) != (settings.quality, settings.aec) {
             self.open();
             return;
         }
-        let steps = |s: &VoiceSettings| (s.noise_suppression, s.automatic_gain, s.limiter);
+        let steps = |s: &VoiceSettings| {
+            let noise = s.noise_suppression;
+            (noise, s.automatic_gain, s.soften, s.limiter)
+        };
         if steps(&before) == steps(&settings) {
             if let Some(microphone) = &mut self.microphone {
                 let threshold = voice_threshold(&settings);
@@ -539,6 +550,7 @@ impl Worker {
     fn play(&mut self, sound: Sound) {
         let wanted = match sound {
             Sound::Test => true,
+            Sound::Unheard => self.settings.mute_reminder,
             Sound::Joined | Sound::Departed => self.settings.sounds.members && !self.deafened,
             _ => self.settings.sounds.own,
         };
@@ -706,6 +718,7 @@ impl Worker {
             echo_cancellation: !capture.system_aec && self.settings.aec != AecMode::Off,
             noise_suppression: self.settings.noise_suppression,
             automatic_gain: self.settings.automatic_gain,
+            soften: self.settings.soften,
             limiter: self.settings.limiter,
             gain: self.settings.input_volume,
             voice_threshold: voice_threshold(&self.settings),
@@ -724,9 +737,10 @@ impl Worker {
         };
         let stereo = microphone.capture.channels == 2;
         let length = FRAME_SAMPLES * microphone.capture.channels;
+        let mut unheard = false;
         for _ in 0..FRAMES_PER_TURN {
             if microphone.capture.samples.slots() < length {
-                return;
+                break;
             }
             let mut frame = vec![0.0; length];
             let _ = microphone.capture.samples.pop_entire_slice(&mut frame);
@@ -744,6 +758,13 @@ impl Worker {
             };
             if self.monitoring {
                 self.meter.send_replace(microphone.pipeline.meter());
+            }
+            if self.muted && !self.deafened && self.link.is_some() {
+                let threshold = voice_threshold(&self.settings).unwrap_or(LIKELY_SPEECH);
+                let speech = microphone.pipeline.meter().speech >= threshold;
+                unheard |= self.reminder.hear(speech);
+            } else {
+                self.reminder = Reminder::default();
             }
             let released = self.settings.talk == Talk::Push && !self.pushed;
             let silent = self.muted || released;
@@ -774,6 +795,13 @@ impl Worker {
                 }
                 self.speaking.insert(link.me, Instant::now());
             }
+        }
+        if unheard && self.settings.mute_reminder {
+            self.play(Sound::Unheard);
+            update(&self.shared, |s| {
+                let number = s.unheard.as_ref().map_or(1, |last| last.number + 1);
+                s.unheard = Some(Event { number, value: () });
+            });
         }
     }
 

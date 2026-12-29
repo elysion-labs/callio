@@ -30,6 +30,7 @@ const TONE: VoiceSettings = VoiceSettings {
     // A network would take the tones for noise.
     noise_suppression: Some(Suppressor::Steady),
     automatic_gain: true,
+    soften: true,
     limiter: true,
     talk: Talk::Always,
     input_volume: 1.0,
@@ -43,6 +44,7 @@ const TONE: VoiceSettings = VoiceSettings {
         members: false,
         effects: 1.0,
     },
+    mute_reminder: false,
 };
 
 /// A server that can vanish at once, like a crashed process.
@@ -805,6 +807,38 @@ async fn sounds_tell_what_happens_unless_turned_off() {
     until(&alice, "alice is back", |s| s.joined).await;
     alice.command(Command::SetMuted(false));
     stays_silent(&audio).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn speaking_while_muted_reminds_unless_turned_off() {
+    const AUDIBLE: fn(f32) -> bool = |level| level > 0.005;
+    let server = TestServer::start();
+    let audio = Arc::new(FakeBackend::new(440.0));
+    let alice = server.client("alice", &audio).await;
+    let reminds = |mute_reminder| {
+        Command::SetVoice(VoiceSettings {
+            // Everything counts as speech.
+            talk: Talk::Voice(0.0),
+            mute_reminder,
+            ..TONE
+        })
+    };
+    alice.command(reminds(false));
+    alice.command(Command::SetMuted(true));
+    alice.command(Command::Join(HALL));
+    until(&alice, "the microphone", |s| s.audio.aec.is_some()).await;
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(alice.subscribe().borrow().unheard, None);
+
+    alice.command(Command::SetMuted(false));
+    alice.command(reminds(true));
+    until_level(&audio, "turning it on plays it", AUDIBLE).await;
+    until_level(&audio, "and then", SILENT).await;
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(alice.subscribe().borrow().unheard, None, "others hear her");
+    alice.command(Command::SetMuted(true));
+    until(&alice, "a reminder", |s| s.unheard.is_some()).await;
+    until_level(&audio, "its sound", AUDIBLE).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

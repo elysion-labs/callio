@@ -88,6 +88,7 @@ icons! {
     Signal = "signal",
     SignalOff = "signal-off",
     SignalSlow = "signal-slow",
+    Soften = "soften",
     Sounds = "sounds",
     Speaker = "speaker",
     Speaking = "speaking",
