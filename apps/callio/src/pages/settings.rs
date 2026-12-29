@@ -128,6 +128,18 @@ fn devices(session: Session) -> View {
                 move |on| session.prefer(|p| p.tray = on),
             )
         }))
+        .child(when(
+            move || is_desktop() && session.preferences(|p| p.tray),
+            move || {
+                ui::switch(
+                    Icon::MiniWindow,
+                    "悬浮窗",
+                    "窗口关掉后，在桌面上显示房间里谁在说话",
+                    move || session.preferences(|p| p.mini_window),
+                    move |on| session.prefer(|p| p.mini_window = on),
+                )
+            },
+        ))
 }
 
 /// Shows while the phone may cut off a call to save power.

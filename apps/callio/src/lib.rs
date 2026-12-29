@@ -1,6 +1,7 @@
 //! Callio's user interface.
 
 mod journal;
+mod mini;
 mod pages;
 mod picture;
 mod platform;
@@ -61,7 +62,7 @@ pub fn app_with(audio: Arc<dyn AudioBackend>) -> impl IntoElement {
         attributes
     };
 
-    app_window()
+    let main = app_window()
         .id("main")
         .title("Callio")
         .default_size(size(px(760.0), px(640.0)))
@@ -80,5 +81,13 @@ pub fn app_with(audio: Arc<dyn AudioBackend>) -> impl IntoElement {
                 .bg(move || theme().background)
                 .text_color(move || theme().foreground)
                 .child(pages::shell(session))
-        })
+        });
+    if !is_desktop() {
+        // There a second window would show in the place of the first.
+        return main.into_element();
+    }
+    view()
+        .child(main)
+        .child(mini::window(session))
+        .into_element()
 }

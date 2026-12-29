@@ -69,6 +69,7 @@ icons! {
     Members = "members",
     Mic = "mic",
     MicOff = "mic-off",
+    MiniWindow = "mini-window",
     More = "more",
     Name = "name",
     Noise = "noise",

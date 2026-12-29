@@ -573,6 +573,14 @@ impl Session {
         self.snapshot(|s| s.current().cloned())
     }
 
+    /// Who is in that room, the user first.
+    pub(crate) fn members(&self) -> Vec<Member> {
+        let mut members = self.current_room().map(|r| r.members).unwrap_or_default();
+        let me = self.snapshot(|s| s.me);
+        members.sort_by_key(|member| Some(member.sender) != me);
+        members
+    }
+
     /// Who plays to the room, by sender.
     pub(crate) fn player(&self) -> Option<u32> {
         self.snapshot(|s| s.player.filter(|_| s.room.is_some()))

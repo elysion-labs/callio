@@ -42,6 +42,35 @@ pub(crate) fn avatar(
         }))
 }
 
+/// Puts the green edge around an [`avatar`] while its person speaks. One that `dims` is
+/// darker the rest of the time.
+pub(crate) fn ring(avatar: View, speaks: impl Fn() -> bool + Copy + 'static, dims: bool) -> View {
+    motion::smooth(avatar, motion::FAST)
+        .outline(px(1.0))
+        .outline_color(|| tokens::success().opacity(0.0))
+        .style_when(speaks, |s| s.outline_color(tokens::success))
+        .style_when(move || dims && !speaks(), |s| s.opacity(0.6))
+}
+
+/// Stands for the people whose [`avatar`] has no room.
+pub(crate) fn more_people(side: f32, count: impl Fn() -> usize + 'static) -> View {
+    view()
+        .size(px(side))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(move || theme().secondary)
+        .shadow(tokens::raised())
+        .child(
+            text(move || format!("+{}", count()))
+                .text_xs()
+                .tabular_nums()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(tokens::muted),
+        )
+}
+
 /// The user's own picture. A press anywhere on it changes it.
 pub(crate) fn avatar_button(
     side: f32,

@@ -13,6 +13,7 @@ mod meter;
 mod modal;
 pub(crate) mod motion;
 mod notice;
+mod preview;
 mod segments;
 mod select;
 mod slider;
@@ -26,7 +27,7 @@ mod tokens;
 mod tray;
 
 pub(crate) use art::{Art, art, cheer, emoji};
-pub(crate) use avatar::{avatar, avatar_button, avatars, picture_badge};
+pub(crate) use avatar::{avatar, avatar_button, avatars, more_people, picture_badge, ring};
 pub(crate) use button::{
     Edge, Variant, bare_button, button, content_button, icon_button, list_action, list_action_of,
     pad, person_action, person_line, quiet_button,
@@ -39,6 +40,7 @@ pub(crate) use menu::{Choice, menu_key};
 pub(crate) use meter::{meter, progress};
 pub(crate) use modal::{modal, modal_scroll, modal_title};
 pub(crate) use notice::{Tone, notice};
+pub(crate) use preview::{bar, preview};
 pub(crate) use segments::segments;
 pub(crate) use select::{device_select, select_field};
 pub(crate) use slider::slider;

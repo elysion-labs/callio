@@ -59,6 +59,8 @@ pub(crate) struct Preferences {
     pub(crate) output_volume: u8,
     /// Closing the window keeps the app beside the clock. Only desktops can choose.
     pub(crate) tray: bool,
+    /// Then shows the people in the room in a small window. Only desktops can choose.
+    pub(crate) mini_window: bool,
     pub(crate) music: bool,
     pub(crate) echo: Echo,
     /// Off keeps the choice below for later.
@@ -99,6 +101,7 @@ impl Default for Preferences {
             input_volume: 100,
             output_volume: 100,
             tray: true,
+            mini_window: true,
             music: false,
             echo: Echo::default(),
             noise_suppression: true,

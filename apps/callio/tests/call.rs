@@ -1223,6 +1223,58 @@ fn a_call_goes_on_beside_the_clock() {
     }
 }
 
+/// The left and the right edge of the small bar on the desktop.
+fn edges_of_mini(app: &mut Headless) -> (f32, f32) {
+    let bounds = app.window_state("mini").unwrap().unwrap().bounds;
+    let left = bounds.origin.x.0;
+    (left, left + bounds.size.width.0)
+}
+
+#[test]
+fn a_bar_on_the_desktop_shows_the_room_while_the_window_is_closed() {
+    let server = TestServer::start();
+    let friend = server.friend("小红", &server.setup_code, 0.0);
+    friend.command(Command::Join(1));
+    let other = server.friend("小刚", "", 0.0);
+    let mut app = start_in_a_window(server.signed_in(server.register("小明", "")));
+    app.wait_for_within("text:大厅", WAIT).unwrap();
+    // Outside a room there is nothing to show.
+    app.press_window_close("main").unwrap();
+    until_shown(&mut app, false);
+    assert_eq!(app.window_ids().unwrap(), ["main"]);
+    app.reopen().unwrap();
+    until_shown(&mut app, true);
+
+    app.press("text:大厅").unwrap();
+    until_tray(&mut app, "Callio · 大厅");
+    assert_eq!(app.window_ids().unwrap(), ["main"]);
+    app.press_window_close("main").unwrap();
+    app.wait_for_within("text:2 人", WAIT).unwrap();
+    let (left, right) = edges_of_mini(&mut app);
+    assert!(right > 1_800.0, "it is not on the right: {left}, {right}");
+
+    // It grows to the left.
+    other.command(Command::Join(1));
+    app.wait_for_within("text:3 人", WAIT).unwrap();
+    let (wider, same) = edges_of_mini(&mut app);
+    assert!(wider < left, "{wider} is not left of {left}");
+    assert!((same - right).abs() < 0.5, "{same} is not {right}");
+
+    assert!(app.wait_for("id:mini-people").is_err());
+    app.hover("text:3 人").unwrap();
+    app.wait_for("id:mini-people").unwrap();
+
+    app.reopen().unwrap();
+    app.wait_for_gone("text:3 人", WAIT).unwrap();
+    assert_eq!(app.window_ids().unwrap(), ["main"]);
+
+    app.press("label:设置").unwrap();
+    app.press("label:悬浮窗").unwrap();
+    app.press_window_close("main").unwrap();
+    until_shown(&mut app, false);
+    assert_eq!(app.window_ids().unwrap(), ["main"]);
+}
+
 #[test]
 fn without_the_tray_closing_the_window_quits() {
     let mut app = start_in_a_window(vec![(

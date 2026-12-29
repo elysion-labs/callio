@@ -32,15 +32,7 @@ fn force(emoji: Emoji) -> (f32, u8) {
 }
 
 pub(crate) fn room(session: Session) -> AnyElement {
-    let members = computed(move || {
-        let mut members = session
-            .current_room()
-            .map(|r| r.members)
-            .unwrap_or_default();
-        let me = session.snapshot(|s| s.me);
-        members.sort_by_key(|member| Some(member.sender) != me);
-        members
-    });
+    let members = computed(move || session.members());
     view()
         .flex_1()
         .min_h(px(0.0))
