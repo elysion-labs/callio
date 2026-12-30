@@ -53,7 +53,7 @@ callio-transport = { path = "../../crates/callio-transport" }
 nsh-engine = { version = "0.11.0", default-features = false }
 nsh-testing = { version = "0.11.0", default-features = false }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
-tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "time"] }
 
 [profile.dev.package."*"]
 opt-level = 2

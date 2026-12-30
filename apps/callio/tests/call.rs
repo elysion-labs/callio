@@ -30,7 +30,7 @@ use nsh_core::{
 };
 use nsh_engine::{EngineConfig, Root};
 use nsh_testing::{DragOptions, Headless, MemoryStorage, Screen};
-use tokio::runtime::Runtime;
+use tokio::{net::UdpSocket, runtime::Runtime, sync::watch};
 
 const WAIT: Duration = Duration::from_secs(10);
 const PASSWORD: &str = "correct horse";
@@ -1490,4 +1490,182 @@ fn a_server_of_another_version_lets_nobody_in_until_it_is_updated() {
     server.serve();
     app.press("role:button[重试]").unwrap();
     app.wait_for_within("text:大厅", WAIT).unwrap();
+}
+
+/// The way to a server, on which its answers can be held up.
+struct SlowWay {
+    addr: SocketAddr,
+    is_open: watch::Sender<bool>,
+}
+
+impl SlowWay {
+    fn to(server: &TestServer) -> Self {
+        Self::again(server, "127.0.0.1:0".parse().unwrap())
+    }
+
+    /// It ends with the runtime of the server. This makes another one at its address.
+    fn again(server: &TestServer, addr: SocketAddr) -> Self {
+        let _entered = server.runtime.enter();
+        let bind = |addr| std::net::UdpSocket::bind(addr).unwrap();
+        let socket = |socket: std::net::UdpSocket| {
+            socket.set_nonblocking(true).unwrap();
+            Arc::new(UdpSocket::from_std(socket).unwrap())
+        };
+        let front = bind(addr);
+        let addr = front.local_addr().unwrap();
+        let front = socket(front);
+        let target = server.addr;
+        let (is_open, opened) = watch::channel(true);
+        tokio::spawn(async move {
+            let mut ways = HashMap::new();
+            let mut packet = [0; 2_048];
+            loop {
+                // Windows tells here that an earlier packet found nobody.
+                let Ok((length, client)) = front.recv_from(&mut packet).await else {
+                    continue;
+                };
+                let back = ways.entry(client).or_insert_with(|| {
+                    let back = socket(bind("127.0.0.1:0".parse().unwrap()));
+                    let (front, answers) = (Arc::clone(&front), Arc::clone(&back));
+                    let mut opened = opened.clone();
+                    tokio::spawn(async move {
+                        let mut packet = [0; 2_048];
+                        loop {
+                            let Ok(length) = answers.recv(&mut packet).await else {
+                                continue;
+                            };
+                            if opened.wait_for(|open| *open).await.is_err() {
+                                return;
+                            }
+                            let _ = front.send_to(&packet[..length], client).await;
+                        }
+                    });
+                    back
+                });
+                let _ = back.send_to(&packet[..length], target).await;
+            }
+        });
+        Self { addr, is_open }
+    }
+
+    fn link(&self, server: &TestServer, code: &str) -> String {
+        Link {
+            server: self.addr.to_string(),
+            fingerprint: server.identity.fingerprint(),
+            code: code.to_owned(),
+        }
+        .to_string()
+    }
+
+    fn close(&self) {
+        self.is_open.send_replace(false);
+    }
+
+    /// Lets the answers through and gives the app time to take them.
+    fn open(&self, app: &mut Headless) {
+        self.is_open.send_replace(true);
+        let begun = Instant::now();
+        while begun.elapsed() < Duration::from_secs(4) {
+            std::thread::sleep(Duration::from_millis(20));
+            app.catch_up();
+        }
+    }
+}
+
+fn find(app: &mut Headless, link: &str) {
+    app.type_text("label:邀请链接", link).unwrap();
+    app.press("role:button[下一步]").unwrap();
+    app.wait_for("text:正在连接").unwrap();
+}
+
+#[test]
+fn a_server_that_answers_after_the_user_went_back_is_ignored() {
+    let (first, second) = (TestServer::start(), TestServer::start());
+    first.register("小红", &first.setup_code);
+    let way = SlowWay::to(&first);
+    let mut app = start(Vec::new());
+    app.wait_for("text:和朋友开口就聊").unwrap();
+    app.press("role:button[连接服务器]").unwrap();
+    way.close();
+    find(&mut app, &way.link(&first, ""));
+    app.press("role:button[返回]").unwrap();
+    app.wait_for("text:和朋友开口就聊").unwrap();
+    way.open(&mut app);
+    app.wait_for("text:和朋友开口就聊").unwrap();
+
+    // Another server does not have to wait for the first one, and stays.
+    app.press("role:button[连接服务器]").unwrap();
+    way.close();
+    app.wait_for("role:button[下一步]").unwrap();
+    app.press("role:button[下一步]").unwrap();
+    app.wait_for("text:正在连接").unwrap();
+    app.press("role:button[返回]").unwrap();
+    app.press("role:button[连接服务器]").unwrap();
+    app.press("text:手动填写").unwrap();
+    app.wait_for("label:服务器地址").unwrap();
+    let address = second.address();
+    app.type_text("label:服务器地址", &address.host).unwrap();
+    app.type_text("label:证书指纹", &address.fingerprint.to_string())
+        .unwrap();
+    app.press("role:button[下一步]").unwrap();
+    app.wait_for_within("text:创建所有者账号", WAIT).unwrap();
+    way.open(&mut app);
+    app.wait_for("text:创建所有者账号").unwrap();
+}
+
+#[test]
+fn a_sign_in_that_ends_after_the_user_went_back_is_ignored() {
+    let server = TestServer::start();
+    server.register("小明", &server.setup_code);
+    let way = SlowWay::to(&server);
+    let storage = MemoryStorage::new(Vec::new());
+    let mut config = config(Vec::new());
+    config.storage = Some(storage.clone());
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("text:和朋友开口就聊").unwrap();
+    app.press("role:button[连接服务器]").unwrap();
+    find(&mut app, &way.link(&server, ""));
+    app.wait_for_within("text:注册账号", WAIT).unwrap();
+    app.press("text:登录").unwrap();
+    app.type_text("label:名字", "小明").unwrap();
+    app.type_text("label:密码", PASSWORD).unwrap();
+    way.close();
+    app.press("role:button[登录]").unwrap();
+    app.press("role:button[返回]").unwrap();
+    way.open(&mut app);
+    app.wait_for("role:button[下一步]").unwrap();
+    assert!(!storage.entries().contains_key("token"));
+
+    // The next time counts.
+    app.press("role:button[下一步]").unwrap();
+    app.wait_for_within("role:button[登录]", WAIT).unwrap();
+    app.press("role:button[登录]").unwrap();
+    app.wait_for_within("text:选个头像", WAIT).unwrap();
+    assert!(storage.entries().contains_key("token"));
+}
+
+#[test]
+fn a_retry_that_works_after_the_user_left_for_another_server_is_ignored() {
+    let mut server = TestServer::start();
+    let token = server.register("小明", &server.setup_code);
+    server.stop();
+    let entered = server.runtime.enter();
+    let endpoint = server_endpoint(server.addr, &server.identity).unwrap();
+    server.runtime.spawn(refuse_all(endpoint));
+    drop(entered);
+    let way = SlowWay::to(&server);
+    let mut storage = server.signed_in(token);
+    storage[0].1 = way.addr.to_string();
+    let mut app = start(storage);
+    app.wait_for_within("text:版本不兼容", WAIT).unwrap();
+
+    server.stop();
+    server.serve();
+    let way = SlowWay::again(&server, way.addr);
+    way.close();
+    app.press("role:button[重试]").unwrap();
+    app.wait_for("text:正在连接").unwrap();
+    app.press("role:button[换个服务器]").unwrap();
+    way.open(&mut app);
+    app.wait_for("role:button[下一步]").unwrap();
 }

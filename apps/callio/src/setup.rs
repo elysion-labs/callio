@@ -80,7 +80,10 @@ pub(crate) struct Setup {
     pub(crate) password: Signal<String>,
     /// Create an account instead of signing in to one.
     pub(crate) registering: Signal<bool>,
+    /// An attempt to find a server or to sign in runs.
     pub(crate) busy: Signal<bool>,
+    /// Counts the attempts. What an old one brings is ignored.
+    attempts: Stored<u64>,
     problem: Signal<Option<Problem>>,
     found: Signal<Option<(ServerAddress, ServerInfo)>>,
 }
@@ -99,6 +102,7 @@ impl Setup {
             password: signal(String::new()),
             registering: signal(true),
             busy: signal(false),
+            attempts: stored(0),
             problem: signal(None),
             found: signal(None),
         }
@@ -133,13 +137,44 @@ impl Setup {
         self.owning() || (self.registering.get() && self.server(|info| !info.open) == Some(true))
     }
 
+    /// Begins an attempt, which counts until the next one or [`abandon`](Self::abandon).
+    pub(crate) fn begin(&self) -> u64 {
+        self.busy.set(true);
+        self.attempts.with(|attempts| {
+            *attempts += 1;
+            *attempts
+        })
+    }
+
+    /// Ends an attempt. `false` means that nobody waits for it any more, so that nothing
+    /// may come of it.
+    #[must_use]
+    pub(crate) fn finish(&self, attempt: u64) -> bool {
+        let counts = self.attempts.get() == attempt;
+        if counts {
+            self.abandon();
+        }
+        counts
+    }
+
+    /// Makes the attempt that runs an old one, because the user went elsewhere.
+    pub(crate) fn abandon(&self) {
+        self.attempts.with(|attempts| *attempts += 1);
+        self.busy.set(false);
+    }
+
     /// Reads the address and asks the server what it is. Fails without an error where
-    /// something is missing in the form.
+    /// something is missing in the form, or when the attempt is an old one by then.
     pub(crate) async fn find(self) -> Result<(), Option<SignInError>> {
         self.clear_problem();
         let (server, code) = self.address().ok_or(None)?;
         self.turn_to(&server, code);
-        match self.ask(&server).await {
+        let attempt = self.begin();
+        let answer = ask(&server).await;
+        if !self.finish(attempt) {
+            return Err(None);
+        }
+        match answer {
             Ok(info) => {
                 // Without an invite, only people who have an account get in.
                 if info.claimed && !info.open && self.code.with_untracked(String::is_empty) {
@@ -153,20 +188,6 @@ impl Setup {
                 Err(Some(error))
             }
         }
-    }
-
-    /// Asks a server what it is.
-    pub(crate) async fn ask(self, server: &ServerAddress) -> Result<ServerInfo, SignInError> {
-        self.busy.set(true);
-        let answer = match look_up(server.clone()) {
-            Ok(answer) => answer.await.unwrap_or(Err(SignInError::Unreachable)),
-            Err(error) => {
-                tracing::error!("cannot look for the server: {error}");
-                Err(SignInError::Unreachable)
-            }
-        };
-        self.busy.set(false);
-        answer
     }
 
     /// Forgets what was typed for another server: this one must not get to know it.
@@ -219,8 +240,9 @@ impl Setup {
         Some((ServerAddress { host, fingerprint }, None))
     }
 
-    /// Creates the account or signs in, and remembers it.
-    pub(crate) async fn enter(self) -> Option<(Saved, Account)> {
+    /// Creates the account or signs in. The attempt goes on until
+    /// [`finish`](Self::finish), and only then the account may be [kept](Self::keep).
+    pub(crate) async fn enter(self) -> Option<(u64, Saved, Account)> {
         self.clear_problem();
         let (server, info) = self.found.get_untracked()?;
         let text = |field: Signal<String>| field.get_untracked().trim().to_owned();
@@ -242,7 +264,7 @@ impl Setup {
             return None;
         }
         let _ = Storage::set_item("name", name.as_str());
-        self.busy.set(true);
+        let attempt = self.begin();
         let answer = if creating {
             let auth = Auth::Register {
                 name,
@@ -260,27 +282,27 @@ impl Setup {
             match request(&server, auth(code)).await {
                 // The password was right. The link that made the account brings a code
                 // that works only once.
-                Err(SignInError::Refused(ErrorCode::InvalidCode)) if used => {
+                Err(SignInError::Refused(ErrorCode::InvalidCode))
+                    if used && self.attempts.get() == attempt =>
+                {
                     request(&server, auth(String::new())).await
                 }
                 answer => answer,
             }
         };
-        self.busy.set(false);
         match answer {
             Ok((account, token)) => {
-                self.password.set(String::new());
-                self.code.set(String::new());
-                self.link.set(String::new());
                 let saved = Saved {
                     server,
                     name: info.name,
                     token,
                 };
-                saved.save();
-                Some((saved, account))
+                Some((attempt, saved, account))
             }
             Err(error) => {
+                if !self.finish(attempt) {
+                    return None;
+                }
                 let field = match error {
                     SignInError::Refused(ErrorCode::InvalidCode) if self.needs_code_untracked() => {
                         Field::Code
@@ -305,8 +327,27 @@ impl Setup {
         }
     }
 
+    /// Remembers the account, and forgets what the user typed to get in.
+    pub(crate) fn keep(&self, saved: &Saved) {
+        self.password.set(String::new());
+        self.code.set(String::new());
+        self.link.set(String::new());
+        saved.save();
+    }
+
     fn needs_code_untracked(self) -> bool {
         untracked(|| self.needs_code())
+    }
+}
+
+/// Asks a server what it is.
+pub(crate) async fn ask(server: &ServerAddress) -> Result<ServerInfo, SignInError> {
+    match look_up(server.clone()) {
+        Ok(answer) => answer.await.unwrap_or(Err(SignInError::Unreachable)),
+        Err(error) => {
+            tracing::error!("cannot look for the server: {error}");
+            Err(SignInError::Unreachable)
+        }
     }
 }
 

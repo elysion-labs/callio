@@ -29,7 +29,7 @@ use crate::{
     picture,
     platform::{self, CallEvent, CallService},
     preferences::{Hearing, People, Preferences, TalkMode, load_people, save_people},
-    setup::{Field, Saved, Setup, explain, refusal},
+    setup::{Field, Saved, Setup, ask, explain, refusal},
     ui::{Feel, Icon, enable_haptics, feel, motion},
     updates,
 };
@@ -781,6 +781,8 @@ impl Session {
     // Moving around.
 
     pub(crate) fn show(&self, page: Page) {
+        // Nothing that the user went away from may bring them back.
+        self.setup.abandon();
         self.setup.clear_problem();
         self.page.set(page);
         self.put_down();
@@ -904,8 +906,13 @@ impl Session {
         let Some(saved) = session.waiting.get() else {
             return session.find_server();
         };
+        let attempt = session.setup.begin();
         session.run(async move {
-            match session.setup.ask(&saved.server).await {
+            let answer = ask(&saved.server).await;
+            if !session.setup.finish(attempt) {
+                return;
+            }
+            match answer {
                 Ok(_) => {
                     if session.start(saved) {
                         session.show(Page::Rooms);
@@ -923,17 +930,21 @@ impl Session {
             return;
         }
         session.run(async move {
-            let last = Saved::last_server();
-            let Some((saved, account)) = session.setup.enter().await else {
+            let Some((attempt, saved, account)) = session.setup.enter().await else {
                 return;
             };
+            // Without the microphone the user can still listen.
+            platform::request_permissions().await;
+            if !session.setup.finish(attempt) {
+                return;
+            }
+            let last = Saved::last_server();
+            session.setup.keep(&saved);
             if last != Some(saved.server.fingerprint) {
                 // Other people have these numbers on another server.
                 session.people.set(People::default());
                 save_people(&People::default());
             }
-            // Without the microphone the user can still listen.
-            platform::request_permissions().await;
             if session.start(saved) {
                 session.show(if account.avatar.is_none() {
                     Page::ChoosePicture
