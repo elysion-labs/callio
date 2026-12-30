@@ -397,6 +397,17 @@ impl Connector {
         update(&self.shared, |s| s.problem = Some(event));
     }
 
+    /// Reports that a room is full, unless the user asked for another move meanwhile.
+    fn report_full(&self) {
+        update(&self.shared, |s| {
+            // Asked with the snapshot locked, so that no move comes between this and the
+            // report.
+            if self.is_up_to_date() {
+                s.problem = Some(self.event(Problem::Refused(ErrorCode::RoomFull)));
+            }
+        });
+    }
+
     /// Remembers what the user wants while `work` runs. `None` means that the client
     /// closed.
     async fn while_open<T>(
@@ -982,12 +993,13 @@ impl Connector {
                         self.wish(None);
                     }
                 }
+                let mut given_up = false;
                 if let Some((Some(_), aim)) = session.moving.get()
                     && matches!(code, ErrorCode::RoomFull | ErrorCode::NoSuchRoom)
                 {
                     session.arrived();
-                    // Otherwise the user already wants something else.
-                    if self.aims.get() == aim {
+                    given_up = self.aims.get() != aim;
+                    if !given_up {
                         // The server kept this client where it was.
                         match session.linked.get() {
                             Some(room) => self.want(room),
@@ -1006,7 +1018,13 @@ impl Connector {
                     let rooms = self.shared.borrow().rooms.clone();
                     self.show(rooms, session);
                 }
-                self.report(Problem::Refused(code));
+                match code {
+                    // Only entering a room is refused like this. The other codes may answer
+                    // for something else that the user asked for.
+                    ErrorCode::RoomFull if given_up => debug!("a room given up is full"),
+                    ErrorCode::RoomFull => self.report_full(),
+                    _ => self.report(Problem::Refused(code)),
+                }
             }
             ServerMessage::Greeting(_) | ServerMessage::Welcome { .. } => {}
         }

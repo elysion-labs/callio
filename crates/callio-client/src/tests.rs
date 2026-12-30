@@ -21,6 +21,8 @@ const WAIT: Duration = Duration::from_secs(10);
 const A_WHILE: Duration = Duration::from_millis(300);
 /// The room every server starts with.
 const HALL: u32 = 1;
+const FULL: Problem = Problem::Refused(ErrorCode::RoomFull);
+const DENIED: Problem = Problem::Refused(ErrorCode::NotAllowed);
 
 /// A server with the rooms "den", for two, and "attic".
 struct House {
@@ -190,7 +192,8 @@ fn names(s: &Snapshot, room: u32) -> Vec<&str> {
     members.map(|m| m.account.name.as_str()).collect()
 }
 
-/// The next problem that shows after `ask`. Requests and answers keep their order, so all
+/// The next problem that shows after `ask`, or the last one of several that come together:
+/// [`problems`] tells how many. Requests and answers keep their order, so all
 /// that was asked for before has been dealt with then.
 async fn next_problem(client: &Client, ask: impl FnOnce()) -> Problem {
     let number = |s: &Snapshot| s.problem.as_ref().map_or(0, |problem| problem.number);
@@ -217,6 +220,19 @@ impl Gate {
     async fn pass_one(&mut self) {
         assert!(self.on.send(self.held.try_recv().unwrap()).is_ok());
         sleep(A_WHILE).await;
+    }
+
+    /// Lets one request through, and waits until the server answered it. Tells the next
+    /// problem, which is this one unless the request was refused and that shows.
+    async fn pass_one_and_ask(&mut self, client: &Client) -> Problem {
+        assert!(self.on.send(self.held.try_recv().unwrap()).is_ok());
+        next_problem(client, || self.ask_in_vain()).await
+    }
+
+    /// Something else that the server refuses.
+    fn ask_in_vain(&self) {
+        let request = Request::Send(ClientMessage::DeleteRoom { room: HALL });
+        assert!(self.on.send(request).is_ok());
     }
 
     /// Lets one request through to a client that is not connected, and waits until it was
@@ -338,6 +354,13 @@ async fn a_room_on_the_way_does_not_undo_the_next_one() {
     plays_only_in(&bob, house.attic).await;
 }
 
+/// How many problems showed so far.
+fn problems(client: &Client) -> u64 {
+    let snapshots = client.subscribe();
+    let problem = snapshots.borrow().problem.clone();
+    problem.map_or(0, |problem| problem.number)
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_full_room_does_not_undo_the_next_one() {
     let house = House::new().await;
@@ -346,15 +369,67 @@ async fn a_full_room_does_not_undo_the_next_one() {
     let mut gate = Gate::close(&mut bob);
     bob.command(Command::Join(house.den));
     bob.command(Command::Join(house.attic));
-    gate.pass_one().await;
-    let now = until(&bob, "the den refuses", |s| s.problem.is_some()).await;
-    let problem = now.problem.unwrap().value;
-    assert_eq!(problem, Problem::Refused(ErrorCode::RoomFull));
+    // The user gave the den up before it refused, so that does not show.
+    assert_eq!(gate.pass_one_and_ask(&bob).await, DENIED);
+    assert_eq!(problems(&bob), 1);
     let now = bob.subscribe().borrow().clone();
     assert_eq!((now.room, now.joined), (Some(house.attic), false));
     bob.command(play("new"));
     gate.pass_all();
     plays_only_in(&bob, house.attic).await;
+    assert_eq!(problems(&bob), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_after_leaving_does_not_show() {
+    let house = House::new().await;
+    let _carol = house.fill_the_den().await;
+    let mut bob = house.bob(house.addr).await;
+    let mut gate = Gate::close(&mut bob);
+    bob.command(Command::Join(house.den));
+    bob.command(Command::Leave);
+    assert_eq!(gate.pass_one_and_ask(&bob).await, DENIED);
+    assert_eq!(gate.pass_one_and_ask(&bob).await, DENIED);
+    until(&house.owner, "bob is out", |s| names(s, HALL).is_empty()).await;
+    assert_eq!(bob.subscribe().borrow().room, None);
+    assert_eq!(problems(&bob), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_shows_while_the_user_still_waits_for_that_room() {
+    let house = House::new().await;
+    let _carol = house.fill_the_den().await;
+    let mut bob = house.bob(house.addr).await;
+    let mut gate = Gate::close(&mut bob);
+    bob.command(Command::Join(house.den));
+    assert_eq!(next_problem(&bob, || gate.pass_all()).await, FULL);
+    // It goes on where bob was.
+    until(&bob, "bob is back", |s| plays(s, HALL, "old")).await;
+    assert_eq!(next_problem(&bob, || gate.ask_in_vain()).await, DENIED);
+    assert_eq!(problems(&bob), 2);
+
+    // Asked for twice, the second time not known to the connection yet. That is refused
+    // too, and shows then.
+    bob.command(Command::Join(house.den));
+    bob.command(Command::Join(house.den));
+    assert_eq!(gate.pass_one_and_ask(&bob).await, DENIED);
+    assert_eq!(next_problem(&bob, || gate.pass_all()).await, FULL);
+    until(&bob, "bob is back again", |s| plays(s, HALL, "old")).await;
+    assert_eq!(problems(&bob), 4);
+
+    // Out and in again: only the last try counts, and leaves bob outside.
+    for command in [
+        Command::Join(house.den),
+        Command::Leave,
+        Command::Join(house.den),
+    ] {
+        bob.command(command);
+    }
+    assert_eq!(gate.pass_one_and_ask(&bob).await, DENIED);
+    assert_eq!(next_problem(&bob, || gate.pass_all()).await, FULL);
+    let after = bob.subscribe().borrow().clone();
+    assert_eq!((after.room, after.joined), (None, false));
+    assert_eq!(problems(&bob), 6);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -381,23 +456,34 @@ async fn a_late_refusal_does_not_answer_for_the_next_try() {
     let bob = house.bob(way.addr).await;
 
     way.holds.store(true, SeqCst);
+    // The server and the connection keep the order: who sees bob muted knows that the den
+    // refused, and who sees bob unmuted again that the connection knows the next try.
+    let bobs = |s: &Snapshot, muted: bool| {
+        let mut members = s.rooms.iter().flat_map(|room| &room.members);
+        members.any(|m| m.account.name == "bob" && m.presence.muted == muted)
+    };
     bob.command(Command::Join(house.den));
-    // The server refuses that.
-    sleep(A_WHILE).await;
+    bob.command(Command::SetMuted(true));
+    until(&house.owner, "the den refused", |s| bobs(s, true)).await;
     house.owner.command(Command::Leave);
     until(&house.owner, "the den has a place", |s| {
-        let mut rooms = s.rooms.iter();
-        rooms.any(|room| room.id == house.den && room.members.len() == 1)
+        names(s, house.den) == ["carol"]
     })
     .await;
     bob.command(Command::Leave);
     bob.command(Command::Join(house.den));
     bob.command(play("new"));
-    sleep(A_WHILE).await;
-    assert_eq!(bob.subscribe().borrow().problem, None);
-    way.holds.store(false, SeqCst);
-    until(&bob, "the refusal", |s| s.problem.is_some()).await;
+    bob.command(Command::SetMuted(false));
+    until(&house.owner, "the next try is known", |s| bobs(s, false)).await;
+    assert_eq!(problems(&bob), 0);
+    // It comes after the old refusal.
+    let ask = || {
+        bob.command(Command::DeleteRoom(HALL));
+        way.holds.store(false, SeqCst);
+    };
+    assert_eq!(next_problem(&bob, ask).await, DENIED);
     plays_only_in(&bob, house.den).await;
+    assert_eq!(problems(&bob), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -442,12 +528,7 @@ async fn a_move_while_the_server_is_away_ends_in_the_next_room() {
     .await;
     // What bob might wrongly play begins at the latest between these two.
     for _ in 0..2 {
-        let ask = || {
-            let request = Request::Send(ClientMessage::DeleteRoom { room: HALL });
-            assert!(gate.on.send(request).is_ok());
-        };
-        let denied = Problem::Refused(ErrorCode::NotAllowed);
-        assert_eq!(next_problem(&bob, ask).await, denied);
+        assert_eq!(next_problem(&bob, || gate.ask_in_vain()).await, DENIED);
     }
     let now = bob.subscribe().borrow().clone();
     assert_eq!(names(&now, HALL), ["owner"]);
