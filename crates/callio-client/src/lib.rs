@@ -171,7 +171,8 @@ pub enum Command {
     SetDeafened(bool),
     /// Hold or release the key of [`Talk::Push`].
     SetPushed(bool),
-    /// Release or take back the audio devices while staying in the room.
+    /// Release or take back the audio devices while staying in the room. What this client
+    /// plays to the room pauses too, without giving up its turn.
     SetHeld(bool),
     /// Run the devices outside a room too and measure the microphone, see
     /// [`Client::meter`].
@@ -577,7 +578,11 @@ impl Client {
                 self.ask(Request::Deafened(deafened));
             }
             Command::SetPushed(pushed) => self.tell(voice::Command::Pushed(pushed)),
-            Command::SetHeld(held) => self.tell(voice::Command::Hold(held)),
+            Command::SetHeld(held) => {
+                // First, so that it takes what the connection gives it to play afterwards.
+                self.tell(voice::Command::Hold(held));
+                self.ask(Request::Hold(held));
+            }
             Command::SetMonitoring(on) => self.tell(voice::Command::Monitor(on)),
             Command::SetPreviewing(on) => self.tell(voice::Command::Preview(on)),
             Command::PlayChime => self.tell(voice::Command::Play(Sound::Test)),

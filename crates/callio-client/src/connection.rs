@@ -52,6 +52,8 @@ pub(crate) enum Request {
     Leave,
     Muted(bool),
     Deafened(bool),
+    /// Whether what this client plays pauses.
+    Hold(bool),
     SetAvatar(Option<Vec<u8>>),
     /// Whether to get what others play.
     Hear(bool),
@@ -155,6 +157,8 @@ pub(crate) struct Connector {
     /// Counts what this client was to play, so that nothing old is taken for the new.
     taps: Cell<u64>,
     hears: Cell<bool>,
+    /// The call is held: nothing plays, but the turn to play stays.
+    held: Cell<bool>,
     /// The room to be in, kept across connections.
     wanted: Cell<Option<u32>>,
     /// The room this client was last in, also kept across connections.
@@ -216,6 +220,7 @@ impl Connector {
             source_room: Cell::new(None),
             taps: Cell::new(0),
             hears: Cell::new(config.voice.music_volume > 0.0),
+            held: Cell::new(false),
             wanted: Cell::new(None),
             inside: Cell::new(None),
             presence: Cell::default(),
@@ -329,6 +334,7 @@ impl Connector {
                 }
                 Request::Leave => self.left(),
                 Request::Hear(hears) => self.hears.set(hears),
+                Request::Hold(held) => self.held.set(held),
                 Request::StopPlaying(_) => {
                     self.wish(None);
                 }
@@ -574,6 +580,14 @@ impl Connector {
                     self.hears.set(hears);
                     continue;
                 }
+                Request::Hold(held) => {
+                    if self.held.replace(held) != held {
+                        // What is on its way comes too late.
+                        self.taps.set(self.taps.get() + 1);
+                        self.tap(session);
+                    }
+                    continue;
+                }
                 // It must not play where the user did not ask for it, such as in the last
                 // room when the next one was full.
                 Request::Play(_, room) if room != self.wanted.get() => continue,
@@ -653,7 +667,7 @@ impl Connector {
 
     /// Starts to listen to what the user chose, if this client is the one that plays.
     fn tap(&self, session: &Session) {
-        let here = session.linked.get() == self.source_room.get();
+        let here = session.linked.get() == self.source_room.get() && !self.held.get();
         if session.player.get() != Some(session.me) || !here || session.stopping.get() {
             return;
         }

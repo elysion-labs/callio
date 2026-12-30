@@ -189,7 +189,8 @@ struct Microphone {
 
 /// What this client plays to the room.
 struct Playing {
-    /// None once it ended, until something else comes or the server agrees.
+    /// None once it ended, until something else comes or the server agrees, and while the
+    /// call is held.
     tap: Option<Tap>,
     number: u64,
     encoder: MusicEncoder,
@@ -377,6 +378,11 @@ impl Worker {
             Command::Hold(held) => {
                 if self.held != held {
                     self.held = held;
+                    if held && let Some(playing) = &mut self.playing {
+                        // The connection brings another one when the call goes on.
+                        retire(playing.tap.take());
+                        playing.aloud.clear();
+                    }
                     update(&self.shared, |s| s.held = held);
                     self.open();
                 }
@@ -450,6 +456,8 @@ impl Worker {
             }
             Command::Settings(settings) => self.change(settings),
             Command::Player(player) => self.set_player(player),
+            // It was on its way already.
+            Command::Tapped { tap, .. } if self.held => retire(Some(tap)),
             Command::Tapped { number, tap } => self.play_from(number, tap),
             Command::Watch(watching) => self.watching = watching,
             Command::Devices(Ok(devices)) => {

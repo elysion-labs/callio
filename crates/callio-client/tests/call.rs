@@ -8,7 +8,7 @@ use std::{
 };
 
 use callio_audio_device::{
-    AudioBackend, AudioError, AudioSelection, AudioSession, Capture, DeviceList, OpenRequest,
+    AudioBackend, AudioError, AudioSelection, AudioSession, Capture, DeviceList, OpenRequest, Tap,
     fake::{FakeBackend, device},
 };
 use callio_client::{
@@ -1445,4 +1445,86 @@ async fn what_waits_does_not_pass_a_change(waiting: usize) {
             sleep(Duration::from_millis(50)).await;
         }
     }
+}
+
+/// Devices that take a while to listen to a program.
+struct Slow(Arc<FakeBackend>);
+
+impl Slow {
+    const TIME: Duration = Duration::from_millis(400);
+}
+
+impl AudioBackend for Slow {
+    fn devices(&self) -> Result<DeviceList, AudioError> {
+        self.0.devices()
+    }
+
+    fn open(&self, request: &OpenRequest) -> AudioSession {
+        self.0.open(request)
+    }
+
+    fn listen(&self, source: Source) -> Result<Tap, AudioError> {
+        std::thread::sleep(Self::TIME);
+        self.0.listen(source)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_call_plays_nothing_to_the_others_until_it_goes_on() {
+    let server = TestServer::start();
+    let audio = [(); 2].map(|()| Arc::new(FakeBackend::new(0.0)));
+    let owner = server.client("owner", &audio[0]).await;
+    let token = server.register("bob", "").await.unwrap();
+    let bob = server.start_with(token, TONE, Arc::new(Slow(Arc::clone(&audio[1]))));
+    for client in [&owner, &bob] {
+        client.command(Command::Join(HALL));
+        client.command(Command::SetMuted(true));
+        until(client, "music is known", |s| s.joined && s.music).await;
+    }
+    let plays = |s: &Snapshot| s.player.is_some() && s.player == s.me;
+    bob.command(play(Source::Program(1)));
+    until(&bob, "bob plays", plays).await;
+    until_level(&audio[0], "music", LOUD).await;
+
+    // What plays already.
+    bob.command(Command::SetHeld(true));
+    until_level(&audio[0], "silence while held", SILENT).await;
+    for _ in 0..50 {
+        sleep(Duration::from_millis(20)).await;
+        assert!(SILENT(level(&audio[0])), "level {}", level(&audio[0]));
+    }
+    assert!(plays(&bob.subscribe().borrow()), "bob keeps his turn");
+    assert!(owner.subscribe().borrow().player.is_some());
+    bob.command(Command::SetHeld(false));
+    until_level(&audio[0], "music again", LOUD).await;
+
+    // What is on its way when the call is held, and what is chosen then.
+    bob.command(play(Source::Output("cable".to_owned())));
+    sleep(Slow::TIME / 4).await;
+    bob.command(Command::SetHeld(true));
+    until_level(&audio[0], "silence again", SILENT).await;
+    bob.command(play(Source::Program(1)));
+    // The sound that tells of the change.
+    until_level(&audio[0], "a cue", LOUD).await;
+    until_level(&audio[0], "it is over", SILENT).await;
+    for _ in 0..50 {
+        sleep(Duration::from_millis(20)).await;
+        assert!(SILENT(level(&audio[0])), "level {}", level(&audio[0]));
+    }
+    // Too fast for what the first change started.
+    for held in [false, true, false] {
+        bob.command(Command::SetHeld(held));
+    }
+    until_level(&audio[0], "the last choice", LOUD).await;
+
+    // Nothing is left of a program that ended meanwhile.
+    bob.command(Command::SetHeld(true));
+    until_level(&audio[0], "silence once more", SILENT).await;
+    audio[1].end_programs();
+    bob.command(Command::SetHeld(false));
+    until(&bob, "nothing to play", |s| {
+        let problem = s.problem.as_ref().map(|p| p.value);
+        problem == Some(Problem::NoSource) && s.player.is_none()
+    })
+    .await;
 }
