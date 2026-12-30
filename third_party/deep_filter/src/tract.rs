@@ -198,8 +198,8 @@ pub struct DfTract {
     pub atten_lim: Option<f32>,
     pub df_states: Vec<DFState>,
     pub spec_buf: Tensor, // Real-valued spectrogram buffer of shape [n_ch, 1, 1, n_freqs, 2]
-    erb_buf: TValue,      // Real-valued ERB feature buffer of shape [n_ch, 1, 1, n_erb]
-    cplx_buf: TValue,     // Real-valued complex epectrum shape for DF of shape [n_ch, 1, nb_df, 2]
+    erb_buf: Tensor,      // Real-valued ERB feature buffer of shape [n_ch, 1, 1, n_erb]
+    cplx_buf: Tensor,     // Real-valued complex epectrum shape for DF of shape [n_ch, 1, nb_df, 2]
     m_zeros: Vec<f32>,    // Preallocated buffer for applying a zero mask
     rolling_spec_buf_y: VecDeque<Tensor>, // Enhanced stage 1 spec buf
     rolling_spec_buf_x: VecDeque<Tensor>, // Noisy spec buf
@@ -292,13 +292,10 @@ impl DfTract {
             Some(10f32.powf(-atten_lim / 20.))
         };
         let spec_shape = [1, 1, 1, n_freqs, 2];
-        let spec_buf = unsafe { Tensor::uninitialized_dt(f32::datum_type(), &spec_shape)? };
-        let erb_buf = TValue::from(unsafe {
-            Tensor::uninitialized_dt(f32::datum_type(), &[1, 1, 1, nb_erb])?
-        });
-        let cplx_buf = TValue::from(unsafe {
-            Tensor::uninitialized_dt(f32::datum_type(), &[1, 1, nb_df, 2])?
-        });
+        // `init` gives them their size.
+        let spec_buf = Tensor::zero::<f32>(&spec_shape)?;
+        let erb_buf = Tensor::zero::<f32>(&[1, 1, 1, nb_erb])?;
+        let cplx_buf = Tensor::zero::<f32>(&[1, 1, nb_df, 2])?;
         let m_zeros = vec![0.; nb_erb];
 
         let model_type = config.section(Some("train")).unwrap().get("model").unwrap();
@@ -412,8 +409,8 @@ impl DfTract {
             }
         }
         self.spec_buf = Tensor::zero::<f32>(&spec_shape)?;
-        self.erb_buf = TValue::from(Tensor::zero::<f32>(&[ch, 1, 1, self.nb_erb])?);
-        self.cplx_buf = TValue::from(Tensor::zero::<f32>(&[ch, 1, self.nb_df, 2])?);
+        self.erb_buf = Tensor::zero::<f32>(&[ch, 1, 1, self.nb_erb])?;
+        self.cplx_buf = Tensor::zero::<f32>(&[ch, 1, self.nb_df, 2])?;
 
         Ok(())
     }
@@ -444,8 +441,12 @@ impl DfTract {
 
         for (nsy_ch, mut erb_ch, mut cplx_ch, state) in izip!(
             spec.axis_iter(Axis(0)),
-            tvalue_to_array_view_mut(&mut self.erb_buf).axis_iter_mut(Axis(0)),
-            tvalue_to_array_view_mut(&mut self.cplx_buf).axis_iter_mut(Axis(0)),
+            self.erb_buf
+                .to_array_view_mut::<f32>()?
+                .axis_iter_mut(Axis(0)),
+            self.cplx_buf
+                .to_array_view_mut::<f32>()?
+                .axis_iter_mut(Axis(0)),
             self.df_states.iter_mut()
         ) {
             let nsy_ch = as_slice_complex(nsy_ch.as_slice().unwrap());
@@ -458,13 +459,9 @@ impl DfTract {
         }
         // Run encoder
         let mut enc_emb = self.enc.run(tvec!(
-            self.erb_buf.clone(),
-            TValue::from(
-                self.cplx_buf
-                    .clone()
-                    .into_tensor()
-                    .permute_axes(&[0, 3, 1, 2])?
-            )
+            // Copies, because the network may keep what it gets. They are small.
+            self.erb_buf.clone().into(),
+            self.cplx_buf.clone().permute_axes(&[0, 3, 1, 2])?.into(),
         ))?;
 
         let &lsnr = enc_emb.pop().unwrap().to_scalar::<f32>()?;
@@ -1046,19 +1043,6 @@ fn check_pairs(real: &[usize], complex: &[usize]) -> Result<()> {
     Ok(())
 }
 
-pub fn tvalue_to_array_view_mut(x: &mut TValue) -> ArrayViewMutD<f32> {
-    unsafe {
-        match x {
-            TValue::Var(x) => {
-                ArrayViewMutD::from_shape_ptr(x.shape(), x.as_ptr_unchecked::<f32>() as *mut f32)
-            }
-            TValue::Const(x) => {
-                ArrayViewMutD::from_shape_ptr(x.shape(), x.as_ptr_unchecked::<f32>() as *mut f32)
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1101,5 +1085,21 @@ mod tests {
     #[should_panic(expected = "no pairs")]
     fn half_a_number_is_refused() {
         as_slice_complex(&[0.; 3]);
+    }
+
+    #[test]
+    fn a_clone_does_not_write_into_the_buffers_of_the_other() {
+        let params = RuntimeParams::default();
+        let models = DfModels::load(DfParams::default(), &params).unwrap();
+        let first = DfTract::new(&models, &params).unwrap();
+        let mut second = first.clone();
+        let noisy = Array2::from_shape_fn((1, second.hop_size), |(_, i)| (i as f32).sin() * 0.3);
+        let mut clean = Array2::zeros(noisy.raw_dim());
+        second.process(noisy.view(), clean.view_mut()).unwrap();
+        for buffer in [&first.erb_buf, &first.cplx_buf] {
+            let values = buffer.as_slice::<f32>().unwrap();
+            assert!(values.iter().all(|value| *value == 0.));
+        }
+        assert!(second.erb_buf.as_slice::<f32>().unwrap()[0] != 0.);
     }
 }
