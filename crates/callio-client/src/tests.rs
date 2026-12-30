@@ -433,6 +433,37 @@ async fn a_refusal_shows_while_the_user_still_waits_for_that_room() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn what_was_chosen_for_a_full_room_does_not_play_where_bob_stays() {
+    let house = House::new().await;
+    let _carol = house.fill_the_den().await;
+    let mut bob = house.bob(house.addr).await;
+    let mut gate = Gate::close(&mut bob);
+    // It arrives right behind the move, or only after the den refused. Held back until
+    // both were asked for: a refusal in between would make it a wish for the hall.
+    for refused_first in [false, true] {
+        bob.command(Command::Join(house.den));
+        bob.command(play("other"));
+        if refused_first {
+            let one = gate.held.try_recv().unwrap();
+            let pass = || assert!(gate.on.send(one).is_ok());
+            assert_eq!(next_problem(&bob, pass).await, FULL);
+        }
+        gate.pass_all();
+        until(&bob, "bob stays in the hall", |s| {
+            s.joined && s.room == Some(HALL)
+        })
+        .await;
+        sleep(A_WHILE).await;
+        let now = bob.subscribe().borrow().clone();
+        assert_ne!(now.title.as_deref(), Some("other"), "it was for the den");
+        // It can begin again.
+        bob.command(play("new"));
+        gate.pass_all();
+        plays_only_in(&bob, HALL).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_room_that_ends_does_not_undo_the_next_one() {
     let house = House::new().await;
     let mut bob = house.bob(house.addr).await;

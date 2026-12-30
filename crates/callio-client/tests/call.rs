@@ -1075,13 +1075,6 @@ async fn the_last_wish_counts() {
     let audio = [(); 2].map(|()| Arc::new(FakeBackend::new(0.0)));
     let owner = server.client("owner", &audio[0]).await;
     let bob = server.client("bob", &audio[1]).await;
-    owner.command(Command::CreateRoom(RoomSettings {
-        name: "den".to_owned(),
-        capacity: 2,
-        private: false,
-    }));
-    let den = until(&bob, "the den", |s| find(s, "den").is_some()).await;
-    let den = find(&den, "den").unwrap().id;
     for client in [&owner, &bob] {
         client.command(Command::Join(HALL));
         client.command(Command::SetMuted(true));
@@ -1103,28 +1096,6 @@ async fn the_last_wish_counts() {
         until(&owner, "it goes on", shows(title)).await;
         until_level(&audio[0], "music", LOUD).await;
     }
-
-    // Something chosen for a room that is full takes the place of nothing here.
-    let mut others = Vec::new();
-    for name in ["carol", "dave"] {
-        let other = server.client(name, &Arc::new(FakeBackend::new(0.0))).await;
-        other.command(Command::Join(den));
-        until(&other, "in the den", |s| s.joined).await;
-        others.push(other);
-    }
-    bob.command(Command::Join(den));
-    bob.command(titled(2, "other"));
-    let full = Problem::Refused(ErrorCode::RoomFull);
-    until(&bob, "full", |s| {
-        s.problem.as_ref().is_some_and(|p| p.value == full)
-    })
-    .await;
-    sleep(Duration::from_millis(500)).await;
-    let title = owner.subscribe().borrow().title.clone();
-    assert_ne!(title.as_deref(), Some("other"), "it was for the den");
-    bob.command(titled(1, "last"));
-    until(&owner, "it can begin again", shows("last")).await;
-    until_level(&audio[0], "music", LOUD).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
