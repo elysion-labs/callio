@@ -1,15 +1,23 @@
 # 发布新版本
 
+让 AI 协助发版时，用项目里的技能 `release-manager`：[`.agents/skills/release-manager`](../.agents/skills/release-manager/SKILL.md)。
+
 和前端项目用 Changesets 一样：改动带着说明进 main 攒着，想发版时手动生成发布 PR，**合并它才发版**。
 
 1. 改动里带一个说明文件，写法见 [`.changeset/README.md`](../.changeset/README.md)。
 2. 推到 main 后，`release.yml` 只跑测试，不建 PR。
-3. 想发版时，在 GitHub 的 **Actions › Release** 点 **Run workflow**，分支选 `main`。它创建或更新名为 `chore(release): v版本号` 的 PR，里面是新版本号和合并好的 `CHANGELOG.md`。
+3. 想发版时，在 GitHub 的 **Actions › Release** 点 **Run workflow**，分支选 `main`。它创建或更新名为 `release: v版本号` 的 PR，里面是新版本号和合并好的 `CHANGELOG.md`。
 4. 合并这个 PR。GitHub 重新跑测试，打包并签名 Windows 和 Android，然后发布 Release。已安装的应用在启动时和每 6 小时检查一次，会提示有新版本。
 
 中途失败时修好后重新运行，或者再推一次 main：只要这个版本还没有标签，就会接着发。
 
 发布页的配图放在 `docs/assets/releases/版本号/`，文件名和更新日志里的分组标题相同，比如 `声音.webp`，会按顺序显示，文字收进“全部更新内容”。没有配图时直接显示文字。图片用 `docs/assets/source/features.py` 生成。应用里只显示文字。
+
+发布页依次是角色图、下载按钮、概括、分组的更新内容、下载表格、贡献者和完整变更。贡献者是上个版本以来提交代码的 GitHub 账号，不含机器人。更新内容来自 `CHANGELOG.md`，其余由 `scripts/release.mjs` 生成。
+
+改了版式或旧版本的更新日志后，在 **Actions › Release pages** 点 **Run workflow**，会重写所有已发布页面的正文，不会重新发版，也不动附件。
+
+发布 PR 的正文是同样的更新内容、贡献者和完整变更，最后提醒合并就会发版。
 
 发布 PR 不会跟着 main 自动更新。建好以后 main 又有新改动，或者要改更新日志（改 main 上的说明文件），就在合并前再运行一次第 3 步。直接改 PR 的话，下次运行会被覆盖。
 

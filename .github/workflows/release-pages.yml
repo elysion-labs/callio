@@ -1,0 +1,28 @@
+# Writes the pages of all published versions again, after their layout or the changelog
+# changed. Run by hand. It touches neither tags nor files: see docs/releasing.md.
+name: Release pages
+on:
+  workflow_dispatch:
+concurrency:
+  group: release
+permissions:
+  contents: write
+jobs:
+  pages:
+    name: Pages
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tags=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName')
+          # All of them first, so that a mistake changes no page.
+          for tag in $tags; do
+            node scripts/release.mjs page "${tag#v}" > "$RUNNER_TEMP/$tag.md"
+          done
+          for tag in $tags; do
+            gh release edit "$tag" --notes-file "$RUNNER_TEMP/$tag.md"
+          done

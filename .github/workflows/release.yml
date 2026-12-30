@@ -54,8 +54,8 @@ jobs:
         id: pull
         with:
           version-script: pnpm run version
-          commit-message: "chore(release): v${{ steps.next.outputs.version }}"
-          pr-title: "chore(release): v${{ steps.next.outputs.version }}"
+          commit-message: "release: v${{ steps.next.outputs.version }}"
+          pr-title: "release: v${{ steps.next.outputs.version }}"
 
       # The action's own text is about npm.
       - name: Describe the pull request
