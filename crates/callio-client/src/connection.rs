@@ -186,6 +186,10 @@ impl Session {
     fn unlink(&self) {
         self.linked.set(None);
         self.speakers.take();
+        // The server tells next who plays in the new room, if that is someone else.
+        self.player.set(None);
+        self.player_user.set(None);
+        self.turn.set(None);
         // The server may never answer what was asked for there.
         self.asked_to_play.set(false);
         self.failed_to_play.set(false);
@@ -665,9 +669,14 @@ impl Connector {
         Some(ClientMessage::StartPlaying { title })
     }
 
+    /// Whether what the user chose is meant for the room whose voice runs.
+    fn plays_here(&self, session: &Session) -> bool {
+        session.linked.get() == self.source_room.get()
+    }
+
     /// Starts to listen to what the user chose, if this client is the one that plays.
     fn tap(&self, session: &Session) {
-        let here = session.linked.get() == self.source_room.get() && !self.held.get();
+        let here = self.plays_here(session) && !self.held.get();
         if session.player.get() != Some(session.me) || !here || session.stopping.get() {
             return;
         }
@@ -725,8 +734,8 @@ impl Connector {
             // As the user wanted. They may want something else by now.
             session.told.replace(None);
             session.changed.notify_one();
-        } else if before == me {
-            // A manager stopped it, or this client is in another room.
+        } else if before == me && self.plays_here(session) {
+            // A manager stopped it. What is meant for the next room stays.
             self.wish(None);
         }
         self.tell(voice::Command::Player(sender));
@@ -854,7 +863,10 @@ impl Connector {
                         session.changed.notify_one();
                         return;
                     }
-                    self.wish(None);
+                    // It answers for the room where this client was when it asked.
+                    if self.plays_here(session) {
+                        self.wish(None);
+                    }
                 }
                 if let Some(Some(target)) = session.moving.get()
                     && matches!(code, ErrorCode::RoomFull | ErrorCode::NoSuchRoom)

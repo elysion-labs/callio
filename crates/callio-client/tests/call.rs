@@ -1447,6 +1447,64 @@ async fn what_waits_does_not_pass_a_change(waiting: usize) {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_chosen_on_the_way_into_another_room_plays_there() {
+    let server = TestServer::start();
+    let audio = [(); 2].map(|()| Arc::new(FakeBackend::new(0.0)));
+    let owner = server.client("owner", &audio[0]).await;
+    let bob = server.client("bob", &audio[1]).await;
+    owner.command(Command::CreateRoom(RoomSettings {
+        name: "den".to_owned(),
+        capacity: 5,
+        private: false,
+    }));
+    let den = until(&bob, "the den", |s| find(s, "den").is_some()).await;
+    let den = find(&den, "den").unwrap().id;
+    let titled = |title: &str| Command::Play {
+        source: Source::Program(1),
+        title: Some(title.to_owned()),
+    };
+    let plays = |title: &'static str| {
+        move |s: &Snapshot| s.player.is_some() && s.player == s.me && s.title == Some(title.into())
+    };
+    bob.command(Command::Join(HALL));
+    until(&bob, "music is known", |s| s.joined && s.music).await;
+    bob.command(titled("first"));
+    until(&bob, "bob plays", plays("first")).await;
+
+    let ways = [
+        (den, vec![Command::Join(den)]),
+        (HALL, vec![Command::Join(HALL)]),
+        // Out and back into the same room.
+        (HALL, vec![Command::Leave, Command::Join(HALL)]),
+        (den, vec![Command::Leave, Command::Join(den)]),
+    ];
+    for (title, (room, way)) in ["one", "two", "three", "four"].into_iter().zip(ways) {
+        owner.command(Command::Join(room));
+        until(&owner, "the owner is there", |s| s.joined).await;
+        for command in way {
+            let leaves = command == Command::Leave;
+            bob.command(command);
+            if leaves {
+                until(&bob, "bob left", |s| s.room.is_none()).await;
+            }
+        }
+        bob.command(titled(title));
+        until(&bob, title, plays(title)).await;
+        until(&owner, title, |s| s.title.as_deref() == Some(title)).await;
+        // It is not taken back.
+        sleep(Duration::from_millis(400)).await;
+        assert!(plays(title)(&bob.subscribe().borrow()), "{title}");
+        until_level(&audio[0], title, LOUD).await;
+    }
+
+    // What nobody chose again stays behind.
+    bob.command(Command::Join(HALL));
+    until(&bob, "in the hall", |s| s.joined).await;
+    sleep(Duration::from_millis(400)).await;
+    assert_eq!(bob.subscribe().borrow().player, None);
+}
+
 /// Devices that take a while to listen to a program.
 struct Slow(Arc<FakeBackend>);
 
