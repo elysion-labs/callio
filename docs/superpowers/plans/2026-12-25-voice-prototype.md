@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**状态（2026-12-30）：** 代码已全部实现，后面的阶段也已在它上面做完大半，应用已发布到 0.1.4。没有勾选的是真机和弱网验收，目前没有完成的记录。之后改动的地方以[设计文档第 13 节](../specs/2026-12-25-callio-design.md#13-实现记录)为准。
+
 **Goal:** Windows 与 Android 通过最小服务器实时通话，验证 QUIC、Opus、硬件 AEC、锁屏后台和设备切换。
 
 **Architecture:** 服务器按房间转发 QUIC datagram，不解码。客户端核心不依赖 NSH，可由命令行和集成测试驱动。音频设备层是 trait，测试用假设备。
@@ -99,11 +101,12 @@
 
 ### Task 6: Android 音频与后台
 
-**Files:** Create `crates/callio-audio-device/src/android/`、`android/java/CallService.java`
+**Files:** Create `crates/callio-audio-device/src/android.rs`、`apps/callio/android/java/src/dev/elysionlabs/callio/CallService.java`
 
-- [ ] AAudio 通话音源、系统回声消除、`setCommunicationDevice`（API 31+）及旧版路由
-- [ ] 麦克风类型前台服务，通知含静音和离开
+- [x] 通话音源、系统回声消除、`setCommunicationDevice`（API 31+）及旧版路由。改用 Java 音频接口，因为 AAudio 不能报告回声消除是否生效
+- [x] 麦克风类型前台服务，通知含静音和离开
 - [ ] 真机：锁屏 60 分钟、蓝牙、来电、拒绝权限
+- 2026-12-25 在一部 Android 17 手机上确认过通话、麦克风、扬声器和系统回声消除能工作，上面几项没有记录
 
 ### Task 7: NSH 原型界面
 
@@ -116,5 +119,6 @@
 ### Task 8: 原型验收
 
 - [ ] 5% 丢包、100 ms 抖动、断网 10 秒和 60 秒
+- 自动测试已覆盖：播放端遇到丢包、乱序和重复时不断音，服务器重启后 2 秒内恢复语音。真实网络下的测试没有记录
 - [ ] 测量嘴到耳延迟，对照目标：桌面 ≤ 100 ms，Android ≤ 180 ms
 - [ ] 把实测结果写入 `docs/voice-prototype-results.md`，未达标项先调整方案再进入第二阶段
