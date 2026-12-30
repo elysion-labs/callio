@@ -600,15 +600,13 @@ impl DfTract {
                 .to_array_view::<f32>()
                 .unwrap(),
             &[self.ch, self.n_freqs],
-        )
-        .into_dimensionality::<Ix2>()
-        .unwrap();
+        )?
+        .into_dimensionality::<Ix2>()?;
         let mut spec_enh = as_arrayview_mut_complex(
             self.spec_buf.to_array_view_mut::<f32>().unwrap(),
             &[self.ch, self.n_freqs],
-        )
-        .into_dimensionality::<Ix2>()
-        .unwrap();
+        )?
+        .into_dimensionality::<Ix2>()?;
 
         // Run post filter
         if apply_erb && self.post_filter {
@@ -691,6 +689,7 @@ impl DfTract {
                 .unwrap(),
             &[self.ch, self.n_freqs],
         )
+        .unwrap()
         .into_dimensionality::<Ix2>()
         .unwrap()
     }
@@ -699,6 +698,7 @@ impl DfTract {
             self.spec_buf.to_array_view::<f32>().unwrap(),
             &[self.ch, self.n_freqs],
         )
+        .unwrap()
         .into_dimensionality::<Ix2>()
         .unwrap()
     }
@@ -707,6 +707,7 @@ impl DfTract {
             self.spec_buf.to_array_view_mut::<f32>().unwrap(),
             &[self.ch, self.n_freqs],
         )
+        .unwrap()
         .into_dimensionality::<Ix2>()
         .unwrap()
     }
@@ -738,16 +739,17 @@ fn df(
     debug_assert_eq!(ch, spec_out.shape()[0]);
     debug_assert!(spec.len() >= df_order);
     let mut o_f: ArrayViewMut2<Complex32> =
-        as_arrayview_mut_complex(spec_out.to_array_view_mut::<f32>()?, &[ch, n_freqs])
+        as_arrayview_mut_complex(spec_out.to_array_view_mut::<f32>()?, &[ch, n_freqs])?
             .into_dimensionality()?;
     // Zero relevant frequency bins of output
     o_f.slice_mut(s![.., ..nb_df]).fill(Complex32::default());
     let coefs_arr: ArrayView3<Complex32> =
-        as_arrayview_complex(coefs.to_array_view::<f32>()?, &[ch, nb_df, df_order])
+        as_arrayview_complex(coefs.to_array_view::<f32>()?, &[ch, nb_df, df_order])?
             .into_dimensionality()?;
     // Transform spec to an complex array and iterate over time frames of spec and coefs
     let spec_iter = spec.iter().map(|s| {
         as_arrayview_complex(s.to_array_view::<f32>().unwrap(), &[ch, n_freqs])
+            .unwrap()
             .into_dimensionality::<Ix2>()
             .unwrap()
     });
@@ -980,74 +982,70 @@ fn calc_norm_alpha(sr: usize, hop_size: usize, tau: f32) -> f32 {
     a
 }
 
+/// # Panics
+///
+/// Panics when `buffer` has an odd length.
 pub fn as_slice_complex(buffer: &[f32]) -> &[Complex32] {
-    unsafe {
-        let ptr = buffer.as_ptr() as *const Complex32;
-        let len = buffer.len();
-        std::slice::from_raw_parts(ptr, len / 2)
-    }
+    assert!(
+        buffer.len() % 2 == 0,
+        "{} values are no pairs",
+        buffer.len()
+    );
+    // SAFETY: `Complex32` is `repr(C)` with two `f32`, so it has their alignment, and half as
+    // many of them take the same memory, which stays borrowed.
+    unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast(), buffer.len() / 2) }
 }
 
-#[allow(clippy::needless_pass_by_ref_mut)]
+/// # Panics
+///
+/// Panics when `buffer` has an odd length.
 pub fn as_slice_mut_complex(buffer: &mut [f32]) -> &mut [Complex32] {
-    unsafe {
-        let ptr = buffer.as_ptr() as *mut Complex32;
-        let len = buffer.len();
-        std::slice::from_raw_parts_mut(ptr, len / 2)
-    }
+    assert!(
+        buffer.len() % 2 == 0,
+        "{} values are no pairs",
+        buffer.len()
+    );
+    // SAFETY: as in `as_slice_complex`. The memory stays borrowed for writing.
+    unsafe { std::slice::from_raw_parts_mut(buffer.as_mut_ptr().cast(), buffer.len() / 2) }
 }
 
-#[allow(clippy::needless_pass_by_ref_mut)]
-pub fn as_slice_mut_real(buffer: &mut [Complex32]) -> &mut [f32] {
-    unsafe {
-        let ptr = buffer.as_ptr() as *mut f32;
-        let len = buffer.len();
-        std::slice::from_raw_parts_mut(ptr, len * 2)
-    }
-}
-
-pub fn slice_as_arrayview<'a>(
-    buffer: &[f32],
-    shape: &[usize], // having an explicit shape parameter allows to also squeeze axes.
-) -> ArrayViewD<'a, f32> {
-    debug_assert_eq!(buffer.len(), shape.iter().product::<usize>());
-    unsafe {
-        let ptr = buffer.as_ptr(); // as *mut Complex32;
-        ArrayViewD::from_shape_ptr(shape, ptr)
-    }
-}
-pub fn mut_slice_as_arrayviewmut<'a>(
-    buffer: &mut [f32],
-    shape: &[usize], // having an explicit shape parameter allows to also squeeze axes.
-) -> ArrayViewMutD<'a, f32> {
-    debug_assert_eq!(buffer.len(), shape.iter().product::<usize>());
-    unsafe {
-        let ptr = buffer.as_mut_ptr(); // as *mut Complex32;
-        ArrayViewMutD::from_shape_ptr(shape, ptr)
-    }
-}
+/// Reads the last axis as real and imaginary parts. Fails when it does not have two, when
+/// the values do not lie one after the other, or when `shape` has another size. The shape may
+/// leave out axes of length 1.
 pub fn as_arrayview_complex<'a>(
     buffer: ArrayViewD<'a, f32>,
-    shape: &[usize], // having an explicit shape parameter allows to also squeeze axes.
-) -> ArrayViewD<'a, Complex32> {
-    debug_assert_eq!(buffer.shape().last().unwrap(), &2);
-    debug_assert_eq!(buffer.len(), 2 * shape.iter().product::<usize>());
-    unsafe {
-        let ptr = buffer.as_ptr() as *mut Complex32;
-        ArrayViewD::from_shape_ptr(shape, ptr)
-    }
+    shape: &[usize],
+) -> Result<ArrayViewD<'a, Complex32>> {
+    check_pairs(buffer.shape(), shape)?;
+    let values = buffer
+        .to_slice()
+        .context("The values are not contiguous.")?;
+    Ok(ArrayViewD::from_shape(shape, as_slice_complex(values))?)
 }
+
+/// Like [`as_arrayview_complex`], for writing.
 pub fn as_arrayview_mut_complex<'a>(
     buffer: ArrayViewMutD<'a, f32>,
-    shape: &[usize], // having an explicit shape parameter allows to also squeeze axes.
-) -> ArrayViewMutD<'a, Complex32> {
-    debug_assert_eq!(buffer.shape().last().unwrap(), &2);
-    debug_assert_eq!(buffer.len(), 2 * shape.iter().product::<usize>());
-    unsafe {
-        let ptr = buffer.as_ptr() as *mut Complex32;
-        ArrayViewMutD::from_shape_ptr(shape, ptr)
-    }
+    shape: &[usize],
+) -> Result<ArrayViewMutD<'a, Complex32>> {
+    check_pairs(buffer.shape(), shape)?;
+    let values = buffer
+        .into_slice()
+        .context("The values are not contiguous.")?;
+    Ok(ArrayViewMutD::from_shape(
+        shape,
+        as_slice_mut_complex(values),
+    )?)
 }
+
+fn check_pairs(real: &[usize], complex: &[usize]) -> Result<()> {
+    let size = |shape: &[usize]| shape.iter().product::<usize>();
+    if real.last() != Some(&2) || size(real) != 2 * size(complex) {
+        bail!("Values of shape {real:?} are no complex numbers of shape {complex:?}.");
+    }
+    Ok(())
+}
+
 pub fn tvalue_to_array_view_mut(x: &mut TValue) -> ArrayViewMutD<f32> {
     unsafe {
         match x {
@@ -1058,5 +1056,50 @@ pub fn tvalue_to_array_view_mut(x: &mut TValue) -> ArrayViewMutD<f32> {
                 ArrayViewMutD::from_shape_ptr(x.shape(), x.as_ptr_unchecked::<f32>() as *mut f32)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pairs_become_complex_numbers_in_place() {
+        let mut values: Vec<f32> = (0..12).map(|i| i as f32).collect();
+        let view = ArrayViewD::from_shape(vec![2, 1, 3, 2], &values).unwrap();
+        let numbers = as_arrayview_complex(view, &[2, 3]).unwrap();
+        assert_eq!(numbers[[1, 2]], Complex32::new(10., 11.));
+
+        let view = ArrayViewMutD::from_shape(vec![2, 3, 2], &mut values).unwrap();
+        let mut numbers = as_arrayview_mut_complex(view, &[2, 3]).unwrap();
+        numbers[[1, 0]] = Complex32::new(-1., -2.);
+        assert_eq!(values[6..8], [-1., -2.]);
+    }
+
+    #[test]
+    fn what_does_not_fit_is_refused_also_in_release() {
+        let mut values = [0f32; 12];
+        for (shape, complex) in [
+            // More than there is, less than there is, and no pairs.
+            (vec![2, 3, 2], vec![2, 4]),
+            (vec![2, 3, 2], vec![2, 2]),
+            (vec![2, 2, 3], vec![2, 3]),
+        ] {
+            let view = ArrayViewD::from_shape(shape.clone(), &values).unwrap();
+            assert!(as_arrayview_complex(view, &complex).is_err());
+            let view = ArrayViewMutD::from_shape(shape, &mut values).unwrap();
+            assert!(as_arrayview_mut_complex(view, &complex).is_err());
+        }
+        // Pairs that are not beside each other.
+        let turned = ArrayViewD::from_shape(vec![2, 6], &values).unwrap();
+        assert!(as_arrayview_complex(turned.reversed_axes(), &[6]).is_err());
+        let turned = ArrayViewMutD::from_shape(vec![2, 6], &mut values).unwrap();
+        assert!(as_arrayview_mut_complex(turned.reversed_axes(), &[6]).is_err());
+    }
+
+    #[test]
+    #[should_panic(expected = "no pairs")]
+    fn half_a_number_is_refused() {
+        as_slice_complex(&[0.; 3]);
     }
 }
