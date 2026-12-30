@@ -26,6 +26,7 @@ const HALL: u32 = 1;
 struct House {
     addr: SocketAddr,
     identity: ServerIdentity,
+    store: Arc<Store>,
     owner: Client,
     den: u32,
     attic: u32,
@@ -36,21 +37,10 @@ struct House {
 impl House {
     async fn new() -> Self {
         let identity = ServerIdentity::generate().unwrap();
-        let runtime = Runtime::new().unwrap();
-        let (addr, code) = {
-            let _entered = runtime.enter();
-            let store = Arc::new(Store::in_memory().unwrap());
-            let options = Options {
-                open: true,
-                ..Options::default()
-            };
-            let any = "127.0.0.1:0".parse().unwrap();
-            let server = Server::bind(any, &identity, store, options).unwrap();
-            let told = (server.local_addr().unwrap(), server.setup_code().unwrap());
-            let told = (told.0, String::from(told.1));
-            runtime.spawn(server.run());
-            told
-        };
+        let store = Arc::new(Store::in_memory().unwrap());
+        let any = "127.0.0.1:0".parse().unwrap();
+        let (runtime, addr, code) = serve(any, &identity, &store);
+        let code = code.unwrap();
         let owner = client(addr, &identity, "owner", &code).await;
         until(&owner, "the owner is online", |s| s.me.is_some()).await;
         for (name, capacity) in [("den", 2), ("attic", 5)] {
@@ -68,11 +58,21 @@ impl House {
         Self {
             addr,
             identity,
+            store,
             den: id("den"),
             attic: id("attic"),
             owner,
             runtime: Some(runtime),
         }
+    }
+
+    /// The server vanishes, like a crashed process.
+    fn crash(&mut self) {
+        self.runtime.take().unwrap().shutdown_background();
+    }
+
+    fn resume(&mut self) {
+        self.runtime = Some(serve(self.addr, &self.identity, &self.store).0);
     }
 
     /// The owner and another one take its places.
@@ -98,8 +98,30 @@ impl House {
 
 impl Drop for House {
     fn drop(&mut self) {
-        self.runtime.take().unwrap().shutdown_background();
+        if self.runtime.is_some() {
+            self.crash();
+        }
     }
+}
+
+/// Starts a server. Also returns its address and the code that claims it.
+fn serve(
+    addr: SocketAddr,
+    identity: &ServerIdentity,
+    store: &Arc<Store>,
+) -> (Runtime, SocketAddr, Option<String>) {
+    let runtime = Runtime::new().unwrap();
+    let entered = runtime.enter();
+    let options = Options {
+        open: true,
+        ..Options::default()
+    };
+    let server = Server::bind(addr, identity, Arc::clone(store), options).unwrap();
+    let addr = server.local_addr().unwrap();
+    let code = server.setup_code().map(String::from);
+    runtime.spawn(server.run());
+    drop(entered);
+    (runtime, addr, code)
 }
 
 async fn client(addr: SocketAddr, identity: &ServerIdentity, name: &str, code: &str) -> Client {
@@ -161,6 +183,23 @@ async fn plays_only_in(bob: &Client, room: u32) {
     assert!(plays(&now, room, "new"), "{now:#?}");
 }
 
+/// Who is in that room, by name.
+fn names(s: &Snapshot, room: u32) -> Vec<&str> {
+    let room = s.rooms.iter().find(|r| r.id == room);
+    let members = room.into_iter().flat_map(|room| &room.members);
+    members.map(|m| m.account.name.as_str()).collect()
+}
+
+/// The next problem that shows after `ask`. Requests and answers keep their order, so all
+/// that was asked for before has been dealt with then.
+async fn next_problem(client: &Client, ask: impl FnOnce()) -> Problem {
+    let number = |s: &Snapshot| s.problem.as_ref().map_or(0, |problem| problem.number);
+    let before = number(&client.subscribe().borrow());
+    ask();
+    let after = until(client, "a problem", |s| number(s) > before).await;
+    after.problem.unwrap().value
+}
+
 /// Holds what a client asks for back from its connection.
 struct Gate {
     held: mpsc::UnboundedReceiver<Request>,
@@ -178,6 +217,17 @@ impl Gate {
     async fn pass_one(&mut self) {
         assert!(self.on.send(self.held.try_recv().unwrap()).is_ok());
         sleep(A_WHILE).await;
+    }
+
+    /// Lets one request through to a client that is not connected, and waits until it was
+    /// taken: only then the next one, which needs the server, is turned down.
+    async fn pass_one_offline(&mut self, client: &Client) {
+        assert!(self.on.send(self.held.try_recv().unwrap()).is_ok());
+        let ask = || {
+            let request = Request::Send(ClientMessage::ListInvites);
+            assert!(self.on.send(request).is_ok());
+        };
+        assert_eq!(next_problem(client, ask).await, Problem::Offline);
     }
 
     fn pass_all(&mut self) {
@@ -348,4 +398,65 @@ async fn a_late_refusal_does_not_answer_for_the_next_try() {
     way.holds.store(false, SeqCst);
     until(&bob, "the refusal", |s| s.problem.is_some()).await;
     plays_only_in(&bob, house.den).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_while_the_server_is_away_ends_in_the_next_room() {
+    let mut house = House::new().await;
+    let mut bob = house.bob(house.addr).await;
+    house.owner.command(Command::Join(HALL));
+    until(&house.owner, "the owner hears the old one", |s| {
+        s.title.as_deref() == Some("old")
+    })
+    .await;
+    house.crash();
+    let away = until(&bob, "bob lost the server", |s| {
+        matches!(s.connection, ConnectionState::Reconnecting { .. })
+    })
+    .await;
+    assert_eq!((away.room, away.joined), (Some(HALL), false));
+
+    let mut gate = Gate::close(&mut bob);
+    bob.command(Command::Leave);
+    bob.command(Command::Join(house.attic));
+    for _ in ["Leave", "Join"] {
+        gate.pass_one_offline(&bob).await;
+        let now = bob.subscribe().borrow().clone();
+        assert_eq!((now.room, now.joined), (Some(house.attic), false));
+        assert_eq!((now.player, now.title), (None, None));
+        assert!(matches!(
+            now.connection,
+            ConnectionState::Reconnecting { .. }
+        ));
+    }
+    house.resume();
+
+    let attic = house.attic;
+    until(&bob, "bob is in the attic", |s| {
+        s.joined && s.music && s.room == Some(attic) && names(s, attic) == ["bob"]
+    })
+    .await;
+    until(&house.owner, "the owner sees that", |s| {
+        s.joined && names(s, HALL) == ["owner"] && names(s, attic) == ["bob"]
+    })
+    .await;
+    // What bob might wrongly play begins at the latest between these two.
+    for _ in 0..2 {
+        let ask = || {
+            let request = Request::Send(ClientMessage::DeleteRoom { room: HALL });
+            assert!(gate.on.send(request).is_ok());
+        };
+        let denied = Problem::Refused(ErrorCode::NotAllowed);
+        assert_eq!(next_problem(&bob, ask).await, denied);
+    }
+    let now = bob.subscribe().borrow().clone();
+    assert_eq!(names(&now, HALL), ["owner"]);
+    assert_eq!((now.room, now.joined), (Some(attic), true));
+    assert_eq!((now.player, now.title), (None, None));
+    assert_eq!(house.owner.subscribe().borrow().title, None);
+
+    // And it can begin there.
+    bob.command(play("new"));
+    gate.pass_all();
+    plays_only_in(&bob, attic).await;
 }
