@@ -1478,9 +1478,7 @@ impl Session {
     }
 
     pub(crate) fn copy_password(&self, password: String) {
-        drop(set_clipboard_text(password));
-        self.close();
-        self.say(Icon::Copy, "已复制新密码");
+        self.copy(password, "已复制新密码");
     }
 
     pub(crate) fn change_password(&self, old: Secret, new: Secret) {
@@ -1512,9 +1510,24 @@ impl Session {
     }
 
     pub(crate) fn copy_invite(&self, link: String) {
-        drop(set_clipboard_text(link));
-        self.close();
-        self.say(Icon::Copy, "已复制邀请链接");
+        self.copy(link, "已复制邀请链接");
+    }
+
+    /// Copies what the dialog shows and closes it. It stays when that fails, because nobody
+    /// can look the text up later.
+    fn copy(&self, text: String, done: &'static str) {
+        let session = *self;
+        let shown = session.dialog.get_untracked();
+        session.run(async move {
+            if set_clipboard_text(text).await == ClipboardWrite::Failed {
+                return session.say(Icon::Alert, "没有复制成功。请重试，或者选中文字来复制");
+            }
+            // The user may look at something else by now.
+            if session.dialog_open.get_untracked() && session.dialog.get_untracked() == shown {
+                session.close();
+            }
+            session.say(Icon::Copy, done);
+        });
     }
 
     /// Opens a private room with an invite, or tells why that cannot work.

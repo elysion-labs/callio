@@ -779,6 +779,56 @@ fn owners_manage_accounts_passwords_and_invites() {
     app.wait_for_gone("label:当前密码", WAIT).unwrap();
 }
 
+/// What the system reports of the oldest copy that it did not report yet.
+fn answer_copy(app: &mut Headless, written: bool) {
+    let written = EventPayload::Map(vec![("written", PayloadValue::Bool(written))]);
+    let control = app.engine().control();
+    control.dispatch_event(ROOT_ID, EventKind::ClipboardWrite, written);
+    app.catch_up();
+}
+
+#[test]
+fn what_could_not_be_copied_stays() {
+    const PASSWORD_SHOWN: &str = "text:/^[2-9A-Z]{4}(-[2-9A-Z]{4}){2}$/";
+    let server = TestServer::start();
+    let token = server.register("小明", &server.setup_code);
+    server.register("小红", "");
+    let mut config = config(server.signed_in(token));
+    config.environment.clipboard_write_result = true;
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for_within("text:大厅", WAIT).unwrap();
+    app.press("label:成员和邀请").unwrap();
+    app.wait_for_within("label:/小红，成员/", WAIT).unwrap();
+
+    app.press("role:button[邀请朋友]").unwrap();
+    app.wait_for_within("text:/^callio:/", WAIT).unwrap();
+    app.press("role:button[复制链接]").unwrap();
+    answer_copy(&mut app, false);
+    app.wait_for("text:/^没有复制成功/").unwrap();
+    app.wait_for("text:/^callio:/").unwrap();
+    assert!(app.screen().id("text:已复制邀请链接").is_err());
+    // The answer comes when the user already looks at something else.
+    app.press("role:button[复制链接]").unwrap();
+    app.press("label:关闭").unwrap();
+    app.wait_for("text:全部成员").unwrap();
+    app.press("label:/小红，成员/").unwrap();
+    app.press("label:重置密码").unwrap();
+    app.press("role:button[重置密码]").unwrap();
+    app.wait_for_within(PASSWORD_SHOWN, WAIT).unwrap();
+    answer_copy(&mut app, true);
+    app.wait_for("text:已复制邀请链接").unwrap();
+    app.wait_for(PASSWORD_SHOWN).unwrap();
+
+    app.press("role:button[复制密码]").unwrap();
+    answer_copy(&mut app, false);
+    app.wait_for("text:/^没有复制成功/").unwrap();
+    app.wait_for(PASSWORD_SHOWN).unwrap();
+    app.press("role:button[复制密码]").unwrap();
+    answer_copy(&mut app, true);
+    app.wait_for("text:已复制新密码").unwrap();
+    app.wait_for_gone(PASSWORD_SHOWN, WAIT).unwrap();
+}
+
 #[test]
 fn a_picked_picture_becomes_the_avatar() {
     let server = TestServer::start();
