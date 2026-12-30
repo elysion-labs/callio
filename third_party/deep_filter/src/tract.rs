@@ -169,7 +169,7 @@ impl Default for RuntimeParams {
     }
 }
 
-pub type TractModel = TypedSimpleState<TypedModel, Plan>;
+pub type TractModel = TypedSimpleState;
 
 #[derive(Clone)]
 pub struct DfTract {
@@ -205,7 +205,7 @@ pub struct DfTract {
     rolling_spec_buf_x: VecDeque<Tensor>, // Noisy spec buf
 }
 
-type Plan = Arc<TypedSimplePlan<TypedModel>>;
+type Plan = Arc<TypedSimplePlan>;
 
 /// The networks, ready to run. Loading them is slow; any number of [`DfTract`] share them.
 #[derive(Clone)]
@@ -235,9 +235,9 @@ impl DfModels {
         let df_dec =
             init_df_decoder_from_read(&mut Cursor::new(dfp.df_dec), model_cfg, df_cfg, ch)?;
         Ok(Self {
-            enc: Arc::new(enc.into_runnable()?),
-            erb_dec: Arc::new(erb_dec.into_runnable()?),
-            df_dec: Arc::new(df_dec.into_runnable()?),
+            enc: enc.into_runnable()?,
+            erb_dec: erb_dec.into_runnable()?,
+            df_dec: df_dec.into_runnable()?,
             ch,
             reduce_mask: rp.reduce_mask.clone(),
             config,
@@ -255,9 +255,9 @@ impl DfTract {
         let model_cfg = config.section(Some("deepfilternet")).unwrap();
         let df_cfg = config.section(Some("df")).unwrap();
         let ch = rp.n_ch;
-        let enc = SimpleState::new(models.enc.clone())?;
-        let erb_dec = SimpleState::new(models.erb_dec.clone())?;
-        let df_dec = SimpleState::new(models.df_dec.clone())?;
+        let enc = models.enc.spawn()?;
+        let erb_dec = models.erb_dec.spawn()?;
+        let df_dec = models.df_dec.spawn()?;
 
         let sr = df_cfg.get("sr").unwrap().parse::<usize>()?;
         let hop_size = df_cfg.get("hop_size").unwrap().parse::<usize>()?;
@@ -436,16 +436,16 @@ impl DfTract {
     ///     - gains: Gain estimates of shape `[n_ch, 1, 1, n_erb]`.
     ///     - coefs: Real-valued DF coefficients estimates of shape `[n_ch, 1, 1, n_erb, 2]`.
     pub fn process_raw(&mut self) -> Result<(f32, Option<Tensor>, Option<Tensor>)> {
-        let spec = self.spec_buf.to_array_view()?;
+        let spec = self.spec_buf.to_plain_array_view()?;
         let ch = spec.len_of(Axis(0));
 
         for (nsy_ch, mut erb_ch, mut cplx_ch, state) in izip!(
             spec.axis_iter(Axis(0)),
             self.erb_buf
-                .to_array_view_mut::<f32>()?
+                .to_plain_array_view_mut::<f32>()?
                 .axis_iter_mut(Axis(0)),
             self.cplx_buf
-                .to_array_view_mut::<f32>()?
+                .to_plain_array_view_mut::<f32>()?
                 .axis_iter_mut(Axis(0)),
             self.df_states.iter_mut()
         ) {
@@ -464,7 +464,8 @@ impl DfTract {
             self.cplx_buf.clone().permute_axes(&[0, 3, 1, 2])?.into(),
         ))?;
 
-        let &lsnr = enc_emb.pop().unwrap().to_scalar::<f32>()?;
+        let lsnr = enc_emb.pop().unwrap();
+        let lsnr = *lsnr.try_as_plain_ram()?.to_scalar::<f32>()?;
         let c0 = enc_emb.pop().unwrap();
         let emb = enc_emb.pop().unwrap();
 
@@ -530,7 +531,9 @@ impl DfTract {
         self.rolling_spec_buf_x.pop_front();
         for (ns_ch, mut rbuf, state) in izip!(
             noisy.axis_iter(Axis(0)),
-            self.spec_buf.to_array_view_mut()?.axis_iter_mut(Axis(0)),
+            self.spec_buf
+                .to_plain_array_view_mut()?
+                .axis_iter_mut(Axis(0)),
             self.df_states.iter_mut(),
         ) {
             let spec = as_slice_mut_complex(rbuf.as_slice_mut().unwrap());
@@ -550,9 +553,9 @@ impl DfTract {
             .rolling_spec_buf_y
             .get_mut(self.df_order - 1)
             .unwrap()
-            .to_array_view_mut()?;
+            .to_plain_array_view_mut()?;
         if let Some(gains) = gains {
-            let mut gains = gains.into_array()?;
+            let mut gains = gains.into_plain_array()?;
             if gains.shape()[0] < noisy.shape()[0] {
                 // Mask was reduced to single channel
                 let gain_slc = gains.as_slice_mut().unwrap();
@@ -594,13 +597,13 @@ impl DfTract {
             self.rolling_spec_buf_x
                 .get(self.lookahead.max(self.df_order) - self.lookahead - 1)
                 .unwrap()
-                .to_array_view::<f32>()
+                .to_plain_array_view::<f32>()
                 .unwrap(),
             &[self.ch, self.n_freqs],
         )?
         .into_dimensionality::<Ix2>()?;
         let mut spec_enh = as_arrayview_mut_complex(
-            self.spec_buf.to_array_view_mut::<f32>().unwrap(),
+            self.spec_buf.to_plain_array_view_mut::<f32>().unwrap(),
             &[self.ch, self.n_freqs],
         )?
         .into_dimensionality::<Ix2>()?;
@@ -667,8 +670,8 @@ impl DfTract {
         debug_assert_eq!(self.spec_buf.shape(), spec.shape());
         let mut buf = self
             .spec_buf
-            .to_array_view_mut()?
-            .into_shape([self.ch, self.n_freqs])?;
+            .to_plain_array_view_mut()?
+            .into_shape_with_order([self.ch, self.n_freqs])?;
         for (i_ch, mut b_ch) in spec.outer_iter().zip(buf.outer_iter_mut()) {
             for (&i, b) in i_ch.iter().zip(b_ch.iter_mut()) {
                 *b = i
@@ -682,7 +685,7 @@ impl DfTract {
             self.rolling_spec_buf_x
                 .get(self.lookahead.max(self.df_order) - self.lookahead - 1)
                 .unwrap()
-                .to_array_view::<f32>()
+                .to_plain_array_view::<f32>()
                 .unwrap(),
             &[self.ch, self.n_freqs],
         )
@@ -692,7 +695,7 @@ impl DfTract {
     }
     pub fn get_spec_enh(&self) -> ArrayView2<Complex32> {
         as_arrayview_complex(
-            self.spec_buf.to_array_view::<f32>().unwrap(),
+            self.spec_buf.to_plain_array_view::<f32>().unwrap(),
             &[self.ch, self.n_freqs],
         )
         .unwrap()
@@ -701,7 +704,7 @@ impl DfTract {
     }
     pub fn get_mut_spec_enh(&mut self) -> ArrayViewMut2<Complex32> {
         as_arrayview_mut_complex(
-            self.spec_buf.to_array_view_mut::<f32>().unwrap(),
+            self.spec_buf.to_plain_array_view_mut::<f32>().unwrap(),
             &[self.ch, self.n_freqs],
         )
         .unwrap()
@@ -736,16 +739,16 @@ fn df(
     debug_assert_eq!(ch, spec_out.shape()[0]);
     debug_assert!(spec.len() >= df_order);
     let mut o_f: ArrayViewMut2<Complex32> =
-        as_arrayview_mut_complex(spec_out.to_array_view_mut::<f32>()?, &[ch, n_freqs])?
+        as_arrayview_mut_complex(spec_out.to_plain_array_view_mut::<f32>()?, &[ch, n_freqs])?
             .into_dimensionality()?;
     // Zero relevant frequency bins of output
     o_f.slice_mut(s![.., ..nb_df]).fill(Complex32::default());
     let coefs_arr: ArrayView3<Complex32> =
-        as_arrayview_complex(coefs.to_array_view::<f32>()?, &[ch, nb_df, df_order])?
+        as_arrayview_complex(coefs.to_plain_array_view::<f32>()?, &[ch, nb_df, df_order])?
             .into_dimensionality()?;
     // Transform spec to an complex array and iterate over time frames of spec and coefs
     let spec_iter = spec.iter().map(|s| {
-        as_arrayview_complex(s.to_array_view::<f32>().unwrap(), &[ch, n_freqs])
+        as_arrayview_complex(s.to_plain_array_view::<f32>().unwrap(), &[ch, n_freqs])
             .unwrap()
             .into_dimensionality::<Ix2>()
             .unwrap()
@@ -771,7 +774,7 @@ fn init_encoder_impl(
     n_ch: usize,
 ) -> Result<TypedModel> {
     log::debug!("Start init encoder.");
-    let s = m.symbol_table.sym("S");
+    let s = m.symbols.sym("S");
 
     let nb_erb = df_cfg.get("nb_erb").unwrap().parse::<usize>()?;
     let nb_df = df_cfg.get("nb_df").unwrap().parse::<usize>()?;
@@ -786,8 +789,8 @@ fn init_encoder_impl(
     m = m
         .with_input_fact(0, feat_erb)?
         .with_input_fact(1, feat_spec)?
-        .with_input_names(["feat_erb", "feat_spec"])?
-        .with_output_names(["e0", "e1", "e2", "e3", "emb", "c0", "lsnr"])?;
+        .with_input_names(["feat_erb", "feat_spec"])?;
+    m.select_outputs_by_name(["e0", "e1", "e2", "e3", "emb", "c0", "lsnr"])?;
 
     m.analyse(true)?;
     let mut m = m.into_typed()?;
@@ -817,7 +820,7 @@ fn init_erb_decoder_impl(
     mask_reduction: Option<ReduceMask>,
 ) -> Result<TypedModel> {
     log::debug!("Start init ERB decoder.");
-    let s = m.symbol_table.sym("S");
+    let s = m.symbols.sym("S");
 
     let nb_erb = df_cfg.get("nb_erb").unwrap().parse::<usize>()?;
     let layer_width = net_cfg.get("conv_ch").unwrap().parse::<usize>()?;
@@ -896,7 +899,7 @@ fn init_erb_decoder_impl(
             _ => (),
         }
     }
-    m = m.with_output_names(&[output_name])?;
+    m.select_outputs_by_name([output_name])?;
 
     let m = m.into_optimized()?;
 
@@ -922,7 +925,7 @@ fn init_df_decoder_impl(
     n_ch: usize,
 ) -> Result<TypedModel> {
     log::debug!("Start init DF decoder.");
-    let s = m.symbol_table.sym("S");
+    let s = m.symbols.sym("S");
 
     let nb_erb = df_cfg.get("nb_erb").unwrap().parse::<usize>()?;
     let nb_df = df_cfg.get("nb_df").unwrap().parse::<usize>()?;
@@ -943,8 +946,8 @@ fn init_df_decoder_impl(
     m = m
         .with_input_fact(0, emb)?
         .with_input_fact(1, c0)?
-        .with_input_names(["emb", "c0"])?
-        .with_output_names(["coefs"])?;
+        .with_input_names(["emb", "c0"])?;
+    m.select_outputs_by_name(["coefs"])?;
 
     m.analyse(true)?;
     let mut m = m.into_typed()?;
@@ -1097,9 +1100,10 @@ mod tests {
         let mut clean = Array2::zeros(noisy.raw_dim());
         second.process(noisy.view(), clean.view_mut()).unwrap();
         for buffer in [&first.erb_buf, &first.cplx_buf] {
-            let values = buffer.as_slice::<f32>().unwrap();
+            let values = buffer.to_plain_array_view::<f32>().unwrap();
             assert!(values.iter().all(|value| *value == 0.));
         }
-        assert!(second.erb_buf.as_slice::<f32>().unwrap()[0] != 0.);
+        let values = second.erb_buf.to_plain_array_view::<f32>().unwrap();
+        assert!(values.iter().any(|value| *value != 0.));
     }
 }
