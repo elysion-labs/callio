@@ -7,7 +7,7 @@
 1. 改动里带一个说明文件，写法见 [`.changeset/README.md`](../.changeset/README.md)。
 2. 推到 main 后，`release.yml` 只跑测试，不建 PR。
 3. 想发版时，在 GitHub 的 **Actions › Release** 点 **Run workflow**，分支选 `main`。它创建或更新名为 `release: v版本号` 的 PR，里面是新版本号和合并好的 `CHANGELOG.md`。
-4. 合并这个 PR。GitHub 重新跑测试，打包并签名 Windows 和 Android，然后发布 Release。已安装的应用在启动时和每 6 小时检查一次，会提示有新版本。
+4. 合并这个 PR。GitHub 同时跑测试和打包签名 Windows、Android，全部通过才发布 Release。已安装的应用在启动时和每 6 小时检查一次，会提示有新版本。
 
 中途失败时修好后重新运行，或者再推一次 main：只要这个版本还没有标签，就会接着发。
 
@@ -56,6 +56,6 @@ cd ~\.callio-signing
 
 ## 缓存
 
-- 测试：每个任务按锁文件缓存依赖，只重新编译 Callio 自己的代码。
-- 打包：依赖同样缓存。`package.yml` 每三天运行一次，防止 GitHub 删除七天没用过的缓存；缓存还在时它什么都不编译。
+- 测试：每个任务按依赖缓存，只重新编译 Callio 自己的代码。只有 `main` 会保存缓存，PR 只读取。
+- 打包：缓存的键由 `scripts/cache-key.mjs` 从依赖和功能开关算出，只升 Callio 的版本号时不变。依赖变化推到 `main` 后，`package.yml` 会在后台更新缓存；最好等它跑完再发版，否则发版时要自己编译新依赖。它还每三天运行一次，防止 GitHub 删除七天没用过的缓存；缓存还在时什么都不编译。
 - 打包时的整体链接优化每次都要重做，占发版的大部分时间。

@@ -1,5 +1,6 @@
 # Builds the packages of the app. A release calls it with `sign`. The runs in between only
-# keep the caches: GitHub deletes those that nothing used for seven days.
+# fill and keep the caches: with new dependencies on main, so that no release waits for
+# them, and every three days, as GitHub deletes what nothing used for seven.
 name: Package
 on:
   workflow_call:
@@ -11,10 +12,17 @@ on:
   # A change here is tried before a release depends on it.
   push:
     branches: [main]
-    paths: [.github/workflows/package.yml]
+    paths:
+      - .github/workflows/package.yml
+      - scripts/cache-key.mjs
+      - apps/callio/Cargo.lock
+      - "**/Cargo.toml"
   schedule:
     - cron: "17 3 */3 * *"
   workflow_dispatch:
+# Never cancelled: a version on main must not stop the build that its release needs.
+concurrency:
+  group: package-${{ github.workflow }}-${{ github.ref }}
 permissions:
   contents: read
 env:
@@ -40,8 +48,13 @@ jobs:
         working-directory: apps/callio
     steps:
       - uses: actions/checkout@v7
-      # Dependencies compile once per lock file. Their link-time optimization with the app
-      # is part of every build.
+      # Dependencies compile once until one of them changes. Their link-time optimization
+      # with the app is part of every build.
+      - name: Name the cache after the dependencies
+        id: dependencies
+        run: |
+          key=$(node ../../scripts/cache-key.mjs)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6
         id: cache
         with:
@@ -50,7 +63,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             apps/callio/target
-          key: package-${{ matrix.target }}-${{ env.RUST }}-${{ env.NSH }}-${{ hashFiles('apps/callio/Cargo.lock') }}
+          key: package-${{ matrix.target }}-${{ env.RUST }}-${{ env.NSH }}-${{ steps.dependencies.outputs.key }}
           restore-keys: package-${{ matrix.target }}-${{ env.RUST }}-${{ env.NSH }}-
       - name: Decide whether to build
         id: plan

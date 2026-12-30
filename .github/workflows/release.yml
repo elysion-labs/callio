@@ -92,9 +92,10 @@ jobs:
           done
           exit ${missing:-0}
 
+  # Beside the tests, to save their time. Nothing is published unless both succeed.
   package:
     name: Package
-    needs: [keys, test]
+    needs: keys
     uses: ./.github/workflows/package.yml
     with:
       sign: true
@@ -102,7 +103,7 @@ jobs:
 
   publish:
     name: Publish
-    needs: [plan, package]
+    needs: [plan, test, package]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: release
