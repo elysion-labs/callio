@@ -3,6 +3,8 @@
 //! SHA-256 of every package.
 
 use std::{
+    fs::File,
+    io::Read,
     ops::Range,
     path::{Path, PathBuf},
 };
@@ -75,9 +77,46 @@ async fn get(url: &str) -> Result<Vec<u8>, String> {
     Ok(response.body)
 }
 
+/// The package of `offer`: the file that an earlier download left, if nothing happened to
+/// it since, or a new download like [`download`].
+pub(crate) async fn package(
+    left: Option<PathBuf>,
+    offer: Available,
+    progress: impl Fn(f32),
+) -> Result<PathBuf, String> {
+    if let Some(file) = left {
+        let checked = offer.clone();
+        let whole = background(async move { check_file(&file, &checked).map(|()| file) }).await;
+        match whole {
+            Ok(Ok(file)) => return Ok(file),
+            Ok(Err(error)) => tracing::warn!("the update has to come again: {error}"),
+            Err(error) => tracing::warn!("the update was not checked: {error}"),
+        }
+    }
+    download(offer, progress).await
+}
+
+/// Whether the file still is the package of `offer`.
+fn check_file(file: &Path, offer: &Available) -> Result<(), nsh_updater::Error> {
+    let mut check = check_of(offer);
+    let mut file = File::open(file)?;
+    let mut part = vec![0; 64 * 1024];
+    loop {
+        match file.read(&mut part)? {
+            0 => return check.finish(),
+            length => check.update(&part[..length])?,
+        };
+    }
+}
+
+/// Compares bytes with the size and the SHA-256 that the manifest names.
+fn check_of(offer: &Available) -> Download {
+    Download::new(offer.sha256.as_deref().unwrap_or_default(), offer.size)
+}
+
 /// Gets the package of `offer` in parts and checks it. `progress` hears the share of it
 /// that has arrived, from 0 to 1.
-pub(crate) async fn download(offer: Available, progress: impl Fn(f32)) -> Result<PathBuf, String> {
+async fn download(offer: Available, progress: impl Fn(f32)) -> Result<PathBuf, String> {
     let size = offer.size.ok_or("the manifest says no size")?;
     let folder = nsh_core::cache_dir()
         .ok_or("there is no cache")?
@@ -128,7 +167,7 @@ fn accept(status: u16, length: u64, asked: &Range<u64>, size: u64) -> Result<boo
 
 /// Writes the package, if it is the one that the manifest names.
 fn keep(folder: &Path, package: &[u8], offer: &Available) -> Result<PathBuf, nsh_updater::Error> {
-    let mut check = Download::new(offer.sha256.as_deref().unwrap_or_default(), offer.size);
+    let mut check = check_of(offer);
     check.update(package)?;
     check.finish()?;
     // What an earlier update left.
@@ -276,7 +315,16 @@ mod tests {
         assert!(keep(&folder, b"another", &offer).is_err());
         assert!(!folder.exists());
         let file = keep(&folder, b"package", &offer).unwrap();
-        assert_eq!(std::fs::read(file).unwrap(), b"package");
+        assert_eq!(std::fs::read(&file).unwrap(), b"package");
+
+        // It may wait for days until the user installs it.
+        assert!(check_file(&file, &offer).is_ok());
+        for broken in [&b"pack"[..], b"packagf", b"packages", b""] {
+            std::fs::write(&file, broken).unwrap();
+            assert!(check_file(&file, &offer).is_err(), "{broken:?}");
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert!(check_file(&file, &offer).is_err());
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

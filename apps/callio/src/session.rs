@@ -1696,14 +1696,9 @@ impl Session {
         }
         session.downloaded.set(Some(0.0));
         session.run(async move {
-            let package = match session.package.get() {
-                Some(package) if package.exists() => Ok(package),
-                _ => {
-                    let progress = move |share| session.downloaded.set(Some(share));
-                    updates::download(offer.clone(), progress).await
-                }
-            };
-            let done = match package {
+            let progress = move |share| session.downloaded.set(Some(share));
+            let left = session.package.replace(None);
+            let done = match updates::package(left, offer.clone(), progress).await {
                 Ok(package) => {
                     session.package.replace(Some(package.clone()));
                     let waits = session.dialog_open.get_untracked()
