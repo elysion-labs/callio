@@ -154,16 +154,18 @@ async function github(path) {
   return response.json();
 }
 
-/** The accounts whose commits came after `before`, or all up to `ref` without it. */
-async function contributors(before, ref) {
-  const logins = new Set();
+/** The accounts of the commits after `before`, or of all up to `ref` without it, by hash. */
+async function authors(before, ref) {
+  const logins = new Map();
   for (let page = 1; ; page++) {
     const query = `per_page=100&page=${page}`;
     const commits = before
       ? (await github(`compare/${before}...${ref}?${query}`)).commits
       : await github(`commits?sha=${ref}&${query}`);
-    for (const { author } of commits) if (author?.type === "User") logins.add(author.login);
-    if (commits.length < 100) return [...logins];
+    for (const { sha, author } of commits) {
+      if (author?.type === "User") logins.set(sha.slice(0, 7), author.login);
+    }
+    if (commits.length < 100) return logins;
   }
 }
 
@@ -174,7 +176,7 @@ async function credits(of, ref, link = ref) {
   const before = older && `v${older.version}`;
   let people = [];
   try {
-    people = await contributors(before, ref);
+    people = [...new Set((await authors(before, ref)).values())];
   } catch (error) {
     // No reason to stop a release after its long builds.
     console.error(`The text names no contributors: ${error.message}`);
@@ -196,15 +198,67 @@ const tagged = (tag) =>
 /** The commit that is being released has no tag yet. */
 const head = () => process.env.GITHUB_SHA ?? "main";
 
-/** The text of the release pull request. */
+const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
+const COMMITS = "[0-9a-f]{7}(?:, [0-9a-f]{7})*";
+
+/**
+ * What the changesets on main tell only to the pull request: the commits behind each change,
+ * and the text of `<!-- PR`. Users do not see either.
+ */
+function sources() {
+  const commits = new Map();
+  const internal = [];
+  const files = git("ls-tree", "--name-only", head(), ".changeset/").split("\n");
+  for (const file of files.filter((file) => /(?<!README)\.md$/.test(file))) {
+    let text = git("show", `${head()}:${file}`).replaceAll("\r\n", "\n");
+    text = text.replace(/<!-- PR\n([\s\S]*?)-->/g, (_, only) => {
+      internal.push(only.trim());
+      return "";
+    });
+    // Without a comment, a change comes from the commit that brought its changeset.
+    const added = git("log", "--diff-filter=A", "--format=%H", head(), "--", file).slice(0, 7);
+    for (const [, line, of] of text.matchAll(
+      new RegExp(`^(- .*?)(?: *<!-- (${COMMITS}) -->)?$`, "gm"),
+    )) {
+      commits.set(line, of ?? added);
+    }
+  }
+  return { commits, internal: internal.join("\n\n") };
+}
+
+/** The text of the release pull request. Each change names its commits and who made them. */
 async function pull() {
-  return `${illustrated("main")}
+  const before = `v${entries(read(CHANGELOG))[1].version}`;
+  let people = new Map();
+  try {
+    people = await authors(before, head());
+  } catch (error) {
+    console.error(`The text names no authors: ${error.message}`);
+  }
+  const credit = (of) => {
+    const hashes = of.split(", ");
+    const links = hashes.map((hash) => `[\`${hash}\`](${REPOSITORY}/commit/${hash})`);
+    const by = [...new Set(hashes.map((hash) => people.get(hash)).filter(Boolean))];
+    return `(${links.join(", ")})${by.length > 0 ? ` by ${by.map((login) => `@${login}`).join(", ")}` : ""}`;
+  };
+  const { commits, internal } = sources();
+  const changes = illustrated("main")
+    .split("\n")
+    .map((line) => (commits.has(line) ? `${line} ${credit(commits.get(line))}` : line))
+    .join("\n");
+  const rest = internal.replace(new RegExp(`\\((${COMMITS})\\)$`, "gm"), (_, of) => credit(of));
+  return [
+    changes,
+    rest,
+    `### 升级
 
-${await credits(version, head())}
-
----
-
-合并此 PR 会自动发布 v${version}。`;
+已安装的应用会在启动时和每 6 小时检查一次，并提示更新。也可以在发布后从 [Release 页面](${REPOSITORY}/releases/tag/v${version})下载。`,
+    `**完整变更**：[${before}...v${version}](${REPOSITORY}/compare/${before}...${head()})`,
+    "---",
+    `合并此 PR 会自动发布 v${version}。`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 async function page(of = version) {
