@@ -56,7 +56,10 @@ jobs:
       - run: rustup toolchain install $env:RUST --profile minimal --component clippy; rustup default $env:RUST
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: apps/callio
+          # The second only for the key: the app also builds what our crates depend on.
+          workspaces: |
+            apps/callio
+            .
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked --no-run
@@ -83,7 +86,10 @@ jobs:
       - run: rustup toolchain install $RUST --profile minimal --component clippy --target aarch64-linux-android && rustup default $RUST
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: apps/callio
+          # The second only for the key: the app also builds what our crates depend on.
+          workspaces: |
+            apps/callio
+            .
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Lint
         working-directory: apps/callio
