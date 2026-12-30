@@ -31,7 +31,7 @@ use crate::{
     preferences::{Hearing, People, Preferences, TalkMode, load_people, save_people},
     setup::{Field, Saved, Setup, ask, explain, refusal},
     ui::{Feel, Icon, enable_haptics, feel, motion},
-    updates,
+    updates::{self, Search},
 };
 
 /// Where to get the app when it cannot replace itself.
@@ -249,6 +249,8 @@ pub(crate) struct Session {
     waiting: Stored<Option<Saved>>,
     /// A newer version of the app.
     update: Signal<Option<Available>>,
+    /// Whether that is known.
+    search: Signal<Search>,
     /// How much of it has arrived, from 0 to 1, while it comes in.
     downloaded: Signal<Option<f32>>,
     /// The package, once it is here.
@@ -306,6 +308,7 @@ impl Session {
             resetting: stored(None),
             waiting: stored(None),
             update: signal(None),
+            search: signal(Search::Never),
             downloaded: signal(None),
             package: stored(None),
             looked: stored(None),
@@ -918,7 +921,10 @@ impl Session {
                         session.show(Page::Rooms);
                     }
                 }
-                Err(INCOMPATIBLE) => session.say(Icon::Warning, "版本还是不兼容"),
+                Err(INCOMPATIBLE) => {
+                    session.say(Icon::Warning, "版本还是不兼容");
+                    session.look_for_update();
+                }
                 Err(error) => session.say(Icon::Warning, explain(error)),
             }
         });
@@ -1642,6 +1648,11 @@ impl Session {
         self.update.get()
     }
 
+    /// Whether a newer version would be known.
+    pub(crate) fn search(&self) -> Search {
+        self.search.get()
+    }
+
     /// How much of the update has arrived, from 0 to 1, while it comes in.
     pub(crate) fn downloaded(&self) -> Option<f32> {
         self.downloaded.get()
@@ -1655,11 +1666,18 @@ impl Session {
             return;
         }
         session.looked.replace(Some(Instant::now()));
+        session.search.set(Search::Runs);
         session.run(async move {
             let found = match updates::check().await {
                 Ok(found) => found,
-                Err(error) => return tracing::info!("no answer about updates: {error}"),
+                Err(error) => {
+                    // The next time that somebody wants to know, it looks again at once.
+                    session.looked.replace(None);
+                    session.search.set(Search::Failed);
+                    return tracing::info!("no answer about updates: {error}");
+                }
             };
+            session.search.set(Search::Done);
             // Not under a download, which is of the version before.
             if session.downloaded.get_untracked().is_some()
                 || session.update.with_untracked(|known| *known == found)

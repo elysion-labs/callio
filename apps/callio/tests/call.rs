@@ -1469,6 +1469,9 @@ fn a_server_of_another_version_lets_nobody_in_until_it_is_updated() {
     let mut app = start(storage);
     app.wait_for_within("text:版本不兼容", WAIT).unwrap();
     app.wait_for_gone("text:大厅", WAIT).unwrap();
+    // Nobody looked for a newer app here, so nobody knows which of the two is old.
+    app.wait_for("text:/^请确认 Callio 和服务器都是最新版本/")
+        .unwrap();
     app.press("role:button[重试]").unwrap();
     app.wait_for_within("text:版本还是不兼容", WAIT).unwrap();
 

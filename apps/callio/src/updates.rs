@@ -15,6 +15,17 @@ use serde::Deserialize;
 
 /// What changed in each version, the newest first. Changesets writes it.
 pub(crate) const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
+/// What the app knows about newer versions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Search {
+    /// It did not look, such as the build of a developer.
+    Never,
+    Runs,
+    /// It got an answer.
+    Done,
+    Failed,
+}
+
 /// Small enough to show progress, large enough to need few requests.
 const PART: u64 = 2 * 1024 * 1024;
 /// For each part, since a phone may change its network meanwhile.

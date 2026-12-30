@@ -7,6 +7,7 @@ use crate::{
     session::{Dialog, Page, Session},
     setup::Field,
     ui::{self, Icon, Variant, motion},
+    updates::Search,
 };
 
 const STEPS: u8 = 4;
@@ -112,13 +113,27 @@ pub(crate) fn find_server(session: Session) -> AnyElement {
     )
 }
 
+/// The server does not tell which of the two is older, so neither may this.
+fn what_to_do(newer: Option<&str>, search: Search) -> String {
+    match (newer, search) {
+        (Some(version), _) => {
+            format!("有新版 Callio {version}，请更新后再试。如果还是不行，请联系管理员更新服务器。")
+        }
+        (None, Search::Runs) => "正在检查有没有新版 Callio…".to_owned(),
+        (None, Search::Done) => {
+            "Callio 暂时没有更新的版本。请联系管理员，确认服务器的版本。".to_owned()
+        }
+        (None, Search::Failed) => {
+            "没能检查更新。请确认 Callio 和服务器都是最新版本，然后重试。".to_owned()
+        }
+        (None, Search::Never) => "请确认 Callio 和服务器都是最新版本，然后重试。".to_owned(),
+    }
+}
+
 /// The server speaks another version. Either the app or the server has to be updated.
 pub(crate) fn incompatible(session: Session) -> AnyElement {
     let newer = computed(move || session.update().map(|offer| offer.version));
-    let what_to_do = move || match newer.get() {
-        Some(version) => format!("更新到 Callio {version} 后就能继续使用，不用重新登录。"),
-        None => "没有找到新版 Callio，请让管理员更新服务器。".to_owned(),
-    };
+    let what_to_do = move || what_to_do(newer.get().as_deref(), session.search());
     let again = move || {
         if session.setup.busy.get() {
             "正在连接"
@@ -400,4 +415,26 @@ fn page(content: View) -> AnyElement {
             ),
         )
         .into_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nobody_is_called_old_without_knowing() {
+        for (newer, search, says) in [
+            (None, Search::Never, "请确认 Callio 和服务器"),
+            (None, Search::Runs, "正在检查"),
+            (None, Search::Failed, "没能检查更新"),
+            (None, Search::Done, "暂时没有更新的版本"),
+            (Some("0.2.0"), Search::Done, "有新版 Callio 0.2.0"),
+            // One that is known stays good when a later search fails.
+            (Some("0.2.0"), Search::Failed, "有新版 Callio 0.2.0"),
+        ] {
+            let text = what_to_do(newer, search);
+            assert!(text.contains(says), "{newer:?} {search:?}: {text}");
+            assert!(!text.contains("后就能"), "nobody can promise that: {text}");
+        }
+    }
 }
