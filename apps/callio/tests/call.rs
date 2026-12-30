@@ -5,7 +5,7 @@ use std::{
     io::Cursor,
     net::SocketAddr,
     sync::{Arc, OnceLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use callio_audio_device::{
@@ -14,7 +14,8 @@ use callio_audio_device::{
 };
 use callio_client::{
     Auth, Client, ClientConfig, Command, ConnectionState, Effect, Emoji, ErrorCode, Role,
-    RoomSettings, ServerAddress, Snapshot, Source, Talk, Token, VoiceSettings, sign_in,
+    RoomSettings, ServerAddress, SignInError, Snapshot, Source, Talk, Token, VoiceSettings,
+    sign_in,
 };
 use callio_proto::ServerMessage;
 use callio_server::{Options, Server, Store};
@@ -128,6 +129,16 @@ impl TestServer {
         };
         let answer = sign_in(self.address(), auth).unwrap();
         self.runtime.block_on(answer).unwrap().unwrap().1
+    }
+
+    /// Whether someone can still sign in with it.
+    fn takes(&self, token: Token) -> bool {
+        let answer = sign_in(self.address(), Auth::Token(token)).unwrap();
+        match self.runtime.block_on(answer).unwrap() {
+            Ok(_) => true,
+            Err(SignInError::Refused(ErrorCode::SignedOut)) => false,
+            Err(error) => panic!("{error:?}"),
+        }
     }
 
     /// Another client. The first name owns the server.
@@ -846,6 +857,42 @@ fn a_lost_session_asks_to_sign_in_again() {
         .unwrap();
     app.press("role:button[下一步]").unwrap();
     app.wait_for_within("text:/已连接到“小屋”/", WAIT).unwrap();
+}
+
+fn sign_out(app: &mut Headless) {
+    app.press("label:设置").unwrap();
+    app.press("text:账号").unwrap();
+    app.press("role:button[退出登录]").unwrap();
+    app.wait_for("text:退出登录？").unwrap();
+    app.press("role:button[退出登录]").unwrap();
+    app.wait_for_within("text:和朋友开口就聊", WAIT).unwrap();
+}
+
+#[test]
+fn signing_out_while_reconnecting_ends_the_sign_in_on_the_server() {
+    let mut server = TestServer::start();
+    let token = server.register("小明", &server.setup_code);
+    let mut app = server.app(token);
+    server.stop();
+    app.wait_for_within("text:/正在重连/", WAIT).unwrap();
+    sign_out(&mut app);
+    server.serve();
+    let begun = Instant::now();
+    while server.takes(token) {
+        assert!(begun.elapsed() < WAIT, "the token still works");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn signing_out_without_the_server_tells_that_the_sign_in_may_still_work() {
+    let mut server = TestServer::start();
+    let mut app = server.app(server.register("小明", &server.setup_code));
+    server.stop();
+    app.wait_for_within("text:/正在重连/", WAIT).unwrap();
+    sign_out(&mut app);
+    app.wait_for_within("text:/服务器没有确认/", 2 * WAIT)
+        .unwrap();
 }
 
 #[test]

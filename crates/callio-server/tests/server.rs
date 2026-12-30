@@ -1,19 +1,20 @@
 //! Real clients against a real server on the loopback interface.
 
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use callio_proto::{
     Account, Auth, AvatarId, ClientMessage, ErrorCode, FileReply, FileRequest, MAX_AVATAR,
-    MAX_TITLE, MAX_VERSION, Notice, PROTOCOL_VERSION, Player, Presence, Role, Room, RoomSettings,
-    Secret, ServerInfo, ServerMessage, Token, VoiceFlags, VoiceHeader, VoicePacket,
+    MAX_TITLE, MAX_VERSION, NOT_SIGNED_OUT, Notice, PROTOCOL_VERSION, Player, Presence, Role, Room,
+    RoomSettings, SIGNED_OUT, Secret, ServerInfo, ServerMessage, Token, VoiceFlags, VoiceHeader,
+    VoicePacket,
 };
 use callio_server::{Options, Server, Store};
 use callio_transport::{
     ConnectError, ControlReceiver, ControlSender, Fingerprint, ServerIdentity, client_endpoint,
     connect,
 };
-use quinn::{Connection, Endpoint};
+use quinn::{Connection, ConnectionError, Endpoint};
 use tokio::time::timeout;
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -30,8 +31,12 @@ struct TestServer {
 }
 
 fn start(open: bool) -> TestServer {
+    start_with(Store::in_memory().unwrap(), open)
+}
+
+fn start_with(store: Store, open: bool) -> TestServer {
     let identity = ServerIdentity::generate().unwrap();
-    let store = Arc::new(Store::in_memory().unwrap());
+    let store = Arc::new(store);
     let options = Options {
         open,
         ..Options::default()
@@ -157,6 +162,15 @@ impl Client {
             _ => None,
         })
         .await
+    }
+
+    /// Asks to sign out. Returns the reason that the server gives for the end.
+    async fn sign_out(&mut self) -> Bytes {
+        self.send(ClientMessage::SignOut).await;
+        match timeout(WAIT, self.connection.closed()).await.unwrap() {
+            ConnectionError::ApplicationClosed(close) => close.reason,
+            other => panic!("unexpected {other}"),
+        }
     }
 
     async fn refused(&mut self, message: ClientMessage) -> ErrorCode {
@@ -313,6 +327,29 @@ async fn accounts_sign_in_by_password_or_token_until_they_sign_out() {
     }
     let blocked = Client::sign_in(&server, password("owner", PASSWORD)).await;
     assert_eq!(blocked.err(), Some(ErrorCode::TooManyAttempts));
+}
+
+/// The app tells the user when a sign-in may still work, so the server must say so.
+#[tokio::test]
+async fn a_token_that_stays_is_not_called_signed_out() {
+    // In memory, and open twice.
+    let file = "file:callio-sign-out?mode=memory&cache=shared";
+    let server = start_with(Store::open(Path::new(file)).unwrap(), true);
+    let mut owner = Client::owner(&server).await;
+    let token = Auth::Token(owner.token.unwrap());
+    let mut again = Client::sign_in(&server, token.clone()).await.unwrap();
+
+    let database = rusqlite::Connection::open(file).unwrap();
+    let broken = "CREATE TRIGGER broken BEFORE DELETE ON tokens
+                  BEGIN SELECT RAISE(ABORT, 'broken'); END";
+    database.execute_batch(broken).unwrap();
+    assert_eq!(owner.sign_out().await, NOT_SIGNED_OUT);
+    assert!(Client::sign_in(&server, token.clone()).await.is_ok());
+
+    database.execute_batch("DROP TRIGGER broken").unwrap();
+    assert_eq!(again.sign_out().await, SIGNED_OUT);
+    let old = Client::sign_in(&server, token).await;
+    assert_eq!(old.err(), Some(ErrorCode::SignedOut));
 }
 
 fn password(name: &str, password: &str) -> Auth {

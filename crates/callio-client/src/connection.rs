@@ -11,12 +11,12 @@ use bytes::Bytes;
 use callio_audio_device::{AudioBackend, AudioError, Source, Tap};
 use callio_proto::{
     Account, Auth, AvatarId, ClientMessage, ErrorCode, FileReply, FileRequest, LinkStats, Notice,
-    Player, Presence, Room, ServerMessage,
+    Player, Presence, Room, SIGNED_OUT, ServerMessage,
 };
 use callio_transport::{ControlError, ControlReceiver, ControlSender};
-use quinn::Connection;
+use quinn::{Connection, ConnectionError};
 use tokio::{
-    sync::{Notify, mpsc::UnboundedReceiver, watch},
+    sync::{Notify, mpsc::UnboundedReceiver, oneshot, watch},
     task::{JoinSet, spawn_blocking},
     time::{sleep, timeout},
 };
@@ -24,7 +24,7 @@ use tracing::{debug, info};
 
 use crate::{
     Avatars, ClientConfig, ConnectionState, Event, Invite, Link, NewInvite, NewPassword, Played,
-    Problem, Sent, ServerAddress, Shared, SignInError, Snapshot, Token,
+    Problem, Sent, ServerAddress, Shared, SignInError, SignOut, Snapshot, Token,
     cue::Cue,
     effect::Effect,
     emoji::{Applause, Emoji},
@@ -41,6 +41,10 @@ const SILENCE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Emoji that are kept for the interface, which may miss some snapshots.
 const RECENT_EMOJIS: usize = 16;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long signing out may look for a server that does not answer.
+const SIGN_OUT_TIMEOUT: Duration = Duration::from_secs(8);
+/// A second time helps when the first one failed only by chance.
+const SIGN_OUT_ATTEMPTS: u32 = 2;
 const FIRST_DELAY: Duration = Duration::from_millis(250);
 const MAX_DELAY: Duration = Duration::from_secs(10);
 /// Avatars kept beyond those in sight.
@@ -63,6 +67,8 @@ pub(crate) enum Request {
     /// What this client plays ended by itself. With the number of its [`Tap`].
     SourceEnded(u64),
     Send(ClientMessage),
+    /// The last one. The answer tells whether the server took the token back.
+    SignOut(oneshot::Sender<SignOut>),
 }
 
 type Requests = UnboundedReceiver<Request>;
@@ -165,6 +171,10 @@ pub(crate) struct Connector {
     inside: Cell<Option<u32>>,
     presence: Cell<Presence>,
     events: Cell<u64>,
+    /// Who waits for the end of the sign-in. This client only ends it then.
+    signing_out: RefCell<Option<oneshot::Sender<SignOut>>>,
+    /// The server said that the token is gone.
+    signed_out: Cell<bool>,
 }
 
 impl Session {
@@ -229,10 +239,60 @@ impl Connector {
             inside: Cell::new(None),
             presence: Cell::default(),
             events: Cell::new(0),
+            signing_out: RefCell::new(None),
+            signed_out: Cell::new(false),
         }
     }
 
-    pub(crate) async fn run(self, mut requests: Requests) {
+    pub(crate) async fn run(self, requests: Requests) {
+        self.stay_connected(requests).await;
+        if let Some(answer) = self.signing_out.take() {
+            let outcome = timeout(SIGN_OUT_TIMEOUT, self.sign_out()).await;
+            // Nobody has to wait for it.
+            let _ = answer.send(outcome.unwrap_or(SignOut::Unconfirmed));
+        }
+    }
+
+    /// Makes the server forget the token, unless it told that it did.
+    async fn sign_out(&self) -> SignOut {
+        let mut asked = 0;
+        let mut attempt = 0;
+        while !self.signed_out.get() {
+            match self.connect(attempt).await {
+                // Asking did not help: this server cannot do it.
+                Ok(_) if asked == SIGN_OUT_ATTEMPTS => return SignOut::Unconfirmed,
+                Ok((mut greeted, _)) => {
+                    let message = ClientMessage::SignOut;
+                    if greeted.control_out.send(&message).await.is_ok() {
+                        self.await_end(&greeted.connection).await;
+                    }
+                    greeted.close().await;
+                    asked += 1;
+                    // An older server does not tell. Then its answer to the token does.
+                    continue;
+                }
+                Err(SignInError::Refused(ErrorCode::SignedOut)) => break,
+                Err(SignInError::Unreachable) => {}
+                Err(SignInError::Refused(code)) if passes(code) => {}
+                Err(_) => return SignOut::Unconfirmed,
+            }
+            attempt += 1;
+            sleep(retry_delay(attempt, fastrand::f32())).await;
+        }
+        SignOut::Revoked
+    }
+
+    /// Waits until the server closes the connection, and takes its word for the token.
+    async fn await_end(&self, connection: &Connection) {
+        if let Ok(ConnectionError::ApplicationClosed(close)) =
+            timeout(CLOSE_TIMEOUT, connection.closed()).await
+            && close.reason == SIGNED_OUT
+        {
+            self.signed_out.set(true);
+        }
+    }
+
+    async fn stay_connected(&self, mut requests: Requests) {
         let mut attempt = 0;
         loop {
             let connected = self.while_open(&mut requests, self.connect(attempt)).await;
@@ -242,6 +302,9 @@ impl Connector {
                     info!(attempt, "connected");
                     attempt = 0;
                     let end = self.serve(greeted, welcome, &mut requests).await;
+                    if self.signing_out.borrow().is_some() {
+                        return;
+                    }
                     if self.inside.get().is_some() {
                         self.play(Sound::Lost);
                     }
@@ -348,6 +411,10 @@ impl Connector {
                     }
                 }
                 Request::Muted(_) | Request::Deafened(_) => self.remember(&request),
+                Request::SignOut(answer) => {
+                    self.signing_out.replace(Some(answer));
+                    return None;
+                }
                 Request::SetAvatar(_) | Request::Play(..) | Request::Send(_) => {
                     self.report(Problem::Offline)
                 }
@@ -519,6 +586,9 @@ impl Connector {
         if let Some(reason) = connection.close_reason() {
             info!(%reason, "the connection ended");
         }
+        if self.signing_out.borrow().is_some() {
+            self.await_end(&connection).await;
+        }
         connection.close(0_u32.into(), b"");
         if matches!(end, End::Closed) {
             let _ = timeout(CLOSE_TIMEOUT, endpoint.wait_idle()).await;
@@ -621,13 +691,13 @@ impl Connector {
                     session.stop_playing()
                 }
                 Request::Send(message) => message,
+                Request::SignOut(answer) => {
+                    self.signing_out.replace(Some(answer));
+                    control_out.send(&ClientMessage::SignOut).await?;
+                    return Ok(());
+                }
             };
             control_out.send(&message).await?;
-            if message == ClientMessage::SignOut {
-                // The server closes the connection once the token is gone.
-                let _ = timeout(CLOSE_TIMEOUT, session.connection.closed()).await;
-                return Ok(());
-            }
         }
     }
 

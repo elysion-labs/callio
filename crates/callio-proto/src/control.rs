@@ -25,6 +25,13 @@ pub const MAX_PEOPLE: usize = 1_000;
 /// Longest side of an avatar in pixels.
 pub const MAX_AVATAR_SIDE: u32 = 512;
 
+/// Why the server closes a connection whose token does not work any more. A server from
+/// before 0.1.5 gives no reason after [`ClientMessage::SignOut`], whether it worked or not.
+pub const SIGNED_OUT: &[u8] = b"signed out";
+/// Why it closes the connection when [`ClientMessage::SignOut`] failed: the token still
+/// works.
+pub const NOT_SIGNED_OUT: &[u8] = b"not signed out";
+
 /// Identifies an avatar by its content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct AvatarId(pub [u8; 16]);
@@ -156,7 +163,8 @@ pub enum ClientMessage {
         /// The invite's code.
         code: String,
     },
-    /// Makes this connection's token useless and disconnects.
+    /// Makes this connection's token useless and disconnects, with [`SIGNED_OUT`] or
+    /// [`NOT_SIGNED_OUT`] as the reason.
     SignOut,
     /// Plays a sound effect or shows an emoji to everyone in the room. The server passes
     /// the number on without knowing it, so that clients can have new ones.

@@ -5,7 +5,7 @@ use std::{io::Cursor, sync::Arc, time::Duration};
 use anyhow::{Context, bail};
 use callio_proto::{
     Account, Auth, ClientMessage, ErrorCode, FileReply, FileRequest, MAX_AVATAR, MAX_AVATAR_SIDE,
-    Notice, PROTOCOL_VERSION, ServerMessage, Token,
+    NOT_SIGNED_OUT, Notice, PROTOCOL_VERSION, SIGNED_OUT, ServerMessage, Token,
 };
 use callio_transport::{ControlReceiver, ControlSender};
 use image::{ImageFormat, ImageReader, Limits};
@@ -163,7 +163,10 @@ async fn run(incoming: Incoming, shared: &Shared) -> anyhow::Result<()> {
                 ClientMessage::ListInvites => state.list_invites(sender),
                 ClientMessage::RevokeInvite { id } => state.revoke_invite(sender, id),
                 ClientMessage::SignOut => {
-                    let _ = shared.store.remove_token(&token);
+                    match shared.store.remove_token(&token) {
+                        Ok(()) => connection.close(0_u32.into(), SIGNED_OUT),
+                        Err(_) => connection.close(1_u32.into(), NOT_SIGNED_OUT),
+                    }
                     return Ok(());
                 }
                 ClientMessage::Hello { .. } | ClientMessage::Auth(_) => bail!("a second greeting"),

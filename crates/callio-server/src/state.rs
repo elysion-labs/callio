@@ -9,7 +9,7 @@ use std::{
 use bytes::Bytes;
 use callio_proto::{
     Account, ErrorCode, LinkStats, MAX_ROOM_NAME, MAX_TITLE, MAX_VERSION, Member, Person, Player,
-    Presence, Role, Room, RoomSettings, ServerMessage, Token, VoiceFlags, VoicePacket,
+    Presence, Role, Room, RoomSettings, SIGNED_OUT, ServerMessage, Token, VoiceFlags, VoicePacket,
 };
 use quinn::Connection;
 use tokio::sync::mpsc;
@@ -580,7 +580,7 @@ impl State {
     pub(crate) fn disconnect(&self, user: u32, except: Option<u32>) {
         for (sender, peer) in &self.lock().peers {
             if peer.account.user == user && Some(*sender) != except {
-                peer.connection.close(1_u32.into(), b"signed out");
+                peer.connection.close(1_u32.into(), SIGNED_OUT);
             }
         }
     }

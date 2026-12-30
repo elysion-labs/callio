@@ -14,14 +14,14 @@ use callio_audio_device::{
 use callio_client::{
     Account, AecMode, Auth, Client, ClientConfig, Command, ConnectionState, Effect, Emoji,
     ErrorCode, Meter, MusicQuality, Problem, Quality, Role, Room, RoomSettings, ServerAddress,
-    ServerInfo, SignInError, Snapshot, Sounds, Source, Suppressor, Talk, Token, VoiceSettings,
-    look_up, sign_in,
+    ServerInfo, SignInError, SignOut, Snapshot, Sounds, Source, Suppressor, Talk, Token,
+    VoiceSettings, look_up, sign_in,
 };
 use callio_proto::{ClientMessage, PROTOCOL_VERSION, ServerMessage};
 use callio_server::{Options, Server, Store};
 use callio_transport::{ControlReceiver, ControlSender, ServerIdentity, server_endpoint};
 use image::{RgbImage, codecs::jpeg::JpegEncoder};
-use quinn::Endpoint;
+use quinn::{Connection, Endpoint};
 use rtrb::{Producer, RingBuffer};
 use tokio::{
     runtime::Runtime,
@@ -443,8 +443,7 @@ async fn permanent_failures_stop_the_client() {
     let token = server.register("alice", &server.setup_code).await.unwrap();
     let alice = server.start_client(token, &audio);
     until(&alice, "online", |s| s.account.is_some()).await;
-    alice.command(Command::SignOut);
-    alice.shutdown();
+    assert_eq!(alice.sign_out().await, SignOut::Revoked);
     let alice = server.start_client(token, &audio);
     let signed_out = SignInError::Refused(ErrorCode::SignedOut);
     until(&alice, "signed out", failed(signed_out)).await;
@@ -1592,6 +1591,16 @@ async fn a_held_call_plays_nothing_to_the_others_until_it_goes_on() {
 
 /// Lets one client in like a server from before versions were told.
 async fn serve_like_an_old_version(endpoint: Endpoint) {
+    let (_connection, mut to, _from) = welcome_like_an_old_version(&endpoint).await;
+    // It says something now and then, as every server does.
+    while to.send(&ServerMessage::Rooms(Vec::new())).await.is_ok() {
+        sleep(Duration::from_secs(1)).await;
+    }
+}
+
+async fn welcome_like_an_old_version(
+    endpoint: &Endpoint,
+) -> (Connection, ControlSender, ControlReceiver) {
     let connection = endpoint.accept().await.unwrap().await.unwrap();
     let (send, recv) = connection.accept_bi().await.unwrap();
     let (mut to, mut from) = (ControlSender::new(send), ControlReceiver::new(recv));
@@ -1612,10 +1621,59 @@ async fn serve_like_an_old_version(endpoint: Endpoint) {
         token: None,
     };
     to.send(&welcome).await.unwrap();
-    // It says something now and then, as every server does.
-    while to.send(&ServerMessage::Rooms(Vec::new())).await.is_ok() {
-        sleep(Duration::from_secs(1)).await;
-    }
+    (connection, to, from)
+}
+
+/// It closes the connection whether it could remove the token or not.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_server_that_keeps_the_token_is_found_out() {
+    let mut server = TestServer::start();
+    server.crash();
+    let endpoint = server_endpoint(server.addr, &server.identity).unwrap();
+    let old = tokio::spawn(async move {
+        loop {
+            let (connection, _to, mut from) = welcome_like_an_old_version(&endpoint).await;
+            while !matches!(
+                from.recv().await,
+                Ok(Some(ClientMessage::SignOut) | None) | Err(_)
+            ) {}
+            connection.close(0_u32.into(), b"");
+        }
+    });
+    let audio = Arc::new(FakeBackend::new(0.0));
+    let alice = server.start_client(Token([7; 32]), &audio);
+    until(&alice, "online", |s| s.account.is_some()).await;
+    assert_eq!(alice.sign_out().await, SignOut::Unconfirmed);
+    old.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_reaches_a_server_that_comes_back() {
+    let mut server = TestServer::start();
+    let audio = Arc::new(FakeBackend::new(0.0));
+    let token = server.register("alice", &server.setup_code).await.unwrap();
+    let alice = server.start_client(token, &audio);
+    until(&alice, "online", |s| s.account.is_some()).await;
+    server.crash();
+    until(&alice, "lost", |s| s.connection != ConnectionState::Online).await;
+    let signing_out = tokio::spawn(alice.sign_out());
+    sleep(Duration::from_millis(500)).await;
+    server.resume();
+    assert_eq!(signing_out.await.unwrap(), SignOut::Revoked);
+    let again = sign_in(server.address(), Auth::Token(token)).unwrap();
+    let signed_out = Err(SignInError::Refused(ErrorCode::SignedOut));
+    assert_eq!(again.await.unwrap(), signed_out);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_does_not_wait_forever_for_the_server() {
+    let mut server = TestServer::start();
+    let audio = Arc::new(FakeBackend::new(0.0));
+    let alice = server.client("alice", &audio).await;
+    until(&alice, "online", |s| s.account.is_some()).await;
+    server.crash();
+    let outcome = timeout(2 * WAIT, alice.sign_out()).await;
+    assert_eq!(outcome, Ok(SignOut::Unconfirmed));
 }
 
 #[tokio::test(flavor = "multi_thread")]

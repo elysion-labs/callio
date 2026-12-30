@@ -37,7 +37,7 @@ pub use callio_voice::{BANDS, Bands, Meter, MusicQuality, Quality, Suppressor};
 pub use effect::Effect;
 pub use emoji::Emoji;
 pub use greeting::{ServerAddress, SignInError, look_up, sign_in};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{
     connection::{Request, Wish},
@@ -256,8 +256,16 @@ pub enum Command {
     ListInvites,
     /// Make an invite useless.
     RevokeInvite(u32),
-    /// Forget this device's token on the server. Drop the client next.
-    SignOut,
+}
+
+/// How [`Client::sign_out`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum SignOut {
+    /// The server does not take the token any more.
+    Revoked,
+    /// The server did not answer in time or could not do it. The token may still work.
+    Unconfirmed,
 }
 
 /// Whether the server is reachable.
@@ -639,7 +647,6 @@ impl Client {
             }
             Command::ListInvites => self.send(ClientMessage::ListInvites),
             Command::RevokeInvite(id) => self.send(ClientMessage::RevokeInvite { id }),
-            Command::SignOut => self.send(ClientMessage::SignOut),
         }
     }
 
@@ -678,6 +685,15 @@ impl Client {
     #[must_use]
     pub fn bands(&self) -> watch::Receiver<Bands> {
         self.bands.clone()
+    }
+
+    /// Disconnects for good: the server forgets the token. The sound ends at once, and the
+    /// rest goes on in the background, which also looks for a server that is not connected,
+    /// for up to about ten seconds. The answer can be awaited in any runtime.
+    pub fn sign_out(self) -> impl Future<Output = SignOut> + Send + 'static {
+        let (answer, outcome) = oneshot::channel();
+        self.ask(Request::SignOut(answer));
+        async move { outcome.await.unwrap_or(SignOut::Unconfirmed) }
     }
 
     /// Disconnects and waits until the server was told, for up to a second.

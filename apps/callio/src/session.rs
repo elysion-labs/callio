@@ -10,7 +10,7 @@ use std::{
 use callio_client::{
     Account, AudioBackend, AudioError, Avatars, BANDS, Bands, Client, ClientConfig, Command,
     ConnectionState, Effect, Emoji, ErrorCode, Invite, Member, Meter, Problem, Role, Room,
-    RoomSettings, Secret, Sent, SignInError, Snapshot, Source, party,
+    RoomSettings, Secret, Sent, SignInError, SignOut, Snapshot, Source, party,
 };
 use nsh_core::{
     LayoutAnimation, LayoutCurve, LayoutTransition,
@@ -993,11 +993,24 @@ impl Session {
     }
 
     pub(crate) fn sign_out(&self) {
-        self.command(Command::SignOut);
-        self.stop();
+        let session = *self;
+        // This device forgets the token whatever the server answers.
         Saved::forget();
-        self.setup.registering.set(false);
-        self.show(Page::Welcome);
+        let signing_out = session.client.replace(None).map(Client::sign_out);
+        session.stop();
+        session.setup.registering.set(false);
+        session.show(Page::Welcome);
+        let Some(signing_out) = signing_out else {
+            return;
+        };
+        session.run(async move {
+            if signing_out.await == SignOut::Unconfirmed {
+                session.say(
+                    Icon::Warning,
+                    "这台设备已退出，但服务器没有确认。重新登录并修改密码，可以让旧登录失效",
+                );
+            }
+        });
     }
 
     // The call.
