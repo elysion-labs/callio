@@ -3,7 +3,11 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    sync::{Arc, mpsc as std_mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc as std_mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -52,8 +56,9 @@ const SPARE_AVATARS: usize = 100;
 
 /// What the user asks the server for.
 pub(crate) enum Request {
-    Join(u32),
-    Leave,
+    /// With the number of the move, like the next one.
+    Join(u32, u64),
+    Leave(u64),
     Muted(bool),
     Deafened(bool),
     /// Whether what this client plays pauses.
@@ -109,7 +114,8 @@ struct Session {
     placed: Cell<Option<u32>>,
     /// Where this client asked to be, until the server answers. There is one request at a
     /// time, because rooms that were sent before an answer look the same as the answer.
-    moving: Cell<Option<Option<u32>>>,
+    /// With what [`Connector::aims`] was then.
+    moving: Cell<Option<(Option<u32>, u64)>>,
     /// Tells that there may be something to ask the server for.
     changed: Notify,
     /// The room whose voice runs.
@@ -152,6 +158,11 @@ pub(crate) struct Connector {
     server: ServerAddress,
     token: Token,
     shared: Shared,
+    /// The number of the last move that the user asked for. It changes only while the
+    /// snapshot is locked.
+    moves: Arc<AtomicU64>,
+    /// The last one that arrived here.
+    moved: Cell<u64>,
     avatars: watch::Sender<Avatars>,
     voice: std_mpsc::Sender<voice::Command>,
     arrivals: Arc<Arrivals>,
@@ -167,6 +178,9 @@ pub(crate) struct Connector {
     held: Cell<bool>,
     /// The room to be in, kept across connections.
     wanted: Cell<Option<u32>>,
+    /// Counts the changes of `wanted`, so that a late refusal does not answer for a newer
+    /// wish to enter the same room.
+    aims: Cell<u64>,
     /// The room this client was last in, also kept across connections.
     inside: Cell<Option<u32>>,
     presence: Cell<Presence>,
@@ -217,6 +231,7 @@ impl Connector {
     pub(crate) fn new(
         config: ClientConfig,
         shared: Shared,
+        moves: Arc<AtomicU64>,
         avatars: watch::Sender<Avatars>,
         voice: std_mpsc::Sender<voice::Command>,
         arrivals: Arc<Arrivals>,
@@ -226,6 +241,8 @@ impl Connector {
             server: config.server,
             token: config.token,
             shared,
+            moves,
+            moved: Cell::new(0),
             avatars,
             voice,
             arrivals,
@@ -236,6 +253,7 @@ impl Connector {
             hears: Cell::new(config.voice.music_volume > 0.0),
             held: Cell::new(false),
             wanted: Cell::new(None),
+            aims: Cell::new(0),
             inside: Cell::new(None),
             presence: Cell::default(),
             events: Cell::new(0),
@@ -393,13 +411,17 @@ impl Connector {
                 request = requests.recv() => request?,
             };
             match request {
-                Request::Join(room) => {
+                Request::Join(room, number) => {
+                    self.moved.set(number);
                     if self.wanted.get() != Some(room) {
                         self.wish(None);
                     }
                     self.want(room);
                 }
-                Request::Leave => self.left(),
+                Request::Leave(number) => {
+                    self.moved.set(number);
+                    self.left();
+                }
                 Request::Hear(hears) => self.hears.set(hears),
                 Request::Hold(held) => self.held.set(held),
                 Request::StopPlaying(_) => {
@@ -440,13 +462,29 @@ impl Connector {
         self.source.replace(wish)
     }
 
+    fn aim(&self, room: Option<u32>) {
+        if self.wanted.replace(room) != room {
+            self.aims.set(self.aims.get() + 1);
+        }
+    }
+
+    /// Whether the user asked for no other move yet. Only then this may change the room
+    /// that shows. To be asked while the snapshot is locked.
+    fn is_up_to_date(&self) -> bool {
+        self.moves.load(Ordering::Relaxed) == self.moved.get()
+    }
+
     fn want(&self, room: u32) {
-        self.wanted.set(Some(room));
-        go_to(&self.shared, room);
+        self.aim(Some(room));
+        update(&self.shared, |s| {
+            if self.is_up_to_date() {
+                go_to(s, room);
+            }
+        });
     }
 
     fn left(&self) {
-        self.wanted.set(None);
+        self.aim(None);
         self.wish(None);
         if self.inside.take().is_some() {
             self.play(Sound::Left);
@@ -454,7 +492,9 @@ impl Connector {
         self.tell(voice::Command::Active(false));
         self.tell(voice::Command::Link(None));
         update(&self.shared, |s| {
-            s.room = None;
+            if self.is_up_to_date() {
+                s.room = None;
+            }
             s.joined = false;
             s.player = None;
             s.title = None;
@@ -627,11 +667,13 @@ impl Connector {
                 return Ok(());
             };
             let message = match request {
-                Request::Join(room) => {
+                Request::Join(room, number) => {
+                    self.moved.set(number);
                     self.want(room);
                     continue;
                 }
-                Request::Leave => {
+                Request::Leave(number) => {
+                    self.moved.set(number);
                     self.left();
                     session.unlink();
                     continue;
@@ -707,7 +749,7 @@ impl Connector {
         if session.moving.get().is_some() || session.placed.get() == wanted {
             return None;
         }
-        session.moving.set(Some(wanted));
+        session.moving.set(Some((wanted, self.aims.get())));
         Some(wanted.map_or(ClientMessage::Leave, |room| ClientMessage::Join { room }))
     }
 
@@ -940,12 +982,12 @@ impl Connector {
                         self.wish(None);
                     }
                 }
-                if let Some(Some(target)) = session.moving.get()
+                if let Some((Some(_), aim)) = session.moving.get()
                     && matches!(code, ErrorCode::RoomFull | ErrorCode::NoSuchRoom)
                 {
                     session.arrived();
                     // Otherwise the user already wants something else.
-                    if self.wanted.get() == Some(target) {
+                    if self.aims.get() == aim {
                         // The server kept this client where it was.
                         match session.linked.get() {
                             Some(room) => self.want(room),
@@ -1022,7 +1064,7 @@ impl Connector {
             .find(|room| room.members.iter().any(|m| m.sender == session.me));
         let placed = inside.map(|room| room.id);
         session.placed.set(placed);
-        if session.moving.get() == Some(placed) {
+        if session.moving.get().is_some_and(|(room, _)| room == placed) {
             session.arrived();
         }
         let wanted = self.wanted.get();
@@ -1082,7 +1124,8 @@ impl Connector {
             }
         }
         update(&self.shared, |s| {
-            s.joined = joined;
+            // The user may already want another room, which this client does not know yet.
+            s.joined = joined && s.room == placed;
             s.rooms = rooms;
         });
     }
@@ -1167,14 +1210,12 @@ impl Connector {
 }
 
 /// Shows the room that the user wants to be in.
-pub(crate) fn go_to(shared: &Shared, room: u32) {
-    update(shared, |s| {
-        if s.room != Some(room) {
-            s.room = Some(room);
-            s.joined = false;
-            s.links.clear();
-        }
-    });
+pub(crate) fn go_to(snapshot: &mut Snapshot, room: u32) {
+    if snapshot.room != Some(room) {
+        snapshot.room = Some(room);
+        snapshot.joined = false;
+        snapshot.links.clear();
+    }
 }
 
 /// Whether a refusal may pass by itself.

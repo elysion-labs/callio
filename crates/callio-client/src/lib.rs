@@ -17,7 +17,11 @@ mod voice;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io,
-    sync::{Arc, mpsc as std_mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc as std_mpsc,
+    },
     thread::{self, JoinHandle},
 };
 
@@ -502,6 +506,8 @@ pub struct Client {
     meter: watch::Receiver<Meter>,
     bands: watch::Receiver<Bands>,
     requests: mpsc::UnboundedSender<Request>,
+    /// See [`Client::go`].
+    moves: Arc<AtomicU64>,
     voice: std_mpsc::Sender<voice::Command>,
     threads: Vec<JoinHandle<()>>,
 }
@@ -521,6 +527,7 @@ impl Client {
         let (requests, wanted) = mpsc::unbounded_channel();
         let (voice, voice_commands) = std_mpsc::channel();
         let arrivals = Arc::new(voice::Arrivals::default());
+        let moves = Arc::new(AtomicU64::new(0));
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
@@ -548,6 +555,7 @@ impl Client {
         let connection = connection::Connector::new(
             config,
             Arc::clone(&shared),
+            Arc::clone(&moves),
             avatars,
             voice.clone(),
             arrivals,
@@ -565,6 +573,7 @@ impl Client {
             meter,
             bands,
             requests,
+            moves,
             voice,
             threads,
         })
@@ -608,14 +617,8 @@ impl Client {
             }
             Command::StopPlaying(sender) => self.ask(Request::StopPlaying(sender)),
             Command::SetWatching(on) => self.tell(voice::Command::Watch(on)),
-            Command::Join(room) => {
-                if !self.requests.is_closed() {
-                    // At once, so that what the user plays next is meant for that room.
-                    connection::go_to(&self.shared, room);
-                }
-                self.ask(Request::Join(room));
-            }
-            Command::Leave => self.ask(Request::Leave),
+            Command::Join(room) => self.go(Some(room)),
+            Command::Leave => self.go(None),
             Command::SetAvatar(image) => self.ask(Request::SetAvatar(image)),
             Command::CreateRoom(settings) => self.send(ClientMessage::CreateRoom(settings)),
             Command::EditRoom(room, settings) => {
@@ -648,6 +651,25 @@ impl Client {
             Command::ListInvites => self.send(ClientMessage::ListInvites),
             Command::RevokeInvite(id) => self.send(ClientMessage::RevokeInvite { id }),
         }
+    }
+
+    /// Asks to enter a room or to leave. Each time has a number, which tells the
+    /// connection whether the user already asked for something newer. Then it does not
+    /// change the room that shows.
+    fn go(&self, room: Option<u32>) {
+        // The snapshot is locked meanwhile, so that the connection never sees a part of it.
+        update(&self.shared, |s| {
+            let number = self.moves.load(Ordering::Relaxed) + 1;
+            let request = room.map_or(Request::Leave(number), |room| Request::Join(room, number));
+            if self.requests.send(request).is_err() {
+                return;
+            }
+            self.moves.store(number, Ordering::Relaxed);
+            if let Some(room) = room {
+                // At once, so that what the user plays next is meant for that room.
+                connection::go_to(s, room);
+            }
+        });
     }
 
     fn send(&self, message: ClientMessage) {
@@ -712,3 +734,6 @@ impl Drop for Client {
         self.tell(voice::Command::Stop);
     }
 }
+
+#[cfg(test)]
+mod tests;
