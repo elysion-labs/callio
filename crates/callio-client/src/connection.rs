@@ -431,6 +431,8 @@ impl Connector {
         self.fetch(&session, [&welcome.account]);
         update(&self.shared, |s| {
             s.connection = ConnectionState::Online;
+            // It may be another program than last time, which tells what it can.
+            s.server_version = None;
             s.throws = false;
             s.music = false;
             s.versions = None;

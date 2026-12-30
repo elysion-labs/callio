@@ -12,13 +12,16 @@ use callio_audio_device::{
     fake::{FakeBackend, device},
 };
 use callio_client::{
-    AecMode, Auth, Client, ClientConfig, Command, ConnectionState, Effect, Emoji, ErrorCode, Meter,
-    MusicQuality, Problem, Quality, Role, Room, RoomSettings, ServerAddress, SignInError, Snapshot,
-    Sounds, Source, Suppressor, Talk, Token, VoiceSettings, look_up, sign_in,
+    Account, AecMode, Auth, Client, ClientConfig, Command, ConnectionState, Effect, Emoji,
+    ErrorCode, Meter, MusicQuality, Problem, Quality, Role, Room, RoomSettings, ServerAddress,
+    ServerInfo, SignInError, Snapshot, Sounds, Source, Suppressor, Talk, Token, VoiceSettings,
+    look_up, sign_in,
 };
+use callio_proto::{ClientMessage, PROTOCOL_VERSION, ServerMessage};
 use callio_server::{Options, Server, Store};
-use callio_transport::ServerIdentity;
+use callio_transport::{ControlReceiver, ControlSender, ServerIdentity, server_endpoint};
 use image::{RgbImage, codecs::jpeg::JpegEncoder};
+use quinn::Endpoint;
 use rtrb::{Producer, RingBuffer};
 use tokio::{
     runtime::Runtime,
@@ -1585,4 +1588,48 @@ async fn a_held_call_plays_nothing_to_the_others_until_it_goes_on() {
         problem == Some(Problem::NoSource) && s.player.is_none()
     })
     .await;
+}
+
+/// Lets one client in like a server from before versions were told.
+async fn serve_like_an_old_version(endpoint: Endpoint) {
+    let connection = endpoint.accept().await.unwrap().await.unwrap();
+    let (send, recv) = connection.accept_bi().await.unwrap();
+    let (mut to, mut from) = (ControlSender::new(send), ControlReceiver::new(recv));
+    let hello = from.recv().await.unwrap();
+    assert!(matches!(hello, Some(ClientMessage::Hello { .. })));
+    let info = ServerInfo {
+        version: PROTOCOL_VERSION,
+        name: "old".to_owned(),
+        claimed: true,
+        open: true,
+    };
+    to.send(&ServerMessage::Greeting(info)).await.unwrap();
+    let auth = from.recv().await.unwrap();
+    assert!(matches!(auth, Some(ClientMessage::Auth(_))));
+    let welcome = ServerMessage::Welcome {
+        sender: 1,
+        account: Account::default(),
+        token: None,
+    };
+    to.send(&welcome).await.unwrap();
+    // It says something now and then, as every server does.
+    while to.send(&ServerMessage::Rooms(Vec::new())).await.is_ok() {
+        sleep(Duration::from_secs(1)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_version_of_the_last_server_program_is_forgotten() {
+    let mut server = TestServer::start();
+    let audio = Arc::new(FakeBackend::new(0.0));
+    let owner = server.client("owner", &audio).await;
+    until(&owner, "the version", |s| s.server_version.is_some()).await;
+    server.crash();
+    until(&owner, "lost", |s| s.connection != ConnectionState::Online).await;
+    let endpoint = server_endpoint(server.addr, &server.identity).unwrap();
+    let old = tokio::spawn(serve_like_an_old_version(endpoint));
+    let back = until(&owner, "back", |s| s.connection == ConnectionState::Online).await;
+    assert_eq!(back.server_version, None);
+    owner.shutdown();
+    old.abort();
 }
