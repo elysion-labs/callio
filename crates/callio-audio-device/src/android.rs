@@ -10,9 +10,8 @@ use std::{
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU32, Ordering},
-        mpsc,
     },
-    thread::{self, JoinHandle},
+    thread,
 };
 
 use jni::{
@@ -24,6 +23,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use crate::{
     AudioBackend, AudioError, AudioSession, Capture, DeviceInfo, DeviceList, OpenRequest, RING,
     Route, SAMPLE_RATE, Source, Tap,
+    stream::{Ready, Run, StreamThread},
 };
 
 /// The microphone of the output: Android routes both ends of a call together.
@@ -133,10 +133,9 @@ impl AudioBackend for AndroidBackend {
         let mut playback_buffer = 0;
         let playback = request.route.output.clone().map(|output| {
             let (producer, consumer) = RingBuffer::new(RING);
-            let (thread, buffer) =
-                StreamThread::start("callio-playback", &lost, move |env, run, ready| {
-                    play(env, media.then_some(output.as_str()), consumer, run, ready)
-                })?;
+            let (thread, buffer) = start("callio-playback", &lost, move |env, run, ready| {
+                play(env, media.then_some(output.as_str()), consumer, run, ready)
+            })?;
             playback_buffer = buffer;
             streams.push(Box::new(thread));
             Ok(producer)
@@ -146,7 +145,7 @@ impl AudioBackend for AndroidBackend {
         let capture = request.route.input.as_ref().map(|_| {
             let (producer, samples) = RingBuffer::new(RING);
             let (thread, (system_aec, buffer)) =
-                StreamThread::start("callio-capture", &lost, move |env, run, ready| {
+                start("callio-capture", &lost, move |env, run, ready| {
                     record(env, system_aec, media, producer, run, ready)
                 })?;
             streams.push(Box::new(thread));
@@ -200,7 +199,7 @@ impl AudioBackend for AndroidBackend {
             .ok_or_else(|| AudioError("the user did not allow it".to_owned()))?;
         let lost = Arc::new(AtomicBool::new(false));
         let (producer, samples) = RingBuffer::new(RING);
-        let (thread, ()) = StreamThread::start("callio-listen", &lost, move |env, run, ready| {
+        let (thread, ()) = start("callio-listen", &lost, move |env, run, ready| {
             record_others(env, &projection, count, producer, run, ready)
         })?;
         Ok(Tap {
@@ -493,79 +492,23 @@ fn set_flag(env: &mut JNIEnv<'_>, manager: &JObject<'_>, name: &str, on: bool) -
         .v()
 }
 
-/// Whether a stream should go on.
-struct Run(Arc<AtomicBool>);
-
-impl Run {
-    fn goes_on(&self) -> bool {
-        !self.0.load(Ordering::Relaxed)
-    }
-}
-
-/// Reports to the opening thread, once, that the stream runs.
-struct Ready<T>(mpsc::SyncSender<Result<T, AudioError>>);
-
-impl<T> Ready<T> {
-    fn send(&self, value: T) {
-        let _ = self.0.send(Ok(value));
-    }
-}
-
-struct StreamThread {
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl StreamThread {
-    /// Runs `stream` on its own Java thread and waits until it is ready or fails.
-    fn start<T: Send + 'static>(
-        name: &str,
-        lost: &Arc<AtomicBool>,
-        stream: impl FnOnce(&mut JNIEnv<'_>, &Run, &Ready<T>) -> JniResult<()> + Send + 'static,
-    ) -> Result<(Self, T), AudioError> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let run = Run(Arc::clone(&stop));
-        let lost = Arc::clone(lost);
-        let (sender, receiver) = mpsc::sync_channel(1);
-        let thread = thread::Builder::new()
-            .name(name.to_owned())
-            .spawn(move || {
-                let ready = Ready(sender);
-                let result = with_env(|env| {
-                    env.call_static_method(
-                        "android/os/Process",
-                        "setThreadPriority",
-                        "(I)V",
-                        &[JValue::Int(PRIORITY_URGENT_AUDIO)],
-                    )?;
-                    stream(env, &run, &ready)
-                });
-                if let Err(error) = result
-                    && ready.0.send(Err(error)).is_err()
-                {
-                    // The stream already ran, so nobody waits for the answer.
-                    lost.store(true, Ordering::Relaxed);
-                }
-            })
-            .map_err(|error| AudioError(error.to_string()))?;
-        let ready = receiver
-            .recv()
-            .unwrap_or_else(|_| Err(AudioError("the audio thread stopped".to_owned())))?;
-        let thread = Self {
-            stop,
-            thread: Some(thread),
-        };
-        Ok((thread, ready))
-    }
-}
-
-impl Drop for StreamThread {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
+/// Runs `stream` on its own Java thread and waits until it is ready or fails.
+fn start<T: Send + 'static>(
+    name: &str,
+    lost: &Arc<AtomicBool>,
+    stream: impl FnOnce(&mut JNIEnv<'_>, &Run, &Ready<T>) -> JniResult<()> + Send + 'static,
+) -> Result<(StreamThread, T), AudioError> {
+    StreamThread::start(name, lost, move |run, ready| {
+        with_env(|env| {
+            env.call_static_method(
+                "android/os/Process",
+                "setThreadPriority",
+                "(I)V",
+                &[JValue::Int(PRIORITY_URGENT_AUDIO)],
+            )?;
+            stream(env, run, ready)
+        })
+    })
 }
 
 /// Fails like a Java exception, with a message for the user interface.

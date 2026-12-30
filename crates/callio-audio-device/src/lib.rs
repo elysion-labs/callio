@@ -7,6 +7,8 @@ mod android;
 pub mod fake;
 #[cfg(windows)]
 mod programs;
+#[cfg(any(windows, target_os = "android", test))]
+mod stream;
 #[cfg(windows)]
 mod windows;
 

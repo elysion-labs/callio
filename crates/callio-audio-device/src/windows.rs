@@ -2,12 +2,7 @@
 
 use std::{
     any::Any,
-    sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
-    thread::{self, JoinHandle},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::AtomicBool},
 };
 
 use ::windows::{
@@ -28,6 +23,7 @@ use crate::{
     AudioBackend, AudioError, AudioSession, Capture, DeviceInfo, DeviceList, OpenRequest, Output,
     RING, SAMPLE_RATE, Source, Sources, Tap,
     programs::{Process, Programs},
+    stream::{Ready, Run, StreamThread},
 };
 
 /// A stream without an event for this long is dead.
@@ -110,7 +106,7 @@ impl AudioBackend for WasapiBackend {
         let mut playback_buffer = 0;
         let playback = request.route.output.clone().map(|id| {
             let (producer, consumer) = RingBuffer::new(RING);
-            let thread = StreamThread::start("callio-playback", &lost, move |run, ready| {
+            let thread = start("callio-playback", &lost, move |run, ready| {
                 play(&id, consumer, run, ready)
             });
             let (thread, buffer) = thread?;
@@ -121,7 +117,7 @@ impl AudioBackend for WasapiBackend {
         let capture = request.route.input.clone().map(|id| {
             let (producer, samples) = RingBuffer::new(RING);
             let request = request.clone();
-            let thread = StreamThread::start("callio-capture", &lost, move |run, ready| {
+            let thread = start("callio-capture", &lost, move |run, ready| {
                 record(&id, &request, producer, run, ready)
             });
             let (thread, (channels, system_aec, buffer)) = thread?;
@@ -185,7 +181,7 @@ impl AudioBackend for WasapiBackend {
     fn listen(&self, source: Source) -> Result<Tap, AudioError> {
         let lost = Arc::new(AtomicBool::new(false));
         let (producer, samples) = RingBuffer::new(RING);
-        let thread = StreamThread::start("callio-tap", &lost, move |run, ready| {
+        let thread = start("callio-tap", &lost, move |run, ready| {
             tap(&source, producer, run, ready)
         });
         let (thread, ()) = thread?;
@@ -197,72 +193,16 @@ impl AudioBackend for WasapiBackend {
     }
 }
 
-/// Whether a stream should go on.
-struct Run(Arc<AtomicBool>);
-
-impl Run {
-    fn goes_on(&self) -> bool {
-        !self.0.load(Ordering::Relaxed)
-    }
-}
-
-/// Reports to the opening thread, once, that the stream runs.
-struct Ready<T>(mpsc::SyncSender<Result<T, AudioError>>);
-
-impl<T> Ready<T> {
-    fn send(&self, value: T) {
-        let _ = self.0.send(Ok(value));
-    }
-}
-
-struct StreamThread {
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl StreamThread {
-    /// Runs `stream` on its own thread and waits until it is ready or fails.
-    fn start<T: Send + 'static>(
-        name: &str,
-        lost: &Arc<AtomicBool>,
-        stream: impl FnOnce(&Run, &Ready<T>) -> Result<(), AudioError> + Send + 'static,
-    ) -> Result<(Self, T), AudioError> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let run = Run(Arc::clone(&stop));
-        let lost = Arc::clone(lost);
-        let (sender, receiver) = mpsc::sync_channel(1);
-        let thread = thread::Builder::new()
-            .name(name.to_owned())
-            .spawn(move || {
-                raise_priority();
-                let ready = Ready(sender);
-                if let Err(error) = stream(&run, &ready) {
-                    // Before the stream is ready this is the answer to `open`. Afterwards
-                    // nobody receives it, and the lost flag tells.
-                    if ready.0.send(Err(error)).is_err() {
-                        lost.store(true, Ordering::Relaxed);
-                    }
-                }
-            })
-            .map_err(|error| AudioError(error.to_string()))?;
-        let ready = receiver
-            .recv()
-            .unwrap_or_else(|_| Err(AudioError("the audio thread stopped".to_owned())))?;
-        let thread = Self {
-            stop,
-            thread: Some(thread),
-        };
-        Ok((thread, ready))
-    }
-}
-
-impl Drop for StreamThread {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
+/// Runs `stream` on its own thread and waits until it is ready or fails.
+fn start<T: Send + 'static>(
+    name: &str,
+    lost: &Arc<AtomicBool>,
+    stream: impl FnOnce(&Run, &Ready<T>) -> Result<(), AudioError> + Send + 'static,
+) -> Result<(StreamThread, T), AudioError> {
+    StreamThread::start(name, lost, move |run, ready| {
+        raise_priority();
+        stream(run, ready)
+    })
 }
 
 /// Protects the audio thread from other load. Without it audio still works.
