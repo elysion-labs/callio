@@ -66,6 +66,18 @@ impl Denoiser {
         }
     }
 
+    /// Forgets the audio that it still holds back, so that it never comes out.
+    pub(crate) fn forget(&mut self) {
+        self.light = Light::new(self.channels);
+        if let Some(deep) = &mut self.deep
+            && deep.forget_audio().is_err()
+        {
+            // A new one is made with the next frame.
+            self.deep = None;
+            self.wants_deep = true;
+        }
+    }
+
     fn start_deep(&mut self) {
         if !self.wants_deep || self.deep.is_some() {
             return;
@@ -170,17 +182,24 @@ mod tests {
 
     use super::*;
 
+    impl Denoiser {
+        /// Whether the large network works, once it had time to load.
+        pub(crate) fn wait_for_deep(&mut self) -> bool {
+            for _ in 0..600 {
+                if !self.wants_deep || self.deep.is_some() {
+                    break;
+                }
+                sleep(Duration::from_millis(50));
+                self.start_deep();
+            }
+            self.deep.is_some()
+        }
+    }
+
     /// How far key strokes are turned down, in decibels.
     fn reduction(suppressor: Suppressor, channels: Channels) -> f32 {
         let mut denoiser = Denoiser::new(suppressor, channels).unwrap();
-        for _ in 0..600 {
-            if !denoiser.wants_deep || denoiser.deep.is_some() {
-                break;
-            }
-            sleep(Duration::from_millis(50));
-            denoiser.start_deep();
-        }
-        assert_eq!(denoiser.deep.is_some(), suppressor == Suppressor::Deep);
+        assert_eq!(denoiser.wait_for_deep(), suppressor == Suppressor::Deep);
         let mut state = 1_u32;
         let (mut before, mut after) = (0.0, 0.0);
         for block in 0..400 {

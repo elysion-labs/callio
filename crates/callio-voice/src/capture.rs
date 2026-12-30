@@ -19,6 +19,16 @@ use crate::{
     vad::{Gate, SpeechDetector},
 };
 
+/// How long audio from before a cut may still come out of the echo canceller and its
+/// filters: 12 ms, and a rumble that fades. A system also delivers what it captured only
+/// some 10 ms later. Together 20 ms.
+const HELD_BACK: usize = FRAME_SAMPLES;
+/// The end of the audio before a cut that not even the filters hear: 40 ms. The echo
+/// canceller would forget the room if it were all of a long backlog.
+const UNHEARD: usize = 2 * FRAME_SAMPLES;
+/// Audio after a cut fades in over 20 ms, so that it does not click and covers the rumble.
+const FADE: usize = FRAME_SAMPLES;
+
 /// How captured audio is processed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CaptureConfig {
@@ -115,6 +125,10 @@ pub struct CapturePipeline {
     limiter: Option<Limiter>,
     encoder: Encoder,
     timestamp: u32,
+    /// Samples per channel that still have to come and must not be sent.
+    stale: usize,
+    /// How much of the [`FADE`] after them has passed.
+    faded: usize,
     times: StepTimes,
 }
 
@@ -141,6 +155,8 @@ impl CapturePipeline {
             limiter: config.limiter.then(Limiter::default),
             encoder: codec::encoder(config.quality, config.channels)?,
             timestamp: 0,
+            stale: 0,
+            faded: FADE,
             times: StepTimes::default(),
         })
     }
@@ -155,6 +171,45 @@ impl CapturePipeline {
     /// Forgets the audio that waits for speech to start, so that it is never sent.
     pub fn forget(&mut self) {
         self.gate = Gate::default();
+    }
+
+    /// Makes sure that nothing captured so far is ever sent: neither what the steps still
+    /// hold back, nor the next `waiting` samples per channel, which were captured but not
+    /// processed yet.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the encoder cannot start again. Then the pipeline must not go on.
+    pub fn cut(&mut self, waiting: usize) -> Result<(), VoiceError> {
+        self.forget();
+        self.stale = waiting + HELD_BACK;
+        self.faded = 0;
+        if let Some(denoiser) = &mut self.denoiser {
+            denoiser.forget();
+        }
+        if let Some(softener) = &mut self.softener {
+            *softener = Softener::default();
+        }
+        Ok(self.encoder.reset_state()?)
+    }
+
+    /// Silences what is left of the audio before a [`cut`](Self::cut). Whether all of the
+    /// frame is.
+    #[expect(clippy::cast_precision_loss, reason = "the fade is short")]
+    fn silence_stale(&mut self, frame: &mut [f32]) -> bool {
+        let count = self.channels.count();
+        let stale = self.stale.min(FRAME_SAMPLES);
+        self.stale -= stale;
+        let (old, new) = frame.split_at_mut(stale * count);
+        old.fill(0.0);
+        for samples in new.chunks_exact_mut(count).take(FADE - self.faded) {
+            let gain = (self.faded as f32 / FADE as f32).powi(2);
+            self.faded += 1;
+            for sample in samples {
+                *sample *= gain;
+            }
+        }
+        new.is_empty()
     }
 
     /// What the last frame held.
@@ -199,6 +254,12 @@ impl CapturePipeline {
                 *sample = 0.0;
             }
         }
+        if self.stale > HELD_BACK {
+            let end = self.stale - HELD_BACK;
+            let count = self.channels.count();
+            let [start, end] = [end.saturating_sub(UNHEARD), end].map(|at| at.min(FRAME_SAMPLES));
+            frame[start * count..end * count].fill(0.0);
+        }
         let mut lap = Lap::start();
         if let Some(processing) = &mut self.processing {
             in_blocks(&mut frame, self.channels, |input, output| {
@@ -206,6 +267,7 @@ impl CapturePipeline {
             })?;
         }
         self.times.echo += lap.take();
+        let all_stale = self.silence_stale(&mut frame);
         if let Some(denoiser) = &mut self.denoiser {
             denoiser.process(&mut frame);
         }
@@ -236,6 +298,9 @@ impl CapturePipeline {
 
         let timestamp = self.timestamp;
         self.timestamp = timestamp.wrapping_add(FRAME_SAMPLES as u32);
+        if all_stale {
+            return Ok(Vec::new());
+        }
         let encoded = self
             .gate
             .push(timestamp, frame, speech)
@@ -453,6 +518,92 @@ mod tests {
             let times = pipeline.take_times();
             assert!(times.encode > Duration::ZERO && times.speech > Duration::ZERO);
             assert_eq!(pipeline.take_times(), StepTimes::default());
+        }
+    }
+
+    /// Every way to process keeps some audio back for a while. None of it may come out
+    /// after a cut, while what follows does.
+    #[test]
+    fn nothing_from_before_a_cut_comes_out() {
+        let tone = |samples: usize, count: usize| -> Vec<f32> {
+            let wave = |i: usize| 0.5 * (i as f32 * 0.0576).sin();
+            (0..samples)
+                .flat_map(|i| std::iter::repeat_n(wave(i), count))
+                .collect()
+        };
+        let noises = [
+            None,
+            Some(Suppressor::Steady),
+            Some(Suppressor::Light),
+            Some(Suppressor::Deep),
+        ];
+        for quality in [Quality::Voice, Quality::HighFidelity] {
+            for channels in [Channels::Mono, Channels::Stereo] {
+                for noise_suppression in noises {
+                    // What came before may be loud too. Then only a rumble is left.
+                    for (loud, waiting, allowed) in [
+                        (false, 480, 1e-3),
+                        (false, 959, 1e-3),
+                        (false, 3_000, 0.01),
+                        (true, 0, 0.01),
+                        (true, 480, 0.01),
+                        (true, 3_000, 0.01),
+                    ] {
+                        let count = channels.count();
+                        let mut pipeline = CapturePipeline::new(CaptureConfig {
+                            noise_suppression,
+                            automatic_gain: true,
+                            soften: true,
+                            voice_threshold: None,
+                            ..CaptureConfig::new(quality, channels)
+                        })
+                        .unwrap();
+                        if noise_suppression == Some(Suppressor::Deep) {
+                            let denoiser = pipeline.denoiser.as_mut().unwrap();
+                            assert!(denoiser.wait_for_deep());
+                        }
+                        let layout = match channels {
+                            Channels::Mono => opus::Channels::Mono,
+                            Channels::Stereo => opus::Channels::Stereo,
+                        };
+                        let mut decoder = opus::Decoder::new(SAMPLE_RATE, layout).unwrap();
+                        let mut play = |sent: Vec<EncodedFrame>| {
+                            let mut peak = 0.0_f32;
+                            for frame in sent {
+                                let mut out = vec![0.0; FRAME_SAMPLES * count];
+                                decoder
+                                    .decode_float(&frame.payload, &mut out, false)
+                                    .unwrap();
+                                peak = out.iter().fold(peak, |p, s| p.max(s.abs()));
+                            }
+                            peak
+                        };
+                        let mut before = tone(FRAME_SAMPLES * 20, count);
+                        if !loud {
+                            before.fill(0.0);
+                        }
+                        for frame in before.chunks(FRAME_SAMPLES * count) {
+                            pipeline.process(frame.to_vec()).unwrap();
+                        }
+                        let what = format!("{quality:?} {channels:?} {noise_suppression:?}");
+                        pipeline.cut(waiting).unwrap();
+                        let mut rest = tone(waiting, count);
+                        rest.resize(FRAME_SAMPLES * 20 * count, 0.0);
+                        let mut peak = 0.0_f32;
+                        for frame in rest.chunks(FRAME_SAMPLES * count) {
+                            peak = peak.max(play(pipeline.process(frame.to_vec()).unwrap()));
+                        }
+                        assert!(peak < allowed, "{what}, {loud}, {waiting} waiting: {peak}");
+                        if noise_suppression.is_none() {
+                            pipeline.cut(0).unwrap();
+                            let next = tone(FRAME_SAMPLES * 4, count);
+                            let next = next.chunks(FRAME_SAMPLES * count);
+                            let next = next.flat_map(|f| pipeline.process(f.to_vec()).unwrap());
+                            assert!(play(next.collect()) > 0.05, "{what}: what follows is lost");
+                        }
+                    }
+                }
+            }
         }
     }
 

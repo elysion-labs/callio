@@ -418,6 +418,17 @@ impl DfTract {
         Ok(())
     }
 
+    /// Forgets all audio, so that none of it comes out later. What the networks learned about
+    /// the noise stays.
+    pub fn forget_audio(&mut self) -> Result<()> {
+        self.rolling_spec_buf_x.clear();
+        self.init()?;
+        for state in &mut self.df_states {
+            state.reset();
+        }
+        Ok(())
+    }
+
     /// Process a FD sample and return the raw gains and DF coefs.
     ///
     /// Warning:

@@ -361,6 +361,7 @@ impl Worker {
                 self.report();
                 self.send_microphone();
                 self.link = link;
+                self.cut();
                 self.sounds.end_effects();
                 self.mixer.clear();
                 self.set_player(None);
@@ -421,7 +422,9 @@ impl Worker {
             Command::Muted(muted) => {
                 self.send_microphone();
                 self.switch(muted, self.muted);
+                let silent = self.is_silent();
                 self.muted = muted;
+                self.cut_after(silent);
             }
             Command::Deafened(deafened) => {
                 self.switch(deafened, self.deafened);
@@ -429,7 +432,9 @@ impl Worker {
             }
             Command::Pushed(pushed) => {
                 self.send_microphone();
+                let silent = self.is_silent();
                 self.pushed = pushed;
+                self.cut_after(silent);
             }
             Command::Volume { user, volume } => {
                 self.volumes.insert(user, volume);
@@ -465,8 +470,47 @@ impl Worker {
         }
     }
 
+    /// Whether the user does not want the microphone to be sent now.
+    fn is_silent(&self) -> bool {
+        self.muted || (self.settings.talk == Talk::Push && !self.pushed)
+    }
+
+    /// Keeps what was captured in silence from being sent, if that just ended.
+    fn cut_after(&mut self, silent: bool) {
+        if silent && !self.is_silent() {
+            self.cut();
+        }
+    }
+
+    /// Makes sure that nothing the microphone captured until now is sent from now on.
+    fn cut(&mut self) {
+        let Some(microphone) = &mut self.microphone else {
+            return;
+        };
+        let waiting = microphone.capture.samples.slots() / microphone.capture.channels;
+        if let Err(error) = microphone.pipeline.cut(waiting) {
+            warn!("could not start the microphone again: {error}");
+            // The devices open again with the next look at them.
+            self.microphone = None;
+            self.session = None;
+        }
+    }
+
     /// Applies settings, interrupting the audio only for those that need it.
     fn change(&mut self, settings: VoiceSettings) {
+        let mode = std::mem::discriminant(&self.settings.talk);
+        let mode_changes = mode != std::mem::discriminant(&settings.talk);
+        if mode_changes {
+            self.send_microphone();
+        }
+        self.apply(settings);
+        if mode_changes {
+            // What a threshold held back too.
+            self.cut();
+        }
+    }
+
+    fn apply(&mut self, settings: VoiceSettings) {
         let before = std::mem::replace(&mut self.settings, settings);
         self.mixer.set_master(settings.output_volume);
         self.mixer.set_music_volume(settings.music_volume);
@@ -500,7 +544,11 @@ impl Worker {
             }
         } else if let Some(microphone) = self.microphone.take() {
             match self.microphone(microphone.capture) {
-                Ok(microphone) => self.microphone = Some(microphone),
+                Ok(microphone) => {
+                    self.microphone = Some(microphone);
+                    // The new one does not know what still waits and must not be sent.
+                    self.cut();
+                }
                 Err(error) => {
                     let error = AudioError(error.to_string());
                     update(&self.shared, |s| s.audio.input_error = Some(error));
@@ -736,6 +784,7 @@ impl Worker {
     }
 
     fn send_microphone(&mut self) {
+        let silent = self.is_silent();
         let Some(microphone) = &mut self.microphone else {
             return;
         };
@@ -770,8 +819,6 @@ impl Worker {
             } else {
                 self.reminder = Reminder::default();
             }
-            let released = self.settings.talk == Talk::Push && !self.pushed;
-            let silent = self.muted || released;
             let Some(link) = self.link.as_ref().filter(|_| !silent) else {
                 // Nobody may hear later what was said now.
                 microphone.pipeline.forget();

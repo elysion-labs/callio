@@ -1,9 +1,14 @@
 //! Whole clients with fake devices against a real server.
 
-use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use callio_audio_device::{
-    AudioSelection, DeviceList,
+    AudioBackend, AudioError, AudioSelection, AudioSession, Capture, DeviceList, OpenRequest,
     fake::{FakeBackend, device},
 };
 use callio_client::{
@@ -14,6 +19,7 @@ use callio_client::{
 use callio_server::{Options, Server, Store};
 use callio_transport::ServerIdentity;
 use image::{RgbImage, codecs::jpeg::JpegEncoder};
+use rtrb::{Producer, RingBuffer};
 use tokio::{
     runtime::Runtime,
     time::{Instant, sleep, timeout},
@@ -125,14 +131,23 @@ impl TestServer {
     }
 
     fn start_client(&self, token: Token, audio: &Arc<FakeBackend>) -> Client {
+        self.start_with(token, TONE, audio.clone())
+    }
+
+    fn start_with(
+        &self,
+        token: Token,
+        voice: VoiceSettings,
+        audio: Arc<dyn AudioBackend>,
+    ) -> Client {
         let config = ClientConfig {
             server: self.address(),
             token,
             audio: AudioSelection::default(),
-            voice: TONE,
+            voice,
             volumes: HashMap::new(),
         };
-        Client::start(config, audio.clone()).unwrap()
+        Client::start(config, audio).unwrap()
     }
 }
 
@@ -1253,4 +1268,181 @@ async fn one_plays_and_the_others_set_how_loud_they_hear_it() {
     bob.command(play(Source::Program(1)));
     until(&bob, "nothing to play", |s| no_source(s) > told).await;
     until(&owner, "stays free", |s| s.player.is_none()).await;
+}
+
+/// Devices whose microphone hears only what the test gives it.
+struct Fed {
+    devices: FakeBackend,
+    microphone: Mutex<Option<Producer<f32>>>,
+}
+
+impl Fed {
+    fn new() -> Self {
+        Self {
+            devices: FakeBackend::new(0.0),
+            microphone: Mutex::default(),
+        }
+    }
+
+    fn hear(&self, samples: impl IntoIterator<Item = f32>) {
+        let mut microphone = self.microphone.lock().unwrap();
+        let microphone = microphone.as_mut().expect("the microphone runs");
+        for sample in samples {
+            microphone.push(sample).expect("the client keeps up");
+        }
+    }
+
+    /// Hears silence for `time`, as fast as it passes.
+    async fn silence(&self, time: Duration) {
+        for _ in 0..time.as_millis() / 20 {
+            self.hear([0.0; 960]);
+            sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+impl AudioBackend for Fed {
+    fn devices(&self) -> Result<DeviceList, AudioError> {
+        self.devices.devices()
+    }
+
+    fn open(&self, request: &OpenRequest) -> AudioSession {
+        let mut session = self.devices.open(request);
+        if session.capture.is_some() {
+            let (microphone, samples) = RingBuffer::new(96_000);
+            *self.microphone.lock().unwrap() = Some(microphone);
+            session.capture = Some(Ok(Capture {
+                samples,
+                channels: 1,
+                system_aec: false,
+                buffer: 480,
+            }));
+        }
+        session
+    }
+}
+
+fn tone(samples: usize) -> impl Iterator<Item = f32> {
+    let step = std::f32::consts::TAU * 440.0 / 48_000.0;
+    (0..samples).map(move |i| 0.4 * (i as f32 * step).sin())
+}
+
+/// How loud [`tone`] was in the last second, at most. Another sound does not count, such as
+/// the rumble of 90 Hz with which the filters answer the end of a tone.
+fn tone_in(audio: &FakeBackend) -> f32 {
+    let step = std::f32::consts::TAU * 440.0 / 48_000.0;
+    let played = audio.played();
+    let loudness = played.as_chunks::<1_920>().0.iter().map(|frame| {
+        let left = frame.iter().step_by(2).enumerate();
+        let (sine, cosine) = left.fold((0.0, 0.0), |(sine, cosine), (i, sample)| {
+            let angle = i as f32 * step;
+            (sine + sample * angle.sin(), cosine + sample * angle.cos())
+        });
+        f32::hypot(sine, cosine) / 480.0
+    });
+    loudness.fold(0.0, f32::max)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn half_a_frame_does_not_pass_a_change() {
+    what_waits_does_not_pass_a_change(480).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn more_than_a_frame_does_not_pass_a_change() {
+    what_waits_does_not_pass_a_change(1_440).await;
+}
+
+/// More than the client processes at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backlog_does_not_pass_a_change() {
+    what_waits_does_not_pass_a_change(15_360).await;
+}
+
+/// The microphone hears `waiting` samples right before something changes. They must not
+/// come out after it.
+async fn what_waits_does_not_pass_a_change(waiting: usize) {
+    const PUSH: VoiceSettings = VoiceSettings {
+        talk: Talk::Push,
+        ..TONE
+    };
+    /// A voice that never counts as one.
+    const QUIET: VoiceSettings = VoiceSettings {
+        talk: Talk::Voice(2.0),
+        ..TONE
+    };
+    let server = TestServer::start();
+    let audio = [(); 2].map(|()| Arc::new(FakeBackend::new(0.0)));
+    let owner = server.client("owner", &audio[0]).await;
+    let bob = server.client("bob", &audio[1]).await;
+    owner.command(Command::CreateRoom(RoomSettings {
+        name: "den".to_owned(),
+        capacity: 5,
+        private: false,
+    }));
+    let den = until(&bob, "the den", |s| find(s, "den").is_some()).await;
+    let den = find(&den, "den").unwrap().id;
+    bob.command(Command::Join(den));
+    until(&bob, "in the den", |s| s.joined).await;
+    let token = server.register("alice", "").await.unwrap();
+
+    let into_the_den = [Command::Join(den)];
+    let cases = [
+        ("another room", HALL, TONE, into_the_den.to_vec()),
+        ("unmuting", den, TONE, vec![Command::SetMuted(false)]),
+        ("the key", den, PUSH, vec![Command::SetPushed(true)]),
+        ("from the key", den, PUSH, vec![Command::SetVoice(TONE)]),
+        (
+            "from a threshold",
+            den,
+            QUIET,
+            vec![Command::SetVoice(TONE)],
+        ),
+        (
+            "a new way to work",
+            den,
+            PUSH,
+            vec![Command::SetVoice(VoiceSettings {
+                limiter: false,
+                ..TONE
+            })],
+        ),
+    ];
+    for (what, room, settings, changes) in &cases {
+        let microphone = Arc::new(Fed::new());
+        let alice = server.start_with(token, *settings, microphone.clone());
+        alice.command(Command::SetMuted(*what == "unmuting"));
+        alice.command(Command::Join(*room));
+        until(&alice, "alice is in", |s| s.joined && s.audio.aec.is_some()).await;
+        microphone.silence(Duration::from_millis(400)).await;
+        microphone.hear(tone(waiting));
+        // The backlog meets the change. The rest waits for its frame to fill up.
+        if waiting < 15_360 {
+            sleep(Duration::from_millis(300)).await;
+        }
+        for change in changes {
+            alice.command(change.clone());
+        }
+        if *room == HALL {
+            until(&alice, "in the den", |s| s.joined).await;
+        }
+        let mut peak = 0.0_f32;
+        for _ in 0..8 {
+            microphone.silence(Duration::from_millis(100)).await;
+            peak = peak.max(tone_in(&audio[1]));
+        }
+        assert!(peak < 0.003, "{what} with {waiting} samples: {peak}");
+
+        // And what comes after it is heard.
+        microphone.hear(tone(9_600));
+        until_level(&audio[1], what, LOUD).await;
+        alice.shutdown();
+        until(&bob, "alice left", |s| members(s).count() == 1).await;
+        // The next case starts without a trace of this one.
+        let deadline = Instant::now() + WAIT;
+        while tone_in(&audio[1]) >= 0.001 {
+            assert!(Instant::now() < deadline, "{what}: it does not end");
+            sleep(Duration::from_millis(50)).await;
+        }
+    }
 }
