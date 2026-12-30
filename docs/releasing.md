@@ -13,7 +13,7 @@
 
 发布页的配图放在 `docs/assets/releases/版本号/`，文件名和更新日志里的分组标题相同，比如 `声音.webp`，会按顺序显示，文字收进“全部更新内容”。没有配图时直接显示文字。图片用 `docs/assets/source/features.py` 生成。应用里只显示文字。
 
-发布页依次是角色图、下载按钮、概括、分组的更新内容、下载表格、贡献者和完整变更。贡献者是上个版本以来提交代码的 GitHub 账号，不含机器人。更新内容来自 `CHANGELOG.md`，其余由 `scripts/release.mjs` 生成。
+发布页依次是角色图、概括、分组的更新内容、贡献者、完整变更和下载按钮。贡献者是上个版本以来提交代码的 GitHub 账号，不含机器人。更新内容来自 `CHANGELOG.md`，其余由 `scripts/release.mjs` 生成。
 
 改了版式或旧版本的更新日志后，在 **Actions › Release pages** 点 **Run workflow**，会重写所有已发布页面的正文，不会重新发版，也不动附件。
 

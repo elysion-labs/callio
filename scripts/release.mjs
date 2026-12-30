@@ -211,28 +211,24 @@ async function page(of = version) {
   const tag = `v${of}`;
   const file = (name) => `${REPOSITORY}/releases/download/${tag}/Callio-${of}-${name}`;
   const button = (name, target) =>
-    `<a href="${file(target)}"><img width="260" src="${assets(tag)}/download-${name}.webp" alt="下载 ${name} 版" /></a>`;
+    `<a href="${file(target)}"><img width="180" src="${assets(tag)}/download-${name}.webp" alt="下载 ${name} 版" /></a>`;
   return `<p align="center"><img width="200" src="${assets(tag)}/mascot.webp" alt="Callio 的角色" /></p>
 
-<p align="center">
+${illustrated(tag, of)}
+
+${await credits(of, tagged(tag) ? tag : head(), tag)}
+
+### 下载
+
+<p>
   ${button("windows", "windows-setup.exe")}
   &nbsp;
   ${button("android", "android-aarch64.apk")}
 </p>
 
-${illustrated(tag, of)}
+需要 Windows 10 或更新（64 位），或 Android 8 或更新。也可以下载 [Windows 免安装版](${file("windows-x86_64.zip")})，或者[搭建服务器](${REPOSITORY}/blob/${tag}/deploy/README.md)。
 
-### 下载
-
-| 平台 | 文件 | 要求 |
-|---|---|---|
-| Windows | [安装版](${file("windows-setup.exe")}) · [免安装版](${file("windows-x86_64.zip")}) | Windows 10 或更新，64 位 |
-| Android | [APK](${file("android-aarch64.apk")}) | Android 8 或更新 |
-| 服务器 | [搭建说明](${REPOSITORY}/blob/${tag}/deploy/README.md) | Docker |
-
-Windows 提示“已保护你的电脑”时，点“更多信息”，再点“仍要运行”：安装包没有购买代码签名证书。
-
-${await credits(of, tagged(tag) ? tag : head(), tag)}`;
+<sub>Windows 提示“已保护你的电脑”时，点“更多信息”，再点“仍要运行”：安装包没有购买代码签名证书。</sub>`;
 }
 
 /** A version without its tag still has to be released, also after a failed attempt. */
