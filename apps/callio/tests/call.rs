@@ -506,6 +506,8 @@ fn emoji_are_thrown_at_people() {
     let mut app = server.app(server.register("小明", ""));
     app.press("text:大厅").unwrap();
     app.wait_for_within("text:小红", WAIT).unwrap();
+    // They are listed before this one has joined.
+    app.wait_for_within("label:表情", WAIT).unwrap();
     let me = |s: &Snapshot| {
         let mut members = s.rooms.iter().flat_map(|room| &room.members);
         let me = members.find(|member| Some(member.sender) != s.me);
@@ -575,6 +577,8 @@ fn animals_and_their_friends_are_thrown_too() {
     let mut app = server.app(server.register("小明", ""));
     app.press("text:大厅").unwrap();
     app.wait_for_within("text:小红", WAIT).unwrap();
+    // They are listed before this one has joined.
+    app.wait_for_within("label:表情", WAIT).unwrap();
     for (name, emoji) in [
         ("小羊冲撞", Emoji::Sheep),
         ("猫爪", Emoji::CatPaw),

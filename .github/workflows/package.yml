@@ -27,7 +27,7 @@ permissions:
   contents: read
 env:
   RUST: 1.100.1
-  NSH: v0.11.0
+  NSH: v0.12.0
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
 jobs:
